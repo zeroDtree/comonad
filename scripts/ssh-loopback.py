@@ -17,7 +17,6 @@ import tempfile
 import asyncssh
 
 LOOPBACK = "127.0.0.1"
-SCRIPT = Path(__file__).with_name("ssh-bridge.mjs").resolve()
 PROMPT = "Check 'quoted arguments', $HOME and ; as literal text"
 ARGS = ["--model", "local/fixture:example", "--json", PROMPT]
 
@@ -123,7 +122,7 @@ async def check(cli: Path, root: Path):
                           f' IdentityFile "{key}"\n IdentitiesOnly yes\n UserKnownHostsFile "{known}"\n'
                           ' GlobalKnownHostsFile /dev/null\n')
         wrapper = await asyncio.create_subprocess_exec(
-            "node", str(SCRIPT), "--ssh-config", str(config), "--local", str(cli), "--remote", str(cli),
+            "node", str(cli.with_name("ssh-bridge.mjs")), "--ssh-config", str(config), "--local", str(cli), "--remote", str(cli),
             "--cwd", str(project), "test", "--", *ARGS, cwd=local,
             env={"PATH": os.environ["PATH"], "HOME": str(local), "COMONAD_HOME": str(local),
                  "COMONAD_LOOPBACK_KEY": credential},

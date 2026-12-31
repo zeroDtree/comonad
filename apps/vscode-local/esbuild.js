@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const esbuild = require('esbuild');
+const { join } = require('node:path');
+const { stageNotices } = require('../../scripts/notices.cjs');
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
 
 async function main() {
+	stageNotices(join(__dirname, 'dist'));
 	const context = await esbuild.context({
 		bundle: true,
 		format: 'cjs',

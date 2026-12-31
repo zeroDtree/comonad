@@ -7,6 +7,7 @@ const repoRoot = resolve(__dirname, '..', '..');
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
 const tests = process.argv.includes('--tests');
+const { stageNotices } = require('../../scripts/notices.cjs');
 const { stagePlugins } = require('../../scripts/plugins.cjs');
 
 /** VSIX plugin IDs are manifest names. pnpm builds each workspace before the host stages it. */
@@ -233,6 +234,7 @@ async function main() {
 	}
 	syncBundledPlugins();
 	syncRuntimeDeps();
+	stageNotices(join(__dirname, 'dist'));
 }
 
 main().catch(e => {

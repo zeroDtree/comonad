@@ -7,3 +7,5 @@ packages:
 # workspace build and its version is pinned by pnpm-lock.yaml.
 allowBuilds:
   esbuild: true
+  # Local archives are unsigned. Do not download signing tools during installation.
+  '@vscode/vsce-sign': false

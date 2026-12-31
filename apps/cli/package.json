@@ -5,18 +5,19 @@
 	"license": "AGPL-3.0-only",
 	"private": true,
 	"engines": { "node": "^22.16.0 || >=24.0.0" },
-	"bin": { "comonad": "./dist/comonad.cjs" },
+	"bin": { "comonad": "./dist/comonad.cjs", "comonad-ssh": "./dist/ssh-bridge.mjs" },
 	"files": ["dist", "LICENSE", "README.md"],
 	"scripts": {
 		"build": "node build.mjs",
 		"check-types": "tsc --noEmit",
 		"lint": "eslint src tests",
 		"test": "node build.mjs && node ../../scripts/test-node.mjs",
+		"package": "node build.mjs",
 		"prepack": "node build.mjs"
 	},
 	"dependencies": {
-		"@agnai/web-tokenizers": "^0.1.6-pre3",
-		"gpt-tokenizer": "^4.0.0"
+		"@agnai/web-tokenizers": "0.1.6-pre3",
+		"gpt-tokenizer": "4.1.2"
 	},
 	"devDependencies": {
 		"@agentclientprotocol/sdk": "2.16.1",

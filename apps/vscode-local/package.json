@@ -56,13 +56,13 @@
     "esbuild": "^0.28.1"
   },
   "scripts": {
-    "vscode:prepublish": "npm run build",
+    "vscode:prepublish": "npm run package",
     "build": "node esbuild.js",
     "watch": "node esbuild.js --watch",
     "check-types": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p src/webview/tsconfig.json",
     "lint": "eslint src tests",
     "test": "npm run build && node --test \"tests/*.test.cjs\"",
-    "package": "npm run check-types && npm run lint && npm run build"
+    "package": "npm run check-types && npm run lint && node esbuild.js --production"
   },
   "repository": {
     "type": "git",

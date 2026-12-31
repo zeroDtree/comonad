@@ -7,7 +7,6 @@
 #
 # Environment:
 #   CODE_CMD=code-insiders   the VS Code CLI to install into (default: auto-detect)
-#   VSCE_VERSION=4.1.1       the @vscode/vsce version used to package
 
 set -euo pipefail
 
@@ -29,42 +28,18 @@ for arg in "$@"; do
 	esac
 done
 
-command -v node >/dev/null 2>&1 || { echo "node is required (Node 22 or newer)." >&2; exit 1; }
+command -v node >/dev/null 2>&1 || { echo "node is required (Node 24 recommended)." >&2; exit 1; }
 command -v pnpm >/dev/null 2>&1 || { echo "pnpm is required." >&2; exit 1; }
 
 if [ ! -d node_modules ]; then
 	echo "→ Installing dependencies"
-	pnpm install
+	pnpm install --frozen-lockfile
 fi
 
 VERSION="$(node -p "require('./apps/vscode/package.json').version")"
-LOCAL_VERSION="$(node -p "require('./apps/vscode-local/package.json').version")"
-[ "$LOCAL_VERSION" = "$VERSION" ] || {
-	echo "comonad-local is $LOCAL_VERSION but comonad is $VERSION; align them before packaging." >&2
-	exit 1
-}
-VSCE_VERSION="${VSCE_VERSION:-4.1.1}"
 MAIN_VSIX="$ROOT/comonad-$VERSION.vsix"
-LOCAL_VSIX="$ROOT/comonad-local-$LOCAL_VERSION.vsix"
-
-echo "→ Building Comonad $VERSION and comonad-local $LOCAL_VERSION"
-pnpm -r --if-present build
-
-rm -f "$MAIN_VSIX" "$LOCAL_VSIX"
-# pnpm 11 blocks dependency install scripts unless they are allowlisted and asks
-# interactively which ones to run. @vscode/vsce-sign is the only vsce dependency
-# with an install script; it only fetches signing binaries, so allowing it keeps
-# packaging non-interactive.
-VSCE_DLX=(pnpm dlx --allow-build=@vscode/vsce-sign "@vscode/vsce@$VSCE_VERSION")
-(cd "$ROOT/apps/vscode" && "${VSCE_DLX[@]}" package --no-dependencies --out "$MAIN_VSIX")
-(cd "$ROOT/apps/vscode-local" && "${VSCE_DLX[@]}" package --no-dependencies --out "$LOCAL_VSIX")
-
-for file in "$MAIN_VSIX" "$LOCAL_VSIX"; do
-	if [ ! -f "$file" ]; then
-		echo "Packaging failed: $file was not created." >&2
-		exit 1
-	fi
-done
+LOCAL_VSIX="$ROOT/comonad-local-$VERSION.vsix"
+node scripts/release.mjs pair
 
 if [ "$BUILD_ONLY" = 1 ]; then
 	echo "→ Built $MAIN_VSIX and $LOCAL_VSIX (not installed)"

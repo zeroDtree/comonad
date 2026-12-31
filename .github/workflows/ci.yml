@@ -4,56 +4,111 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      archives:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   test:
-    name: Typecheck, lint and test
+    name: Check, test and install
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 11.9.0
+          persist-credentials: false
 
-      - uses: actions/setup-node@v4
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
 
-      - name: Typecheck
-        run: pnpm check-types
+      - name: Install test dependencies
+        run: |
+          pnpm install --frozen-lockfile
+          python3 -m pip install asyncssh==2.26.0
+          sudo apt-get update
+          sudo apt-get install -y xvfb openssh-client unzip
 
-      - name: Lint
-        run: pnpm lint
+      - name: Build plugins without the editor
+        run: |
+          pnpm --filter comonad-plugin-pdf... build
+          pnpm --filter comonad-plugin-math... build
 
-      - name: Check source artifacts
-        run: pnpm check-artifacts
+      - name: Check sources, dependencies and versions
+        run: |
+          pnpm check-types
+          pnpm lint
+          pnpm check-artifacts
+          pnpm check-boundaries
+          node scripts/sync-vsix-version.mjs --check
+          diff -q README.md apps/vscode/README.md
 
-      - name: Check package boundaries and browser bundles
-        run: pnpm check-boundaries
-
-      - name: Check versioned install snippets
-        run: node scripts/sync-vsix-version.mjs --check
-
-      - name: Check README copies match
-        run: diff -q README.md apps/vscode/README.md
-
-      - name: Install Xvfb
-        run: sudo apt-get update && sudo apt-get install -y xvfb
-
-      - name: Test
+      - name: Test workspaces and the single extension
         run: xvfb-run -a pnpm test
 
-      - name: Test the paired extensions
+      - name: Test both extensions together
         run: xvfb-run -a pnpm --filter comonad test:pair
+
+      - name: Package and verify checksums
+        run: |
+          pnpm release:local
+          (cd dist/release && sha256sum --check SHA256SUMS)
+          git diff --exit-code
+
+      - name: Test installed CLI, standard ACP client and OpenSSH
+        run: pnpm test:installed-cli --ssh
+
+      - name: Test fresh VSIX installs
+        run: xvfb-run -a pnpm test:installed-vsix
+
+      - name: Check out the isolated M0 baseline
+        if: inputs.archives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 75e03f6d8e8bf7dec44045a4b006f3c730326141
+          path: .migration/work/m0
+
+      - name: Check session rollback and mixed-version upgrades
+        if: inputs.archives
+        run: |
+          (
+            cd .migration/work/m0
+            pnpm install --frozen-lockfile
+            bash scripts/reinstall.sh --build-only
+            pnpm package:extension-pack
+          )
+          node scripts/check-session-rollback.mjs .migration/work/m0
+          xvfb-run -a pnpm test:installed-vsix --baseline .migration/work/m0
+
+      - name: Use minimum CLI runtime
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.16.0'
+
+      - name: Verify the installed CLI on the minimum runtime
+        run: node scripts/check-installed-cli.mjs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.archives
+        with:
+          name: comonad-archives
+          path: dist/release
+          if-no-files-found: error
 
   docs:
     name: Build docs
@@ -63,16 +118,13 @@ jobs:
       run:
         working-directory: docs
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: docs/package-lock.json
-
-      - name: Install docs dependencies
-        run: npm ci
-
-      - name: Build docs
-        run: npm run build
+      - run: npm ci
+      - run: npm run build

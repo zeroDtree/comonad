@@ -15,20 +15,24 @@
     "check-types": "pnpm build:test-deps && pnpm -r --if-present check-types",
     "lint": "pnpm -r --if-present lint",
     "check-artifacts": "node scripts/check-source-artifacts.mjs",
-    "package:extension-pack": "cd packaging/comonad-extension-pack && pnpm dlx --allow-build=@vscode/vsce-sign @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix",
+    "package:extension-pack": "node scripts/release.mjs pack",
     "docs:dev": "pnpm --prefix docs run dev",
     "docs:build": "pnpm --prefix docs run build",
     "version:bump": "bash scripts/bump-version.sh",
-    "release:publish": "bash scripts/auto_publish.sh",
     "reinstall": "bash scripts/reinstall.sh",
     "clean:vsix": "node scripts/clean-vsix.mjs",
-    "check-boundaries": "node scripts/check-boundaries.mjs"
+    "check-boundaries": "node scripts/check-boundaries.mjs",
+    "package:cli": "node scripts/release.mjs cli",
+    "release:local": "node scripts/release.mjs",
+    "test:installed-cli": "node scripts/check-installed-cli.mjs",
+    "test:installed-vsix": "node scripts/check-installed-vsix.mjs --candidate dist/release"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "24.x",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.61.1",
-    "eslint": "^10.5.0"
+    "eslint": "^10.5.0",
+    "@vscode/vsce": "4.1.1"
   }
 }

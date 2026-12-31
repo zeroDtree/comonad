@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
-const usage = `Usage: node scripts/ssh-bridge.mjs [options] HOST -- [run options] "prompt"
+const usage = `Usage: comonad-ssh [options] HOST -- [run options] "prompt"
   --local PATH       Local comonad executable (default comonad)
   --remote PATH      Remote comonad executable (default comonad)
   --cwd PATH         Absolute workspace on the remote POSIX host

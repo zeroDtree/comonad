@@ -1,4 +1,4 @@
-name: Build VSIX artifacts
+name: Build and verify local archives
 
 on:
   workflow_dispatch:
@@ -8,28 +8,6 @@ permissions:
 
 jobs:
   package:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11.9.0
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: sudo apt-get update && sudo apt-get install -y xvfb
-      - run: xvfb-run -a pnpm test
-      - run: xvfb-run -a pnpm --filter comonad test:pair
-      - run: node scripts/sync-vsix-version.mjs --check
-      - run: bash scripts/reinstall.sh --build-only
-      - run: pnpm package:extension-pack
-      - uses: actions/upload-artifact@v7
-        with:
-          name: comonad-vsixs
-          path: '*.vsix'
-          if-no-files-found: error
+    uses: ./.github/workflows/ci.yml
+    with:
+      archives: true

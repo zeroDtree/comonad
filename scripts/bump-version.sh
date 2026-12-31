@@ -25,13 +25,13 @@ Usage:
   scripts/bump-version.sh <patch|minor|major|x.y.z> [options]
 
 What it does:
-  1. checks the branch is clean and not behind origin
-  2. bumps apps/vscode/package.json, apps/vscode-local/package.json, the root package and the extension pack
-  3. syncs the versioned VSIX name in README.md and the docs landing pages
+  1. checks that the local branch is clean
+  2. bumps the root package, both extensions, the CLI and the extension pack
+  3. syncs versioned archive names in the installation guides
   4. prepends a CHANGELOG.md section
   5. commits "release: x.y.z"
 
-It does not build, tag or push. Run scripts/auto_publish.sh next.
+This command is local only. Run pnpm release:local to build archives.
 
 Options:
   -y, --yes          do not ask for confirmation
@@ -46,13 +46,12 @@ Examples:
   scripts/bump-version.sh patch --dry-run
   scripts/bump-version.sh minor --notes "Add the new tool; fix the parser" --yes
 
-Requires git, node and pnpm.
+Requires git and node.
 EOF
 }
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '\n→ %s\n' "$*"; }
-warn() { printf 'warning: %s\n' "$*" >&2; }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -90,7 +89,7 @@ done
 	exit 2
 }
 
-for cmd in git node pnpm; do
+for cmd in git node; do
 	command -v "$cmd" >/dev/null 2>&1 || die "$cmd is required"
 done
 
@@ -100,26 +99,8 @@ CURRENT_BRANCH="$(git branch --show-current)"
 [ "$CURRENT_BRANCH" = "$BRANCH" ] || die "must be on $BRANCH (current: $CURRENT_BRANCH)"
 [ -z "$(git status --porcelain)" ] || die "working tree is not clean; commit or stash first"
 
-git fetch --quiet origin "$BRANCH" --tags || die "git fetch origin $BRANCH failed"
-git rev-parse --verify "origin/$BRANCH" >/dev/null 2>&1 || die "origin/$BRANCH not found"
-git merge-base --is-ancestor "origin/$BRANCH" HEAD || \
-	die "local $BRANCH is behind origin/$BRANCH; pull or rebase first"
-
-json_version() {
-	node -p "require('./$1').version"
-}
-
-OLD_VERSION="$(json_version apps/vscode/package.json)"
-ROOT_VERSION="$(json_version package.json)"
-PACK_VERSION="$(json_version packaging/comonad-extension-pack/package.json)"
-LOCAL_VERSION="$(json_version apps/vscode-local/package.json)"
-
-[ "$ROOT_VERSION" = "$OLD_VERSION" ] || \
-	die "package.json is $ROOT_VERSION but apps/vscode/package.json is $OLD_VERSION; align them first"
-[ "$PACK_VERSION" = "$OLD_VERSION" ] || \
-	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but apps/vscode/package.json is $OLD_VERSION; align them first"
-[ "$LOCAL_VERSION" = "$OLD_VERSION" ] || \
-	die "apps/vscode-local/package.json is $LOCAL_VERSION but apps/vscode/package.json is $OLD_VERSION; align them first"
+node scripts/sync-vsix-version.mjs --check
+OLD_VERSION="$(node -p "require('./package.json').version")"
 
 bump_semver() {
 	node -e '
@@ -155,9 +136,6 @@ TAG="v$NEW_VERSION"
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 	die "tag $TAG already exists"
 fi
-REMOTE_TAG="$(git ls-remote --tags origin "refs/tags/$TAG")"
-[ -z "$REMOTE_TAG" ] || die "tag $TAG already exists on origin"
-
 LAST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
 if [ -n "$NOTES" ]; then
 	RELEASE_NOTES="$NOTES"
@@ -170,17 +148,13 @@ else
 fi
 [ -n "$RELEASE_NOTES" ] || RELEASE_NOTES="- Maintenance release."
 
-LOCAL_LINE="  local:       $OLD_VERSION -> $NEW_VERSION"
-
 cat <<EOF
 
 Release plan
   branch:      $BRANCH
   version:     $OLD_VERSION -> $NEW_VERSION
-  tag:         $TAG
-  snippets:    README.md, apps/vscode/README.md, docs/index.md, docs/zh/index.md
+  artifacts:   both extensions, extension pack, CLI
   changelog:   $([ "$NO_CHANGELOG" = 1 ] && echo "skipped" || echo "CHANGELOG.md")
-$LOCAL_LINE
   changes:
 $(printf '%s\n' "$RELEASE_NOTES" | sed 's/^/    /')
 
@@ -204,35 +178,7 @@ if [ "$ASSUME_YES" != 1 ]; then
 fi
 
 info "Bumping $OLD_VERSION -> $NEW_VERSION"
-OLD_VERSION="$OLD_VERSION" NEW_VERSION="$NEW_VERSION" \
-node <<'NODE'
-const fs = require("fs");
-
-function bump(file, expected, nextVersion) {
-	const text = fs.readFileSync(file, "utf8");
-	const match = text.match(/"version"\s*:\s*"([^"]+)"/);
-	if (!match) throw new Error(`${file}: no version field`);
-	if (match[1] !== expected) throw new Error(`${file}: expected ${expected}, found ${match[1]}`);
-	fs.writeFileSync(file, text.replace(/"version"\s*:\s*"[^"]+"/, `"version": "${nextVersion}"`));
-}
-
-bump("apps/vscode/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
-bump("apps/vscode-local/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
-bump("package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
-bump("packaging/comonad-extension-pack/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
-
-const main = JSON.parse(fs.readFileSync("apps/vscode/package.json", "utf8"));
-const local = JSON.parse(fs.readFileSync("apps/vscode-local/package.json", "utf8"));
-const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
-const pack = JSON.parse(fs.readFileSync("packaging/comonad-extension-pack/package.json", "utf8"));
-if (main.version !== process.env.NEW_VERSION || local.version !== process.env.NEW_VERSION ||
-	root.version !== process.env.NEW_VERSION || pack.version !== process.env.NEW_VERSION) {
-	throw new Error("version validation failed");
-}
-NODE
-
-info "Syncing versioned install snippets"
-node scripts/sync-vsix-version.mjs
+node scripts/sync-vsix-version.mjs --set "$NEW_VERSION"
 
 if [ "$NO_CHANGELOG" != 1 ]; then
 	[ -f CHANGELOG.md ] || die "CHANGELOG.md not found"
@@ -270,6 +216,8 @@ git diff --check || die "diff has whitespace errors"
 FILES=(
 	apps/vscode/package.json
 	apps/vscode-local/package.json
+	apps/cli/package.json
+	apps/cli/README.md
 	package.json
 	packaging/comonad-extension-pack/package.json
 	README.md
@@ -282,7 +230,7 @@ FILES=(
 if [ "$NO_COMMIT" = 1 ]; then
 	info "Version files written (not committed)"
 	printf '  %s\n' "${FILES[@]}"
-	echo "Commit them, then run scripts/auto_publish.sh."
+	echo "Build the archives locally with pnpm release:local."
 	exit 0
 fi
 
@@ -290,6 +238,5 @@ info "Committing the release preparation"
 git add "${FILES[@]}"
 git commit -m "release: $NEW_VERSION" || die "git commit failed; inspect git status"
 
-info "Prepared $TAG"
-echo "Next: scripts/auto_publish.sh"
-echo "  or: pnpm release:publish"
+info "Prepared $NEW_VERSION locally"
+echo "Build the archives with pnpm release:local."

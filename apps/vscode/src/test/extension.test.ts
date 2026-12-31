@@ -469,7 +469,7 @@ suite('Comonad domain', () => {
 		assert.strictEqual(manifest.capabilities?.untrustedWorkspaces?.supported, 'limited', 'project plugins and hooks need trust');
 	});
 
-	test('the workspace extension and its local host share one version', () => {
+	test('the application manifests and extension pack share one version', () => {
 		// `out/test` → apps/vscode → apps → the monorepo root.
 		const repo = join(__dirname, '..', '..', '..', '..');
 		const versionOf = (path: string): string =>
@@ -478,10 +478,7 @@ suite('Comonad domain', () => {
 		assert.strictEqual(versionOf('apps/vscode-local/package.json'), version, 'both extensions ship one version');
 		assert.strictEqual(versionOf('package.json'), version, 'the monorepo root follows');
 		assert.strictEqual(versionOf('packaging/comonad-extension-pack/package.json'), version, 'the extension pack follows');
-		const bump = readFileSync(join(repo, 'scripts', 'bump-version.sh'), 'utf8');
-		assert.ok(bump.includes('bump("apps/vscode-local/package.json"'), 'the release bump moves both extensions');
-		const publish = readFileSync(join(repo, 'scripts', 'auto_publish.sh'), 'utf8');
-		assert.ok(publish.includes('apps/vscode-local/package.json'), 'publishing validates the local manifest');
+		assert.strictEqual(versionOf('apps/cli/package.json'), version, 'CLI follows');
 	});
 
 	test('the manifest contributes the file review custom editor, not a webview panel', () => {
