@@ -9,7 +9,8 @@ import {
 import {
 	mergeSettings, readSettings, sandboxKind, sanitizeProviderLayer, settingsFile, type SettingsData, type SettingsScope,
 } from '@comonad/harness/host';
-import { providerSecretKey, resolveProviderLayers, type KeyProvider, type ProviderEntry } from '@comonad/model';
+import { definitionIdOf, keyEnvNames, providerSecretKey, resolveProviderLayers, type KeyProvider, type ProviderEntry } from '@comonad/model';
+import { MODEL_DEFINITIONS } from '@comonad/model-host';
 import { PrivateFiles } from './private-files';
 
 export interface NodeOptions {
@@ -100,6 +101,32 @@ export class NodePaths {
 		this.pluginRoot = join(this.storage.root, 'extensions');
 		this.files = new PrivateFiles(this.library, this.redactor);
 	}
+
+	settingsPath(scope: SettingsScope) { return settingsFile(this.userHome, this.directory, scope); }
+
+	/** Old transcripts may predate redaction. Never start a catalog or write to the store to list them. */
+	protectHistory(trusted = this.files.trusted(this.directory)): void {
+		const layers = [readSettings(this.settingsPath('user')).data];
+		if (trusted) {
+			layers.push(readSettings(this.settingsPath('workspace')).data);
+		}
+		// Cover both layers even when a project overrides a user provider or disables it.
+		for (const layer of layers) {
+			for (const entry of Object.values(sanitizeProviderLayer(layer.providers).providers)) {
+				if (!entry) {
+					continue;
+				}
+				const definition = MODEL_DEFINITIONS.find(item => item.id === definitionIdOf(entry));
+				for (const name of keyEnvNames(entry.keyEnv ?? definition?.keyEnv)) {
+					this.redactor.add(process.env[name]?.trim());
+				}
+				const base = entry.base || definition?.baseURL;
+				if (base) {
+					this.files.secret(providerSecretKey(base));
+				}
+			}
+		}
+	}
 }
 
 /** Creating this host is read-only. Only startHarness opens writable state. */
@@ -137,7 +164,6 @@ export class NodeHost extends NodePaths implements Host {
 	sandboxKind() { return this.#sandbox; }
 	config() { return { ...this.#config }; }
 	layers() { return this.#layers; }
-	settingsPath(scope: SettingsScope) { return settingsFile(this.userHome, this.directory, scope); }
 
 	// Settings are immutable for a running client. Only the explicit config command changes them.
 	async update(): Promise<never> { throw new Error('Use comonad config to edit settings.'); }

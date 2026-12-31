@@ -41,6 +41,9 @@ export async function conversation(node: NodeOptions, options: Conversation, con
 		try {
 			signal.throwIfAborted();
 			const host = new NodeHost(node, redactor);
+			if (options.id) {
+				host.protectHistory(host.trusted());
+			}
 			transport = await options.bridge?.();
 			app = await startHarness(host, transport);
 			return await interact(app, host);

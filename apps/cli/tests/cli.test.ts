@@ -452,3 +452,32 @@ test('SIGINT cancels an open input pipe before a prompt or partial credential ca
 	assert.equal(f.calls.length, 0);
 	assert.deepEqual(files(f.library), before);
 });
+
+test('listing and reading older transcripts mask configured secrets without starting another model call', async t => {
+	const f = await fixture(t);
+	f.configure();
+	const stored = 'history-fixture-owner-key';
+	const keys = [secret];
+	if (process.platform !== 'win32') {
+		assert.equal((await f.run(['config', 'set-key', 'fixture'], { stdin: stored })).code, 0);
+		keys.push(stored);
+	}
+	const id = events(await f.run(['run', '--json', 'hello']))[0].sessionId;
+	const path = join(f.state, 'sessions', id + '.json');
+	const old = JSON.parse(readFileSync(path, 'utf8'));
+	old.title = 'old ' + keys.join(' ');
+	old.transcript.findLast((row: Message) => row.role === 'assistant').content = old.title;
+	writeFileSync(path, JSON.stringify(old));
+	const before = files(f.library);
+	const expected = 'old ' + keys.map(() => '[redacted]').join(' ');
+	const listed = await f.run(['session', 'list', '--json']);
+	assert.equal(JSON.parse(listed.stdout)[0].title, expected);
+	assert.ok((await f.run(['session', 'list'])).stdout.endsWith(expected + '\n'));
+	assert.deepEqual(files(f.library), before);
+	const resumed = await f.run(['session', 'resume', id, '--json']);
+	assert.equal(events(resumed).at(-1).text, expected);
+	for (const key of keys) {
+		assert.ok(!(listed.stdout + listed.stderr + resumed.stdout + resumed.stderr).includes(key));
+	}
+	assert.equal(f.calls.length, 1);
+});

@@ -9,8 +9,6 @@ import {
 	type LoadSessionRequest, type NewSessionRequest, type PromptRequest, type PromptResponse, type ResumeSessionRequest,
 } from '@agentclientprotocol/sdk';
 import { listSessions, type Harness, type Session } from '@comonad/harness';
-import { definitionIdOf, keyEnvNames } from '@comonad/model';
-import { MODEL_DEFINITIONS } from '@comonad/model-host';
 import { version } from '../../package.json';
 import { NodeHost, startHarness, type NodeOptions } from '../host/node';
 import { capabilities, extension, pending, requireIdle, review, reviewParams, sessionParam, taskGraph } from './extensions';
@@ -71,21 +69,6 @@ class Sessions {
 		return listSessions(this.host.storage.sessions, this.host.workspace());
 	}
 
-	/** History can contain old model output. Register local credentials without querying the catalog. */
-	private async protectHistory(): Promise<void> {
-		const keys = this.host.keys();
-		for (const entry of this.host.entries()) {
-			const definition = MODEL_DEFINITIONS.find(item => item.id === definitionIdOf(entry));
-			for (const name of keyEnvNames(entry.keyEnv ?? definition?.keyEnv)) {
-				this.host.redactor.add(keys.env(name)?.trim());
-			}
-			const base = entry.base || definition?.baseURL;
-			if (base) {
-				await keys.keyFor(base, entry.id, entry.origin);
-			}
-		}
-	}
-
 	private async list({ cwd, cursor }: ListSessionsRequest) {
 		if (typeof cwd === 'string') {
 			checkWorkspace(this.host, cwd);
@@ -96,7 +79,7 @@ class Sessions {
 			throw RequestError.invalidParams(undefined, 'Unknown session cursor.');
 		}
 		if (all.length) {
-			await this.protectHistory();
+			this.host.protectHistory(this.host.trusted());
 		}
 		const sessions = all.slice(start, start + PAGE_SIZE).map(session => ({
 			sessionId: session.id, cwd: this.host.workspace(), title: this.host.redactor.text(session.title),
@@ -131,7 +114,7 @@ class Sessions {
 	private open(params: ResumeSessionRequest, client: AgentContext, signal: AbortSignal, replay: boolean) {
 		checkSetup(this.host, params);
 		return this.using(params.sessionId, async (app, session) => {
-			await this.protectHistory();
+			this.host.protectHistory(this.host.trusted());
 			if (replay) {
 				await this.updates(client, session.id).replay(session, signal, app.ctx.get('orchestrator')?.board(session));
 			}

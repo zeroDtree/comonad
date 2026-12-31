@@ -146,9 +146,13 @@ async function main(controller: AbortController): Promise<number> {
 		await plugins(options.workspace, args, !!values.json);
 	} else if (command === 'session' && action === 'list' && args.length === 1) {
 		const paths = new NodePaths(options);
-		const list = listSessions(paths.storage.sessions, paths.directory)
+		const history = listSessions(paths.storage.sessions, paths.directory);
+		if (history.length) {
+			paths.protectHistory(options.trust);
+		}
+		const list = history
 			.sort((a, b) => b.updatedAt - a.updatedAt)
-			.map(({ id, title, updatedAt, cursor }) => ({ id, title, updatedAt, suspended: !!cursor }));
+			.map(({ id, title, updatedAt, cursor }) => ({ id, title: paths.redactor.text(title), updatedAt, suspended: !!cursor }));
 		if (values.json) {
 			writeOutput(JSON.stringify(list) + '\n');
 		} else {
