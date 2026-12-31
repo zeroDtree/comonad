@@ -1,0 +1,58 @@
+{
+	"name": "@comonad/harness",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Headless Comonad runtime, tool policies and session services.",
+	"license": "AGPL-3.0-only",
+	"engines": {
+		"node": ">=22.15.0"
+	},
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"files": [
+		"dist"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json && node build.mjs",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src tests",
+		"test": "node ../../scripts/test-node.mjs"
+	},
+	"dependencies": {
+		"@agnai/web-tokenizers": "^0.1.6-pre3",
+		"@comonad/model": "workspace:*",
+		"@comonad/model-host": "workspace:*",
+		"@comonad/protocol": "workspace:*",
+		"cordis": "4.0.0-rc.10",
+		"gpt-tokenizer": "^4.0.0",
+		"ignore": "^5.3.2",
+		"schemastery": "^3.18.0",
+		"tiny-pinyin": "^1.3.2",
+		"yaml": "^2.9.1"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		},
+		"./browser": {
+			"types": "./dist/browser.d.ts",
+			"default": "./dist/browser.js"
+		},
+		"./plugin-api": {
+			"types": "./dist/plugin-api.d.ts",
+			"default": "./dist/plugin-api.js"
+		},
+		"./host": {
+			"types": "./dist/host.d.ts",
+			"default": "./dist/host.js"
+		},
+		"./testing": {
+			"types": "./dist/testing.d.ts",
+			"default": "./dist/testing.js"
+		}
+	},
+	"devDependencies": {
+		"esbuild": "^0.28.1"
+	}
+}

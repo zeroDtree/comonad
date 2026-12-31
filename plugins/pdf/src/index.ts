@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { Context, Plugin } from 'cordis';
+import type { ReferenceResolver } from '@comonad/harness/plugin-api';
 import { pdfResolver } from './extract';
+
+export { pdfResolver };
 
 /**
  * PDF documents for Comonad, as an installable row.
@@ -11,10 +14,14 @@ import { pdfResolver } from './extract';
  */
 
 export async function apply(ctx: Context): Promise<void> {
-	ctx.effect(() => ctx.references.register(pdfResolver));
+	const registry: { register(value: ReferenceResolver): () => void } | undefined = ctx.get('references');
+	if (!registry) {
+		throw new Error('The pdf plugin requires the references service');
+	}
+	ctx.effect(() => registry.register(pdfResolver));
 }
 
-const plugin = apply as Plugin.Function;
+const plugin: Plugin.Function = apply;
 Object.defineProperty(plugin, 'name', { value: 'pdf', configurable: true });
 plugin.inject = ['references'];
 export default plugin;

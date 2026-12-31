@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import {
 	addressedTo,
@@ -6,7 +7,7 @@ import {
 	normalizeTarget,
 	recordKey,
 	sanitizeMailboxRecord,
-} from '../lib/mailbox';
+} from '../src/lib/mailbox';
 
 suite('Coordination mailbox', () => {
 	test('targets are a task slug, all, or the orchestrator', () => {

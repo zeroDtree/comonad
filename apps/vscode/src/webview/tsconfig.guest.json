@@ -13,10 +13,9 @@
 		"./chat.ts",
 		"./settings.ts",
 		"./guest-dom.d.ts",
-		"../lib/chat-protocol.ts",
-		"../lib/settings-protocol.ts",
-		"../lib/message-time.ts",
-		"../lib/prompt-html.ts",
-		"../lib/reference-format.ts"
+		"../shared/chat-protocol.ts",
+		"../shared/settings-protocol.ts",
+		"../shared/message-time.ts",
+		"../shared/prompt-html.ts"
 	]
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { parseRules, type RuleSet } from '../lib/policy';
+import { parseRules, type RuleSet } from '../src/lib/policy';
 import {
 	buildSubagentPolicy,
 	intersectCapabilities,
@@ -9,8 +10,8 @@ import {
 	tightenRules,
 	tightenSubagentPolicy,
 	type ParentFacts,
-} from '../lib/subagent';
-import type { SessionPolicy } from '../lib/types';
+} from '../src/lib/subagent';
+import type { SessionPolicy } from '../src/lib/types';
 
 const rules = (patch: Partial<RuleSet> = {}): RuleSet => ({ allow: [], ask: [], deny: [], ...patch });
 

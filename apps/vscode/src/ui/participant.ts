@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { clip, describe, preview, scopeOf } from '@comonad/harness/host';
+import { type ApprovalDecision, type TextAttachment } from '@comonad/harness';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { clip, describe, preview } from '../lib/util';
-import type { ApprovalDecision, TextAttachment } from '../lib/types';
-import { scopeOf } from '../services/references';
 
 /** `@comonad` inside VS Code's chat view. The standalone panel lives in chat-panel.ts. */
 

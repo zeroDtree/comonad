@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test, beforeEach as setup, afterEach as teardown } from 'node:test';
 import * as assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -33,7 +34,7 @@ import {
 	validateName,
 	type Skill,
 	type SkillSource,
-} from '../lib/skills';
+} from '../src/lib/skills';
 
 interface BuildOptions {
 	source?: SkillSource;

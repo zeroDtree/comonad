@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { parseAgentEnvelope } from '../lib/agent-output';
+import { parseAgentEnvelope } from '../src/lib/agent-output';
 import {
 	CLAIM_RELEASED,
 	MAX_NOTICE_TEXT,
@@ -12,9 +13,9 @@ import {
 	noticeDigest,
 	noticeText,
 	pageReport,
-} from '../lib/runs';
-import type { RunNotification } from '../lib/task-graph';
-import type { AgentSpawnOutcome } from '../lib/types';
+} from '../src/lib/runs';
+import type { RunNotification } from '../src/lib/task-graph';
+import type { AgentSpawnOutcome } from '../src/lib/types';
 
 function notice(overrides: Partial<RunNotification> = {}): RunNotification {
 	return {

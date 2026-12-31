@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { asDangerPolicy, asStoredWorkMode, asWorkMode, capabilitiesOf, dangerReviewable, evaluatePolicy, type PolicyInput } from '../lib/policy';
-import { DEFAULT_SANDBOX_MODE } from '../lib/sandbox';
-import type { SessionPolicy, ToolCall, ToolSpec } from '../lib/types';
+import { asDangerPolicy, asStoredWorkMode, asWorkMode, capabilitiesOf, dangerReviewable, evaluatePolicy, type PolicyInput } from '../src/lib/policy';
+import { DEFAULT_SANDBOX_MODE } from '../src/lib/sandbox';
+import type { SessionPolicy, ToolCall, ToolSpec } from '../src/lib/types';
 
 const readTool: ToolSpec = {
 	name: 'read_file',

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { MODE_LABELS } from '@comonad/harness/host';
+import { type Session } from '@comonad/harness';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import { join } from 'node:path';
-import { MODE_LABELS } from '../lib/policy';
-import type { Session } from '../services/sessions';
 import { registerCommand } from './register';
 
 /** Sessions tree view with open / fork / rename / delete / export commands. */

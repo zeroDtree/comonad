@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -9,7 +10,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
  * `cordis`, not the `@comonad/*` host namespace. Credentials arrive through KeyProvider.
  */
 
-const packageSrc = resolve(__dirname, '..', '..', 'packages', 'comonad-model', 'src');
+const packageSrc = resolve(__dirname, '..', '..', 'src');
 
 function sources(dir: string): string[] {
 	const out: string[] = [];

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from 'cordis';
-import { Checkpoints } from '../services/checkpoints';
+import { Checkpoints } from '../src/services/checkpoints';
 
 async function withJournal(run: (ctx: Context, work: string) => Promise<void>): Promise<void> {
 	const root = mkdtempSync(join(tmpdir(), 'comonad-checkpoints-'));

@@ -5,6 +5,11 @@
 	"version": "0.2.0",
 	"private": true,
 	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"exports": {
+		".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+		"./extract": { "types": "./dist/extract.d.ts", "default": "./dist/index.js" }
+	},
 	"comonad": {
 		"plugin": true,
 		"requires": ["references"],
@@ -13,8 +18,26 @@
 	"files": [
 		"dist"
 	],
-	"dependencies": {
+	"scripts": {
+		"build": "tsc -p tsconfig.json && node ../../scripts/build-plugin.mjs",
+		"watch": "node ../../scripts/build-plugin.mjs --watch",
+		"package": "pnpm build",
+		"check-types": "tsc --noEmit",
+		"lint": "eslint src",
+		"test": "pnpm build && node --test tests/*.test.cjs"
+	},
+	"peerDependencies": {
+		"cordis": "4.0.0-rc.10"
+	},
+	"devDependencies": {
+		"@comonad/harness": "workspace:*",
+		"@types/node": "24.x",
 		"cordis": "4.0.0-rc.10",
+		"esbuild": "^0.28.1",
+		"eslint": "^10.5.0",
+		"typescript": "^6.0.3"
+	},
+	"dependencies": {
 		"unpdf": "^1.9.1"
 	}
 }

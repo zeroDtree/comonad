@@ -22,7 +22,7 @@ import type { AgentEvidence, TaskGraphAccess } from './task-graph';
 export type { SandboxMode } from './sandbox';
 
 // The conversation message model is the model runtime's vocabulary; @comonad/model owns it
-// and this module re-exports it for the kernel and the plugins that import `@comonad/lib/types`.
+// and this module re-exports it for the kernel and public plugin contracts.
 export type {
 	AttachmentPart,
 	AttachmentSource,

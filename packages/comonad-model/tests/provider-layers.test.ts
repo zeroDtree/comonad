@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { resolveProviderLayers } from '../src/config/provider-layers';
 import type { ProviderEntry, ProviderLayer } from '../src/config/schema';

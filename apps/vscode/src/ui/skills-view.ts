@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { type Skill, SKILL_SOURCES, type SkillIssue, type SkillScope, type SkillSource } from '@comonad/harness/host';
 import { basename, dirname } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { SKILL_SOURCES, type Skill, type SkillIssue, type SkillScope, type SkillSource } from '../lib/skills';
 import { registerCommand } from './register';
 
 /**

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { type FileChange, isComonadPath, type JournalEntry, type JournalFile } from '@comonad/harness/testing';
+import { diffLines, hunkKey, sameDocumentText } from '@comonad/harness/browser';
 import * as assert from 'node:assert';
-import { isComonadPath, type FileChange, type JournalEntry, type JournalFile } from '../lib/journal';
-import { diffLines, hunkKey, sameDocumentText } from '../lib/line-diff';
 import {
 	fileReviewBlocked,
 	fileReviewIdle,
@@ -10,9 +10,9 @@ import {
 	hunkStartLine,
 	hunkViews,
 	nextHunkAfterAction,
-} from '../lib/file-review-model';
-import { fileSummary, findHunk, reviewBlocks, reviewedPaths, reviewState } from '../lib/review-model';
-import type { ReviewBlock } from '../lib/review-protocol';
+} from '../shared/file-review-model';
+import { fileSummary, findHunk, reviewBlocks, reviewedPaths, reviewState } from '../shared/review-model';
+import type { ReviewBlock } from '../shared/review-protocol';
 
 function changeOf(path: string, baseline: string, current: string, extra: Partial<FileChange> = {}): FileChange {
 	const diff = diffLines(baseline, current);

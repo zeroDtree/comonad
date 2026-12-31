@@ -2,6 +2,7 @@ out
 dist
 node_modules
 apps/vscode/packages/
+apps/vscode/.plugins-*/
 packages/*/resources/*.js
 packages/*/resources/*.js.map
 apps/*/resources/*.js

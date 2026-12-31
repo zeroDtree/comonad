@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 /**
  * The trust boundary: a tool call is model output. These tests pin the three places that
  * must agree — the protocol marks a malformed call, the policy refuses it, the executor
@@ -6,12 +7,12 @@
  */
 import * as assert from 'node:assert';
 import { toAnthropicMessages, toOpenAiMessages, validateToolCall } from '@comonad/model';
-import { issueAuthorization } from '../lib/authorization';
-import { evaluatePolicy, type PolicyInput } from '../lib/policy';
-import { DEFAULT_SANDBOX_MODE } from '../lib/sandbox';
-import { validateToolArguments } from '../lib/tool-schema';
-import { objectSchema, type SessionPolicy, type ToolCall, type ToolContext, type ToolSpec } from '../lib/types';
-import { createTestKernel } from './harness';
+import { issueAuthorization } from '../src/lib/authorization';
+import { evaluatePolicy, type PolicyInput } from '../src/lib/policy';
+import { DEFAULT_SANDBOX_MODE } from '../src/lib/sandbox';
+import { validateToolArguments } from '../src/lib/tool-schema';
+import { objectSchema, type SessionPolicy, type ToolCall, type ToolContext, type ToolSpec } from '../src/lib/types';
+import { createTestKernel } from '../src/testing';
 
 const readTool: ToolSpec = {
 	name: 'grep_files',

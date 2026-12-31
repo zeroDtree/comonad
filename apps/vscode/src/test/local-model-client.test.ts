@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { HostTransportMissingError } from '@comonad/harness';
+import { createTestKernel, type TestKernel, waitFor } from '@comonad/harness/testing';
 import * as assert from 'node:assert';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
@@ -9,9 +11,7 @@ import {
 	type ModelCatalogResult,
 } from '@comonad/protocol';
 import { localCatalog } from '../plugins/local-catalog';
-import { HostTransportMissingError } from '../contracts/host-transport';
-import { vscodeTransport } from '../platform/vscode-transport';
-import { createTestKernel, waitFor, type TestKernel } from './harness';
+import { vscodeTransport } from '../host/transport';
 
 suite('Local model catalog and command adapter', () => {
 	let kernel: TestKernel;

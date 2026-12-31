@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+	DEFAULT_IGNORE_OPTIONS,
+	formatReference,
+	type IgnoreOptions,
+	isDeniedRead,
+	isInside,
+	pathEntry,
+	type PathEntry,
+	rankEntries,
+	REFERENCE_LIMITS,
+	referenceKey,
+	type ReferenceScope,
+	WorkspaceIgnore,
+} from '@comonad/harness/host';
+import { type ReferenceRequest } from '@comonad/harness';
 import { relative, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { formatReference, pathEntry, rankEntries, referenceKey, type PathEntry } from '../lib/references';
-import { isDeniedRead, isInside } from '../lib/sandbox';
-import type { ReferenceRequest } from '../lib/types';
-import { REFERENCE_LIMITS, type ReferenceScope } from '../services/references';
-import { DEFAULT_IGNORE_OPTIONS, WorkspaceIgnore, type IgnoreOptions } from '../lib/workspace-ignore';
 
 /**
  * The composer's mention picker: file and folder ranking, VS Code symbol search, and the current

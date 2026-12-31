@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { type Plugins, warmLoginPath } from '@comonad/harness/host';
 import * as vscode from 'vscode';
 import { createApp } from './app';
-import { warmLoginPath } from './lib/sandbox';
-import type { Plugins } from './services/plugins';
 
 /** Extension entry: build the Cordis application and dispose it on deactivate. */
 

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import {
 	MAX_REVIEW_COMMAND_CHARS,
 	commandsWithinReviewLimit,
 	dangerReviewPrompt,
 	parseDangerVerdict,
-} from '../lib/danger-review';
+} from '../src/lib/danger-review';
 
 suite('Danger review prompt', () => {
 	test('the prompt names the workspace, the policy facts, the reason and every command', () => {

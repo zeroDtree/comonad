@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { ChangedOutsideError, describe, DirtyEditorError, type FileChange, isInside } from '@comonad/harness/host';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { describe } from '../lib/util';
-import type { FileChange } from '../lib/journal';
-import { ChangedOutsideError, DirtyEditorError } from '../lib/journal';
-import { fileSummary, findHunk, reviewState } from '../lib/review-model';
-import type { ReviewHostMessage, ReviewState } from '../lib/review-protocol';
-import { isInside } from '../lib/sandbox';
+import { fileSummary, findHunk, reviewState } from '../shared/review-model';
+import type { ReviewHostMessage, ReviewState } from '../shared/review-protocol';
 import { keepHunkAction, undoHunkAction } from './hunk-actions';
 import { explainDirty, journalPending, journalScope, SHELL_NOTE, undoPaths, unsavedPaths, type JournalScope } from './journal-actions';
 import { registerCommand } from './register';

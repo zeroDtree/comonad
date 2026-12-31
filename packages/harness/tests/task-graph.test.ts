@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { BUILTIN_ROLES } from '../lib/agents';
+import { BUILTIN_ROLES } from '../src/lib/agents';
 import {
 	boardOf,
 	checkTaskGraph,
@@ -19,7 +20,7 @@ import {
 	type TaskNode,
 	type TaskNodeInput,
 	type TaskGraphInput,
-} from '../lib/task-graph';
+} from '../src/lib/task-graph';
 
 const roles = new Map(BUILTIN_ROLES.map((role) => [role.id, role]));
 

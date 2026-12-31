@@ -32,7 +32,7 @@ import {
 	ModelBridgePausedError,
 	createModelBridgePlugin,
 	type ModelBridgeOptions,
-} from '../src/services/local-model-client';
+} from '../src/services/model-bridge-client';
 import { logPlugin } from '../src/services/log';
 import { modelPlugin } from '../src/services/model';
 

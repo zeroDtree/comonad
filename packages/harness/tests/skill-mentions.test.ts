@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import type { ReferenceLike } from '../lib/reference-format';
-import { parseSkill, SKILL_FOOTER, type Skill, type SkillSource } from '../lib/skills';
-import { expandSkillMentions, type SkillMentionLoad } from '../lib/skill-mentions';
+import type { ReferenceLike } from '../src/lib/reference-format';
+import { parseSkill, SKILL_FOOTER, type Skill, type SkillSource } from '../src/lib/skills';
+import { expandSkillMentions, type SkillMentionLoad } from '../src/lib/skill-mentions';
 
 /**
  * The pick-driven skill expansion: only a skill pick loads anything, prose `$name` is inert, and

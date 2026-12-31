@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 /**
  * Liveness conformance: quiet is not dead. The transport owns connect and idle clocks, the
  * runtime owns progress; a deadline is always a `timeout`, and only the caller's signal is

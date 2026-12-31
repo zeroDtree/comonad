@@ -3,7 +3,7 @@
  * Prompt-body HTML for the chat transcript. Pure: no DOM, so tests import it directly.
  */
 
-import { MAX_REFERENCES, referenceKey, type ReferenceLike } from './reference-format';
+import { MAX_REFERENCES, referenceKey, type ReferenceLike } from '@comonad/harness/browser';
 
 export interface PromptSpan {
 	start: number;

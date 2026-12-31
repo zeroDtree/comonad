@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
+import type { ChatAssetSpec } from '@comonad/harness/plugin-api';
+export type { ChatAssetSpec } from '@comonad/harness/plugin-api';
 
 /**
  * Chat webview assets: the scripts and styles a plugin adds to the standalone chat document.
@@ -9,17 +11,6 @@ import { Service, type Context } from 'cordis';
  * styles load after `chat.css`. The panel reloads its webview when the list changes, which is also how
  * a plugin being installed, disabled or removed reaches a chat that is already open.
  */
-
-export interface ChatAssetSpec {
-	/** A stable id: registering it again replaces the earlier contribution. */
-	id: string;
-	/** Absolute paths, in load order, for the client's scripts. */
-	scripts?: string[];
-	/** Absolute paths, in load order, for the client's stylesheets. */
-	styles?: string[];
-	/** Extra folders the client may read from — fonts or images beside the files above. */
-	roots?: string[];
-}
 
 export class ChatWebviewAssets extends Service {
 	private specs: ChatAssetSpec[] = [];

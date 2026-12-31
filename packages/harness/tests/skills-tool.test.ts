@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { ToolContext, ToolSpec } from '../lib/types';
-import { skillTools } from '../tools/misc';
-import { createTestKernel, type TestKernel } from './harness';
+import type { ToolContext, ToolSpec } from '../src/lib/types';
+import { skillTools } from '../src/tools/misc';
+import { createTestKernel, type TestKernel } from '../src/testing';
 
 /**
  * The `skill` tool over a real kernel: the list, the search and the load path, the audit entry a

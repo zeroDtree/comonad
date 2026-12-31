@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { referenceKey } from '@comonad/harness/browser';
 import { EditorState, Prec, StateField, type Extension, type Text } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, keymap, placeholder, type DecorationSet } from '@codemirror/view';
 import { defaultKeymap, historyKeymap } from '@codemirror/commands';
-import { referenceKey } from '../lib/reference-format';
 import {
 	createState,
 	insertReference as insertReferenceSpec,

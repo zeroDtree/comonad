@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+	abortable,
+	fileLimit,
+	findFiles,
+	gitDiff,
+	guardPath,
+	isDeniedRead,
+	resolveInside,
+	sandboxConfinesReads,
+	toolset,
+} from '@comonad/harness/host';
+import { objectSchema } from '@comonad/harness';
 import { relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
-import { abortable } from '../lib/cancel';
-import { guardPath, isDeniedRead, resolveInside, sandboxConfinesReads } from '../lib/sandbox';
-import { objectSchema } from '../lib/types';
-import { toolset } from '../services/tools';
-import { fileLimit, findFiles, gitDiff } from './workspace';
 
 /** The VS Code workspace row keeps native file search and editor tools alongside git_diff. */
 

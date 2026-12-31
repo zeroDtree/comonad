@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createTestKernel, useFakeModel, waitFor, type FakeModel, type TestKernel } from './harness';
-import { BUILTIN_ROLES } from '../lib/agents';
-import { COMONAD_BLOCK } from '../lib/blocks';
-import { clampResumeBudget } from '../lib/budget';
-import { STOPPED_BY_USER } from '../lib/runs';
-import { reconcileTaskGraph, taskChildrenOf, type TaskBoard } from '../lib/task-graph';
-import { fsTools } from '../tools/fs';
-import { messageTools } from '../tools/message';
-import { orchestrateTools } from '../tools/orchestrate';
-import { planTools } from '../tools/plan';
-import { shellTools } from '../tools/shell';
-import type { Message, ToolCall } from '../lib/types';
+import { createTestKernel, useFakeModel, waitFor, type FakeModel, type TestKernel } from '../src/testing';
+import { BUILTIN_ROLES } from '../src/lib/agents';
+import { COMONAD_BLOCK } from '../src/lib/blocks';
+import { clampResumeBudget } from '../src/lib/budget';
+import { STOPPED_BY_USER } from '../src/lib/runs';
+import { reconcileTaskGraph, taskChildrenOf, type TaskBoard } from '../src/lib/task-graph';
+import { fsTools } from '../src/tools/fs';
+import { messageTools } from '../src/tools/message';
+import { orchestrateTools } from '../src/tools/orchestrate';
+import { planTools } from '../src/tools/plan';
+import { shellTools } from '../src/tools/shell';
+import type { Message, ToolCall } from '../src/lib/types';
 
 const reply = (content: string, toolCalls: ToolCall[] = []) => ({
 	message: { role: 'assistant' as const, content, toolCalls },

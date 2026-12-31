@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { getDocumentProxy } from 'unpdf';
-import type { ReferenceResolver } from '@comonad/services/references';
-import type { DocumentAttachment } from '@comonad/lib/types';
+import type { DocumentAttachment, ReferenceResolver } from '@comonad/harness/plugin-api';
 
 /** The PDF resolver: text extraction only, page ranges included. Scanned pages are reported, not OCR'd. */
 

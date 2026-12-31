@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { isComonadPath, type FileChange, type JournalEntry, type JournalFile } from './journal';
-import { hunkKey, splitLines, stripEol, type LineHunk } from './line-diff';
+import { type FileChange, isComonadPath, type JournalEntry, type JournalFile, hunkKey, type LineHunk, splitLines, stripEol } from '@comonad/harness/browser';
 import type { ReviewBlock, ReviewFileSummary, ReviewFileView, ReviewRow, ReviewState } from './review-protocol';
 
 /**

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { DEFAULT_GRAPH_SOURCE, parseGraphSource } from '../lib/mermaid';
+import { DEFAULT_GRAPH_SOURCE, parseGraphSource } from '../src/lib/mermaid';
 
 suite('Graph source', () => {
 	test('the shipped loop gates every tool batch and ends only at the model', () => {

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Context } from 'cordis';
-import { brokerFromEnv } from '../lib/broker-client';
-import { brokerCapabilityFor, checkBrokerRequest, gitReadArgv, type BrokerExecRequest, type BrokerHandle } from '../lib/broker-protocol';
-import { sandboxKind, sandboxNested } from '../lib/sandbox';
-import { realPathFor } from '../lib/scratch';
-import type { ToolContext } from '../lib/types';
-import { Broker } from '../services/broker';
-import { gitDiff } from '../tools/workspace';
+import { brokerFromEnv } from '../src/lib/broker-client';
+import { brokerCapabilityFor, checkBrokerRequest, gitReadArgv, type BrokerExecRequest, type BrokerHandle } from '../src/lib/broker-protocol';
+import { sandboxKind, sandboxNested } from '../src/lib/sandbox';
+import { realPathFor } from '../src/lib/scratch';
+import type { ToolContext } from '../src/lib/types';
+import { Broker } from '../src/services/broker';
+import { gitDiff } from '../src/tools/workspace';
 
 function policy(workingDirectory: string, denyReadPaths: string[] = []): ToolContext {
 	return {

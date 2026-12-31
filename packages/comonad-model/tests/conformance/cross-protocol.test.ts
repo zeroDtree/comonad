@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { ModelRuntime } from '../../src/runtime/runtime';
 import { anthropicMessagesProtocol } from '../../src/protocols/anthropic-messages';

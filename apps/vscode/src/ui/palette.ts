@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { type ApprovalDecision } from '@comonad/harness';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import type { ApprovalDecision } from '../lib/types';
 import { registerCommand } from './register';
 import { auditText } from './slash';
 

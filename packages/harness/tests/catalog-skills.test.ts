@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test, before as suiteSetup, after as suiteTeardown } from 'node:test';
 import * as assert from 'node:assert';
 import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { skillLines } from '../services/catalog';
-import { createTestKernel, type TestKernel } from './harness';
+import { skillLines } from '../src/services/catalog';
+import { createTestKernel, type TestKernel } from '../src/testing';
 
 /**
  * The catalog's discovery over a real kernel: the eight roots, realpath dedupe, project over

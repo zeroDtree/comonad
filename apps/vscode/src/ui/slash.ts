@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+	APPROVAL_LABELS,
+	APPROVAL_RESPONSE_LABELS,
+	type CommandSpec,
+	DANGER_LABELS,
+	formatSkillSummary,
+	formatUsage,
+	isLoopbackBase,
+	MODE_CAPS,
+	MODE_LABELS,
+	previewDescription,
+	providersOf,
+	SANDBOX_LABELS,
+	sandboxStatus,
+	userSkills,
+} from '@comonad/harness/host';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import { isPriced } from '@comonad/model';
-import { isLoopbackBase } from '../lib/endpoint';
-import { APPROVAL_LABELS, APPROVAL_RESPONSE_LABELS, DANGER_LABELS, MODE_CAPS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
-import { formatSkillSummary, previewDescription, userSkills } from '../lib/skills';
-import type { CommandSpec } from '../services/commands';
-import { providersOf } from '../services/settings';
-import { formatUsage } from '../services/usage';
-import { sandboxStatus } from '../tools/shell';
 
 /** Built-in slash commands, available from every chat surface. */
 

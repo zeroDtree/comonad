@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Context, type Plugin } from 'cordis';
-import { harnessCompat } from './plugins/harness';
+import { harnessCompat } from './compat/dsh';
 import { agentPlugin } from './services/agent';
 import { approvalPlugin } from './services/approval';
 import { brokerPlugin } from './services/broker';
@@ -13,7 +13,7 @@ import { decisionsPlugin } from './services/decisions';
 import { graphPlugin } from './services/graph';
 import { hooksPlugin } from './services/hooks';
 import { modelPlugin } from './services/model';
-import { createModelBridgePlugin, type ModelBridgeOptions } from './services/local-model-client';
+import { createModelBridgePlugin, type ModelBridgeOptions } from './services/model-bridge-client';
 import { logPlugin } from './services/log';
 import { mailboxPlugin } from './services/mailbox';
 import { mcpPlugin } from './services/mcp';
@@ -38,7 +38,7 @@ import { shellTools } from './tools/shell';
 import { todoTools } from './tools/todo';
 import { webTools } from './tools/web';
 
-import type { Host } from './services/host';
+import type { Host } from './contracts/host';
 import type { HostTransport } from './contracts/host-transport';
 import { Checkpoints } from './services/checkpoints';
 import { workspaceTools } from './tools/workspace';

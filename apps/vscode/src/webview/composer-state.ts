@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { referenceKey, type ReferenceLike } from '@comonad/harness/browser';
 import { ChangeSet, EditorState, StateEffect, StateField, type Extension, type Text, type TransactionSpec } from '@codemirror/state';
 import { history, invertedEffects, isolateHistory } from '@codemirror/commands';
-import { referenceKey, type ReferenceLike } from '../lib/reference-format';
 
 /**
  * The composer's document is its text: a reference sits in the prose as the notation the formatter

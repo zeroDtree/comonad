@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { findSymbolRange, type SymbolLike } from '@comonad/harness/host';
+import { type SourceRange } from '@comonad/harness';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { findSymbolRange, type SymbolLike } from '../lib/references';
-import type { SourceRange } from '../lib/types';
 
 /**
  * The VS Code half of `ctx.references`: encoding-aware text reads and the document/workspace symbol

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { join } from 'node:path';
 import type { Context, Plugin } from 'cordis';
-import type { ChatAssetSpec } from '@comonad/services/chat-assets';
+import type { ChatAssetSpec } from '@comonad/harness/plugin-api';
+
+export { fenceFor, inlineCode, selectsWholeBlock, wrapTex } from './format';
 
 /**
  * Markdown math for the chat, as an installable plugin: the chat webview gets KaTeX, its stylesheet
@@ -25,10 +27,14 @@ export async function apply(ctx: Context, config: MathPluginConfig = {}): Promis
 		styles: [join(resources, 'katex.min.css'), join(resources, 'math.css')],
 		roots: [resources],
 	};
-	ctx.effect(() => ctx.chatWebview.register(contribution));
+	const registry: { register(value: ChatAssetSpec): () => void } | undefined = ctx.get('chatWebview');
+	if (!registry) {
+		throw new Error('The math plugin requires the chatWebview service');
+	}
+	ctx.effect(() => registry.register(contribution));
 }
 
-const plugin = apply as Plugin.Function;
+const plugin: Plugin.Function = apply;
 Object.defineProperty(plugin, 'name', { value: 'math', configurable: true });
 plugin.inject = ['chatWebview'];
 export default plugin;

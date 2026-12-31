@@ -1,4 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+	type BrokerCapability,
+	brokerCapabilityFor,
+	type BrokerExecRequest,
+	type BrokerVscodeRequest,
+	checkBrokerRequest,
+	createTestKernel,
+	isInsideReal,
+	issueAuthorization,
+	MAX_BROKER_DEPTH,
+	realPathFor,
+	sandboxKind,
+	sandboxNested,
+	scratchDirectory,
+	shellTools,
+} from '@comonad/harness/testing';
+import { type ToolContext } from '@comonad/harness';
 import * as assert from 'node:assert';
 import {
 	chmodSync,
@@ -16,21 +33,6 @@ import {
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve, sep } from 'node:path';
-import { issueAuthorization } from '../lib/authorization';
-import type { ToolContext } from '../lib/types';
-import { createTestKernel } from './harness';
-import { scratchDirectory } from '../lib/scratch';
-import { sandboxKind, sandboxNested } from '../lib/sandbox';
-import { shellTools } from '../tools/shell';
-import {
-	brokerCapabilityFor,
-	checkBrokerRequest,
-	MAX_BROKER_DEPTH,
-	type BrokerCapability,
-	type BrokerExecRequest,
-	type BrokerVscodeRequest,
-} from '../lib/broker-protocol';
-import { isInsideReal, realPathFor } from '../lib/scratch';
 
 function testExecutable(source: string): string {
 	const platformName =

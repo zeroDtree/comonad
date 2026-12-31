@@ -37,6 +37,9 @@ jobs:
       - name: Check source artifacts
         run: pnpm check-artifacts
 
+      - name: Check package boundaries and browser bundles
+        run: pnpm check-boundaries
+
       - name: Check versioned install snippets
         run: node scripts/sync-vsix-version.mjs --check
 

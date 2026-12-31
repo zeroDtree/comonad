@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { collectShellEvidence, commandMatches, mergeEvidence, readEvidence } from '../lib/agent-evidence';
-import { parseAgentEnvelope } from '../lib/agent-output';
-import type { Message } from '../lib/types';
+import { collectShellEvidence, commandMatches, mergeEvidence, readEvidence } from '../src/lib/agent-evidence';
+import { parseAgentEnvelope } from '../src/lib/agent-output';
+import type { Message } from '../src/lib/types';
 
 const incidentEvidence = Array.from({ length: 20 }, (_, index) => {
 	switch (index % 4) {

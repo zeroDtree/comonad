@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { Checkpoints } from '@comonad/harness/host';
 import type { Context } from 'cordis';
 import * as vscode from 'vscode';
-import { Checkpoints } from '../services/checkpoints';
 import { changeDiff } from './change-diff';
 import { fileReviewEditor } from './file-review-editor';
 import { reviewPanel } from './review-panel';

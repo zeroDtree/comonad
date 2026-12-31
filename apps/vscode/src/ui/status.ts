@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import * as vscode from 'vscode';
-import type { Context } from 'cordis';
 import {
 	APPROVAL_LABELS,
 	APPROVAL_RESPONSE_LABELS,
+	type Config,
 	MODE_LABELS,
 	PRESET_LABELS,
-	SANDBOX_LABELS,
 	presetPolicy,
-} from '../lib/policy';
-import type { Approval, ApprovalResponse, SandboxMode, WorkMode } from '../lib/types';
-import type { Config } from '../services/settings';
+	SANDBOX_LABELS,
+} from '@comonad/harness/host';
+import { type Approval, type ApprovalResponse, type SandboxMode, type WorkMode } from '@comonad/harness';
+import * as vscode from 'vscode';
+import type { Context } from 'cordis';
 import { registerCommand } from './register';
 
 /** Preset, mode, approval, approval-response, network and sandbox commands. */

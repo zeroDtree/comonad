@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { DirtyEditorError, type FileChange } from '@comonad/harness/host';
+import { diffLines, editForHunk, type LineHunk, revertHunk, sameDocumentText } from '@comonad/harness/browser';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import type { FileChange } from '../lib/journal';
-import { DirtyEditorError } from '../lib/journal';
-import { diffLines, editForHunk, revertHunk, sameDocumentText, type LineHunk } from '../lib/line-diff';
-import { findHunk } from '../lib/review-model';
+import { findHunk } from '../shared/review-model';
 import type { JournalScope } from './journal-actions';
 import { unsavedPaths } from './journal-actions';
 

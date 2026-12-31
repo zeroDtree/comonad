@@ -42,7 +42,7 @@ import {
 import { EFFORT_ORDER, resolveThinking } from '@comonad/model';
 import type { SettingsScope } from '../lib/settings-file';
 import type { ModelProfileWire } from '@comonad/protocol';
-import type { LocalModelState, LocalModelStatus } from './local-model-client';
+import type { LocalModelState, LocalModelStatus } from './model-bridge-client';
 import { providersOf } from './settings';
 
 /** Model access: provider-instance resolution plus the Model Runtime that runs them. */

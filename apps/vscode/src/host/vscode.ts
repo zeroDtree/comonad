@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { chmodSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import * as vscode from 'vscode';
-import type { Context } from 'cordis';
-import { sandboxKind } from './lib/sandbox';
 import {
 	defaultWriteScope,
 	mergeSettings,
 	readSettings,
-	settingsFile,
-	writeSettings,
+	sandboxKind,
 	type SettingsData,
+	settingsFile,
 	type SettingsScope,
-} from './lib/settings-file';
-import { hostStorage, type Host } from './services/host';
+	writeSettings,
+} from '@comonad/harness/host';
+import { type Host, hostStorage } from '@comonad/harness';
+import { chmodSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import * as vscode from 'vscode';
+import type { Context } from 'cordis';
 
 /** The VS Code implementation of the Host contract. This is the only vscode-bound core module. */
 

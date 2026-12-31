@@ -2,7 +2,7 @@
 /**
  * Comonad settings webview. Tabs over Comonad settings, saved to the scope the selector names.
  */
-import type { SettingsGuestMessage, SettingsHostMessage } from '../lib/settings-protocol';
+import type { SettingsGuestMessage, SettingsHostMessage } from '../shared/settings-protocol';
 
 declare function acquireVsCodeApi(): {
 	postMessage(message: SettingsGuestMessage): void;
@@ -352,12 +352,12 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		side.classList.toggle('compact', sideCompact);
-		side.style.width = sideCompact ? SIDE_RAIL + 'px' : sideWidth == null ? '' : sideWidth + 'px';
+		side.style.width = sideCompact ? SIDE_RAIL + 'px' : sideWidth === null ? '' : sideWidth + 'px';
 		resizer.setAttribute('aria-valuenow', String(sideShownWidth()));
 		resizer.setAttribute('aria-valuemin', String(SIDE_RAIL));
 		resizer.setAttribute('aria-valuemax', String(SIDE_MAX));
 		if (persist) {
-			store.set({ sideWidth, sideMode: sideWidth == null ? 'auto' : 'manual', sideCompact });
+			store.set({ sideWidth, sideMode: sideWidth === null ? 'auto' : 'manual', sideCompact });
 		}
 	};
 	applySide(false);
@@ -404,7 +404,7 @@ declare function acquireVsCodeApi(): {
 		});
 		resizer.addEventListener('keydown', (event?: any) => {
 			const current = () =>
-				sideWidth == null ? Math.round(side.getBoundingClientRect().width) || SIDE_MIN : sideWidth;
+				sideWidth === null ? Math.round(side.getBoundingClientRect().width) || SIDE_MIN : sideWidth;
 			if (event.key === 'ArrowLeft') {
 				if (sideCompact) {
 					return;

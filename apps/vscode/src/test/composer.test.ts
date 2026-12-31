@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { formatReference, MAX_REFERENCES, referenceKey, type ReferenceLike } from '@comonad/harness/browser';
+import { asReferenceSpans, proseOf, renderSpanSlices, trimWithSpans } from '@comonad/harness/testing';
 import * as assert from 'node:assert';
 import { EditorState, type Transaction } from '@codemirror/state';
 import { redo, undo } from '@codemirror/commands';
-import { MAX_REFERENCES, formatReference, referenceKey, type ReferenceLike } from '../lib/reference-format';
-import { asReferenceSpans, proseOf, renderSpanSlices, trimWithSpans } from '../lib/reference-spans';
 import {
 	createState,
 	insertReference,

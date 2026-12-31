@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createHarness } from '../src/create-harness';
-import { fakeHost, useFakeModel, waitFor } from '../src/test/harness';
+import { fakeHost, useFakeModel, waitFor } from '../src/testing';
 
 async function fixture(t: TestContext, rows = '', mcpServers = {}) {
 	const root = mkdtempSync(join(tmpdir(), 'comonad-headless-'));

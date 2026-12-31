@@ -4,10 +4,10 @@ import { mkdirSync, mkdtempSync, utimesSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { suite, test } from 'node:test';
-import type { SandboxOptions } from '../lib/sandbox';
-import { buildSbpl, sandboxEnv } from '../lib/sandbox';
-import { sweepScratch } from '../lib/scratch';
-import { createTestKernel } from './harness';
+import type { SandboxOptions } from '../src/lib/sandbox';
+import { buildSbpl, sandboxEnv } from '../src/lib/sandbox';
+import { sweepScratch } from '../src/lib/scratch';
+import { createTestKernel } from '../src/testing';
 
 function options(scratch: string): SandboxOptions {
 	return {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { diffLines, splitLines, stripEol } from '@comonad/harness/browser';
 import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Extension, type Text } from '@codemirror/state';
 import {
 	Decoration,
@@ -39,9 +40,8 @@ import { swift as swiftMode } from '@codemirror/legacy-modes/mode/swift';
 import { toml as tomlMode } from '@codemirror/legacy-modes/mode/toml';
 import { html as htmlMode, xml as xmlMode } from '@codemirror/legacy-modes/mode/xml';
 import { yaml as yamlMode } from '@codemirror/legacy-modes/mode/yaml';
-import { diffLines, splitLines, stripEol } from '../lib/line-diff';
-import { hunkStartLine, hunkViews, nextHunkAfterAction } from '../lib/file-review-model';
-import type { FileHunkView, FileReviewChange, FileReviewGuestMessage, FileReviewHostMessage, FileReviewState } from '../lib/file-review-protocol';
+import { hunkStartLine, hunkViews, nextHunkAfterAction } from '../shared/file-review-model';
+import type { FileHunkView, FileReviewChange, FileReviewGuestMessage, FileReviewHostMessage, FileReviewState } from '../shared/file-review-protocol';
 
 /**
  * The File Review editor's guest: a whole file in an editable CodeMirror view. Its changes are drawn

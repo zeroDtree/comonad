@@ -22,7 +22,7 @@ import {
 import { parsePromptLayout, parseToolLayout, type PromptBlockSetting, type ToolPromptSetting } from '../lib/prompt-layout';
 import { asSandboxMode, DEFAULT_SANDBOX_MODE, NO_OS_SANDBOX_MODE_LOCK, sandboxModeForHost, sandboxModeSelectable } from '../lib/sandbox';
 import type { Approval, ApprovalResponse, Capability, DangerPolicy, ReasoningEffort, SandboxMode, SessionPolicy, WorkMode } from '../lib/types';
-import type { Host, SettingsScope } from './host';
+import type { Host, SettingsScope } from '../contracts/host';
 
 /** Typed view over the `comonad.*` settings section. */
 

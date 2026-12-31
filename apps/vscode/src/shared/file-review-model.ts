@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { FileChange } from './journal';
-import { hunkKey, type LineHunk } from './line-diff';
+import { type FileChange, hunkKey, type LineHunk } from '@comonad/harness/browser';
 import type { FileHunkView, FileReviewState } from './file-review-protocol';
 
 /**

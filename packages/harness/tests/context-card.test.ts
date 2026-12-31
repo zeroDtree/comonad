@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
-import { COMONAD_BLOCK, type PromptBlock } from '../lib/blocks';
+import { COMONAD_BLOCK, type PromptBlock } from '../src/lib/blocks';
 import {
 	CONTEXT_ROWS,
 	allocate,
@@ -10,8 +10,8 @@ import {
 	snapshotOf,
 	systemRowsOf,
 	type ContextSnapshot,
-} from '../lib/context-card';
-import type { Message, RuntimeSnapshot, ToolSpec } from '../lib/types';
+} from '../src/lib/context-card';
+import type { Message, RuntimeSnapshot, ToolSpec } from '../src/lib/types';
 
 function block(id: PromptBlock['id'], text: string, placement: 'system' | 'runtime' = 'system'): PromptBlock {
 	return { id, name: id, body: text, text, placement };

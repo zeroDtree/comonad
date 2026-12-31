@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test, beforeEach as setup, afterEach as teardown } from 'node:test';
 import * as assert from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,8 +13,8 @@ import {
 	settingsFile,
 	workspaceFirstScope,
 	writeSettings,
-} from '../lib/settings-file';
-import { sanitizeProviderLayer } from '../services/settings';
+} from '../src/lib/settings-file';
+import { sanitizeProviderLayer } from '../src/services/settings';
 
 const parsed = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8')) as unknown;
 

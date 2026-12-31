@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ReviewBlock, ReviewFileSummary, ReviewFileView, ReviewGuestMessage, ReviewHostMessage, ReviewRow, ReviewState } from '../lib/review-protocol';
+import type { ReviewBlock, ReviewFileSummary, ReviewFileView, ReviewGuestMessage, ReviewHostMessage, ReviewRow, ReviewState } from '../shared/review-protocol';
 
 /**
  * The Review tab's guest. The host sends one whole state; this file draws it and posts clicks back

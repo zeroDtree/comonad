@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 /**
  * Thinking resolution conformance: a pick is never silently rewritten. Either it survives to the
  * request, or `clamped` says what it became — and the ladder a menu offers is the same one the

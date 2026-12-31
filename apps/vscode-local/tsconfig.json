@@ -1,15 +1,10 @@
 {
 	"extends": "../../tsconfig.base.json",
-	"compilerOptions": {
-		"paths": {
-			"@comonad/model": ["../../packages/comonad-model/src/index.ts"],
-			"@comonad/model/*": ["../../packages/comonad-model/src/*"],
-			"@comonad/model-host": ["../../packages/model-host/src/index.ts"],
-			"@comonad/model-host/*": ["../../packages/model-host/src/*"],
-			"@comonad/protocol": ["../../packages/protocol/src/index.ts"],
-			"@comonad/protocol/*": ["../../packages/protocol/src/*"]
-		}
-	},
-	"include": ["src", "tests"],
-	"exclude": ["src/webview"]
+	"include": [
+		"src",
+		"tests"
+	],
+	"exclude": [
+		"src/webview"
+	]
 }

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 /**
  * Fact merging: three sources describe one model, and none of them is complete. A field that is
  * present wins; a field that is absent says nothing. The tests below pin that rule, including the

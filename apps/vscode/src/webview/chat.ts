@@ -2,8 +2,8 @@
 /**
  * Comonad chat panel. Runs inside the VS Code webview and talks to the extension over postMessage.
  */
-import type { ChatGuestMessage, ChatHostMessage } from '../lib/chat-protocol';
-import { messageTime } from '../lib/message-time';
+import type { ChatGuestMessage, ChatHostMessage } from '../shared/chat-protocol';
+import { messageTime } from '../shared/message-time';
 
 declare function acquireVsCodeApi(): {
 	postMessage(message: ChatGuestMessage): void;

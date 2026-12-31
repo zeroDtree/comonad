@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import {
 	buildOrchestratorBody,
@@ -6,10 +7,10 @@ import {
 	buildSubagentSystemPrompt,
 	buildVerifierPrompt,
 	buildWorkerTaskPrompt,
-} from '../lib/agent-prompts';
-import { planRules } from '../lib/plan-rules';
-import { modeRuntimeGuidance } from '../lib/mode-policy';
-import type { Capability, SessionPolicy } from '../lib/types';
+} from '../src/lib/agent-prompts';
+import { planRules } from '../src/lib/plan-rules';
+import { modeRuntimeGuidance } from '../src/lib/mode-policy';
+import type { Capability, SessionPolicy } from '../src/lib/types';
 import {
 	agentLines,
 	allowedToolsFor,
@@ -17,8 +18,8 @@ import {
 	BUILTIN_ROLE_BY_ID,
 	effectiveCapabilities,
 	SUBAGENT_EXCLUDED_TOOLS,
-} from '../lib/agents';
-import { SUBAGENT_CAPABILITIES } from '../lib/subagent';
+} from '../src/lib/agents';
+import { SUBAGENT_CAPABILITIES } from '../src/lib/subagent';
 
 const IDS = [
 	'general-purpose',

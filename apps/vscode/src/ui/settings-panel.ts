@@ -1,43 +1,54 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+	APPROVAL_LABELS,
+	APPROVAL_RESPONSE_LABELS,
+	asList,
+	capabilityAllowed,
+	COMONAD_BLOCK,
+	COMONAD_BLOCKS,
+	type ComonadBlockId,
+	type ContextForm,
+	DANGER_LABELS,
+	DEFAULT_BLOCK_PREFIX,
+	defaultPromptLayout,
+	describe,
+	ensureSettingsFile,
+	estimateTokens,
+	formatModelId,
+	groupModelChoices,
+	isLoopbackBase,
+	type McpServerSettings,
+	MODE_LABELS,
+	normalizeAgentPatch,
+	parsePromptLayout,
+	parseRule,
+	parseToolLayout,
+	type PluginNode,
+	pluginNodeStatus,
+	pluginTree,
+	providerLabelFor,
+	providersOf,
+	SANDBOX_LABELS,
+	sanitizeProviderLayer,
+	sanitizeSubagentGrants,
+	SESSION_KEYS,
+	settingsDisplayPath,
+	type SettingsScope,
+	type SettingsTarget,
+	subagentGrant,
+	type ToolCardMode,
+	unavailableInSandbox,
+	workspaceFirstScope,
+} from '@comonad/harness/host';
 import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { COMONAD_BLOCK, COMONAD_BLOCKS, DEFAULT_BLOCK_PREFIX, type ComonadBlockId } from '../lib/blocks';
-import { isLoopbackBase } from '../lib/endpoint';
-import { defaultPromptLayout, parsePromptLayout, parseToolLayout } from '../lib/prompt-layout';
-import { pluginNodeStatus, pluginTree, type PluginNode } from '../lib/plugins';
-import {
-	APPROVAL_LABELS,
-	APPROVAL_RESPONSE_LABELS,
-	capabilityAllowed,
-	DANGER_LABELS,
-	MODE_LABELS,
-	parseRule,
-	SANDBOX_LABELS,
-} from '../lib/policy';
-import { type ContextForm } from '../lib/prompt';
-import { ensureSettingsFile, settingsDisplayPath, workspaceFirstScope, type SettingsScope, type SettingsTarget } from '../lib/settings-file';
-import { estimateTokens } from '../lib/tokens';
-import { describe } from '../lib/util';
-import { isSettingsGuestMessage, type SettingsGuestMessage } from '../lib/settings-protocol';
-import {
-	asList,
-	normalizeAgentPatch,
-	providersOf,
-	sanitizeProviderLayer,
-	sanitizeSubagentGrants,
-	subagentGrant,
-	SESSION_KEYS,
-	type McpServerSettings,
-	type ToolCardMode,
-} from '../services/settings';
-import { formatModelId, groupModelChoices, providerLabelFor } from '../services/model';
+import { isSettingsGuestMessage, type SettingsGuestMessage } from '../shared/settings-protocol';
 import { definitionIdOf } from '@comonad/model';
 import type { ProviderEntry, ProviderLayer } from '@comonad/model';
-import { unavailableInSandbox } from '../services/tools';
 import { registerCommand } from './register';
 
 /** Webview settings panel: the core tabs. */

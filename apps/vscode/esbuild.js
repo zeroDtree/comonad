@@ -1,57 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const esbuild = require("esbuild");
-const { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } = require("node:fs");
+const { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, watch: watchFiles } = require("node:fs");
 const { dirname, join, resolve } = require("node:path");
 const repoRoot = resolve(__dirname, '..', '..');
 
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
 const tests = process.argv.includes('--tests');
-// A plugin package is built as its own bundle: a plugin is loaded by the host at runtime, from a file
-// beside its own resources, so it cannot be folded into the extension's one file.
-const plugin = process.argv.includes('--plugin');
+const { stagePlugins } = require('../../scripts/plugins.cjs');
 
-const { discoverPlugins, verifyPlugin } = require('../../scripts/plugins.cjs');
-const pluginPackages = () => discoverPlugins(join(repoRoot, 'plugins'));
-
-/**
- * A VSIX is an isolated folder, so the plugin packages that ship beside the extension must be
- * copied below its own `packages/` directory. Runtime installation reads from
- * `extensionUri/packages`.
- */
+/** VSIX plugin IDs are manifest names. pnpm builds each workspace before the host stages it. */
 function syncBundledPlugins() {
-	const targets = pluginPackages();
-	targets.forEach(verifyPlugin);
-	const targetRoot = join(__dirname, 'packages');
-	rmSync(targetRoot, { recursive: true, force: true });
-	mkdirSync(targetRoot, { recursive: true });
-	for (const target of targets) {
-		const destination = join(targetRoot, target.name);
-		mkdirSync(destination, { recursive: true });
-		copyFileSync(join(target.dir, 'package.json'), join(destination, 'package.json'));
-		if (existsSync(join(target.dir, 'dist'))) {
-			cpSync(join(target.dir, 'dist'), join(destination, 'dist'), { recursive: true });
-		}
-		if (existsSync(join(target.dir, 'resources'))) {
-			cpSync(join(target.dir, 'resources'), join(destination, 'resources'), { recursive: true });
-		}
-		if (existsSync(join(target.dir, 'src'))) {
-			cpSync(join(target.dir, 'src'), join(destination, 'src'), { recursive: true });
-		}
+	const source = join(repoRoot, 'plugins');
+	const destination = join(__dirname, 'packages');
+	const targets = stagePlugins(source, destination);
+	if (!watch) {
+		return;
 	}
-	// The boundary tests inspect the publishable model package from the extension folder,
-	// exactly as they did before the monorepo move. It is not loaded from there at runtime.
-	const modelSource = join(repoRoot, 'packages', 'comonad-model');
-	const modelDestination = join(targetRoot, 'comonad-model');
-	mkdirSync(modelDestination, { recursive: true });
-	copyFileSync(join(modelSource, 'package.json'), join(modelDestination, 'package.json'));
-	if (existsSync(join(modelSource, 'src'))) {
-		cpSync(join(modelSource, 'src'), join(modelDestination, 'src'), { recursive: true });
+	// Watch only the finished assets. Plugin source compilation belongs to each workspace.
+	let timer;
+	const schedule = () => {
+		clearTimeout(timer);
+		timer = setTimeout(() => {
+			try {
+				stagePlugins(source, destination);
+			} catch (error) {
+				console.error(error);
+			}
+		}, 100);
+	};
+	for (const { dir } of targets) {
+		for (const name of ['dist', 'resources', 'package.json']) {
+			const path = join(dir, name);
+			if (existsSync(path)) {
+				watchFiles(path, { recursive: name !== 'package.json' }, schedule);
+			}
+		}
 	}
 }
 
 /**
- * The packages above are left `external` in the bundle (see `common.external`), so `dist/extension.js`
+ * The runtime packages below are left `external` in the bundle (see `common.external`), so `dist/extension.js`
  * `require`s them from `node_modules` at run time instead of folding them in — the tokenizers carry
  * megabytes of rank tables and an inlined wasm blob that would otherwise be parsed at every activation.
  *
@@ -124,45 +113,6 @@ function syncRuntimeDeps() {
 	}
 }
 
-async function buildPluginAssets(target) {
-	const webview = target.manifest.comonad?.webview;
-	if (webview) {
-		const ctx = await esbuild.context({
-			entryPoints: [join(target.dir, webview.entry)],
-			outfile: join(target.dir, webview.outfile),
-			bundle: true,
-			format: 'iife',
-			platform: 'browser',
-			target: 'es2022',
-			minify: production,
-			sourcemap: !production,
-			sourcesContent: false,
-			logLevel: 'silent',
-			plugins: [esbuildProblemMatcherPlugin],
-		});
-		if (watch) {
-			await ctx.rebuild();
-			await ctx.watch();
-		} else {
-			await ctx.rebuild();
-			await ctx.dispose();
-		}
-	}
-	for (const item of target.manifest.comonad?.copy ?? []) {
-		const from = existsSync(join(repoRoot, item.from)) ? join(repoRoot, item.from) : join(target.dir, item.from);
-		const to = join(target.dir, item.to);
-		if (!existsSync(from)) {
-			throw new Error(`[${target.name}] missing asset ${item.from} — run pnpm install first`);
-		}
-		mkdirSync(dirname(to), { recursive: true });
-		if (statSync(from).isDirectory()) {
-			cpSync(from, to, { recursive: true, force: true });
-		} else {
-			copyFileSync(from, to);
-		}
-	}
-}
-
 /**
  * @type {import('esbuild').Plugin}
  */
@@ -209,17 +159,16 @@ async function buildWebview(entry, outfile) {
 // Each .test.ts is an entry point. Keep the same out/test depth for fixtures using __dirname.
 function testEntries() {
 	const entries = {};
-	for (const [dir, prefix] of [['src/test', ''], ['../../packages/comonad-model/tests', 'model-']]) {
-		for (const path of readdirSync(dir, { recursive: true }).sort()) {
-			if (!path.endsWith('.test.ts')) {
-				continue;
-			}
-			const name = prefix + path.slice(0, -3).replace(/[\\/]/g, '-');
-			if (entries[name]) {
-				throw new Error(`Duplicate test entry: ${name}`);
-			}
-			entries[name] = join(dir, path);
+	const dir = 'src/test';
+	for (const path of readdirSync(dir, { recursive: true }).sort()) {
+		if (!path.endsWith('.test.ts')) {
+			continue;
 		}
+		const name = path.slice(0, -3).replace(/[\\/]/g, '-');
+		if (entries[name]) {
+			throw new Error('Duplicate test entry: ' + name);
+		}
+		entries[name] = join(dir, path);
 	}
 	return entries;
 }
@@ -242,35 +191,6 @@ async function main() {
 			esbuildProblemMatcherPlugin,
 		],
 	};
-	// Every plugin package, each as its own bundle: the platform modules are the host's, and it lends
-	// them to the plugin at run time (`src/services/plugin-modules.ts`) — bundling a second cordis would
-	// give the plugin a context class no Comonad service belongs to.
-	if (plugin || watch) {
-		for (const target of pluginPackages()) {
-			const ctx = await esbuild.context({
-				...common,
-				entryPoints: [target.entry],
-				outfile: target.outfile,
-				external: ['vscode', 'cordis', 'schemastery'],
-				minify: production,
-				sourcemap: !production,
-				sourcesContent: false,
-			});
-			if (watch) {
-				await ctx.rebuild();
-				await ctx.watch();
-			} else {
-				await ctx.rebuild();
-				await ctx.dispose();
-			}
-			await buildPluginAssets(target);
-		}
-		syncBundledPlugins();
-		if (plugin) {
-			return;
-		}
-	}
-
 	// The chat's markdown renderer, as its own browser bundle: it carries markdown-it, the highlighter
 	// and the math hooks, is loaded before chat.js, and exposes the `__comonadMarkdown` global. Built
 	// here (not as a plugin) because every chat uses it.

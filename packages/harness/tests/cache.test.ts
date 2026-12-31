@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { cacheFingerprint, firstCacheChange } from '../lib/cache';
-import type { PromptBlock } from '../lib/blocks';
-import { objectSchema, type Message } from '../lib/types';
+import { cacheFingerprint, firstCacheChange } from '../src/lib/cache';
+import type { PromptBlock } from '../src/lib/blocks';
+import { objectSchema, type Message } from '../src/lib/types';
 
 function input() {
 	const messages: Message[] = [

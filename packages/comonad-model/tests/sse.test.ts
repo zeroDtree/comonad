@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { ModelError } from '../src/errors';
 import { parseSse } from '../src/transport/sse';

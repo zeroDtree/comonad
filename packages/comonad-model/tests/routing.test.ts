@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 /**
  * Routing conformance: the wire follows the model, not the vendor. A gateway publishes one
  * catalog for several API families; the family selects the protocol, path, headers and auth.

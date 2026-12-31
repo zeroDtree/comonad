@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { ChangedOutsideError, DirtyEditorError, type JournalApi, type JournalFile, type Overwrite } from '@comonad/harness/host';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import type { JournalApi, JournalFile, Overwrite } from '../lib/journal';
-import { ChangedOutsideError, DirtyEditorError } from '../lib/journal';
 
 /**
  * The review actions the journal's surfaces share: what is pending, the unsaved-editor check, the

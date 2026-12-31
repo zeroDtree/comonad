@@ -6,13 +6,13 @@
   "scripts": {
     "build": "pnpm -r --if-present build",
     "compile": "pnpm -r --if-present compile",
-    "watch:esbuild": "pnpm --filter comonad watch:esbuild",
+    "watch:esbuild": "pnpm --filter comonad build:plugins && pnpm --filter comonad exec npm-run-all -p watch:esbuild watch:plugins",
     "watch:tsc": "pnpm --filter comonad watch:tsc",
     "watch-tests": "pnpm --filter comonad watch-tests",
-    "build:test-deps": "pnpm --filter @comonad/model build && pnpm --filter @comonad/protocol build && pnpm --filter @comonad/model-host build",
+    "build:test-deps": "pnpm --fail-if-no-match --filter './packages/*' --filter './plugins/*' run build",
     "test": "node --test scripts/tests/*.test.mjs && pnpm build:test-deps && pnpm -r --if-present test",
     "package": "pnpm build:test-deps && pnpm -r --if-present package",
-    "check-types": "pnpm -r --if-present check-types",
+    "check-types": "pnpm build:test-deps && pnpm -r --if-present check-types",
     "lint": "pnpm -r --if-present lint",
     "check-artifacts": "node scripts/check-source-artifacts.mjs",
     "package:extension-pack": "cd packaging/comonad-extension-pack && pnpm dlx --allow-build=@vscode/vsce-sign @vscode/vsce@4.1.1 package --no-dependencies --out ../../comonad-extension-pack.vsix",
@@ -21,7 +21,8 @@
     "version:bump": "bash scripts/bump-version.sh",
     "release:publish": "bash scripts/auto_publish.sh",
     "reinstall": "bash scripts/reinstall.sh",
-    "clean:vsix": "node scripts/clean-vsix.mjs"
+    "clean:vsix": "node scripts/clean-vsix.mjs",
+    "check-boundaries": "node scripts/check-boundaries.mjs"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",

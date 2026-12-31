@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { BUILTIN_ROLE_BY_ID, BUILTIN_ROLES, effectiveCapabilities } from '../lib/agents';
-import { capabilitiesOf } from '../lib/policy';
-import { planRules } from '../lib/plan-rules';
-import { reconcileTaskGraph } from '../lib/task-graph';
-import type { SessionPolicy } from '../lib/types';
+import { BUILTIN_ROLE_BY_ID, BUILTIN_ROLES, effectiveCapabilities } from '../src/lib/agents';
+import { capabilitiesOf } from '../src/lib/policy';
+import { planRules } from '../src/lib/plan-rules';
+import { reconcileTaskGraph } from '../src/lib/task-graph';
+import type { SessionPolicy } from '../src/lib/types';
 
 const policy = (patch: Partial<SessionPolicy> = {}): SessionPolicy => ({
 	workMode: 'sw',

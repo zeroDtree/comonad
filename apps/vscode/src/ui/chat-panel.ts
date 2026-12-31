@@ -1,69 +1,103 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import {
+	APPROVAL_LABELS,
+	asBuildMode,
+	asPastedTextAttachment,
+	asReasoningEffort,
+	asReferenceRequests,
+	asReferenceSpans,
+	buildPlanPrompt,
+	clip,
+	type ContextCard,
+	contextCardOf,
+	type ContextSnapshot,
+	type ContextWindowSource,
+	countRaw,
+	describe,
+	DirtyEditorError,
+	expandSkillMentions,
+	forkBoundary,
+	formatReference,
+	formatTokens,
+	GENERATION_LABELS,
+	GENERATION_TRIGGERS,
+	generationTrigger,
+	type GenerationTrigger,
+	guardPath,
+	hasActiveWork,
+	isInside,
+	isMarkdownPlanName,
+	isPlanWriterTool,
+	type JournalApi,
+	MAX_DOCUMENT_BYTES,
+	MAX_IMAGE_BYTES,
+	MAX_IMAGES_PER_MESSAGE,
+	MAX_PASTED_TEXT_CHARS,
+	MAX_PASTED_TEXTS,
+	MAX_TOTAL_IMAGE_BYTES,
+	MODE_LABELS,
+	parsePlanResult,
+	PathEscapeError,
+	planFileName,
+	planPathForRecorded,
+	type PlanTarget,
+	planTargetFor,
+	preview,
+	publicImages,
+	REFERENCE_LIMITS,
+	referenceKey,
+	SANDBOX_LABELS,
+	sandboxAllowsWrites,
+	scopeOf,
+	slashName,
+	type Step,
+	type TaskBoard,
+	type TaskBoardNode,
+	taskChildrenOf,
+	type TaskGraph,
+	type TaskGraphChildMeta,
+	taskGraphViewOf,
+	type TaskNode,
+	taskNodeOfChild,
+	trimWithSpans,
+	type Turn,
+	turnsOf,
+	userSkills,
+	workspaceFirstScope,
+} from '@comonad/harness/host';
+import {
+	type Approval,
+	type ApprovalDecision,
+	type AttachmentPart,
+	type Deletion,
+	inWorkspace,
+	markForRestore,
+	type Message,
+	type ReferenceRequest,
+	type ReferenceSpan,
+	type SandboxMode,
+	type Session,
+	type SessionUsage,
+	type TextAttachment,
+	type WorkMode,
+} from '@comonad/harness';
 import { randomBytes } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import {
-	MAX_DOCUMENT_BYTES,
-	MAX_PASTED_TEXTS,
-	MAX_PASTED_TEXT_CHARS,
-	asPastedTextAttachment,
-	publicImages,
-} from '../lib/attachments';
-import { asReasoningEffort } from '../lib/effort';
 import { isPriced } from '@comonad/model';
 
 /** Whether the model a status line describes has prices; an unpriced zero cost shows `—`. */
 function pricedFor(ctx: Context, model: string | undefined): boolean {
 	return isPriced(ctx.model.modelInfo(model ?? ctx.settings.get().model)?.pricing);
 }
-import { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_TOTAL_IMAGE_BYTES } from '../lib/images';
-import { APPROVAL_LABELS, MODE_LABELS, SANDBOX_LABELS } from '../lib/policy';
-import { reviewedPaths } from '../lib/review-model';
-import { forkBoundary, turnsOf, type Step, type Turn } from '../lib/turns';
-import { clip, describe, preview } from '../lib/util';
-import type { Approval, ApprovalDecision, AttachmentPart, Message, ReferenceRequest, ReferenceSpan, SandboxMode, TextAttachment, WorkMode } from '../lib/types';
-import { GENERATION_LABELS, GENERATION_TRIGGERS, generationTrigger, type GenerationTrigger } from '../lib/generations';
-import { isChatGuestMessage, type ChatGuestMessage } from '../lib/chat-protocol';
-import { DirtyEditorError, type JournalApi } from '../lib/journal';
-import {
-	asBuildMode,
-	buildPlanPrompt,
-	isMarkdownPlanName,
-	isPlanWriterTool,
-	parsePlanResult,
-	planFileName,
-	planPathForRecorded,
-	planTargetFor,
-	type PlanTarget,
-} from '../lib/plan-files';
-import { asReferenceSpans, trimWithSpans } from '../lib/reference-spans';
-import { asReferenceRequests, formatReference, referenceKey } from '../lib/references';
-import { PathEscapeError, guardPath, isInside, sandboxAllowsWrites } from '../lib/sandbox';
-import { expandSkillMentions } from '../lib/skill-mentions';
-import { userSkills } from '../lib/skills';
-import {
-	taskChildrenOf,
-	taskGraphViewOf,
-	taskNodeOfChild,
-	type TaskBoard,
-	type TaskBoardNode,
-	type TaskGraph,
-	type TaskGraphChildMeta,
-	type TaskNode,
-} from '../lib/task-graph';
-import { workspaceFirstScope } from '../lib/settings-file';
-import { countRaw, formatTokens } from '../lib/tokens';
-import { contextCardOf, type ContextCard, type ContextSnapshot, type ContextWindowSource } from '../lib/context-card';
-import { hasActiveWork } from '../lib/runs';
-import { ChatWebviewAssets, type ChatAssetSpec } from '../services/chat-assets';
-import { slashName } from '../services/commands';
-import { inWorkspace, markForRestore, type Deletion, type Session, type SessionUsage } from '../services/sessions';
+import { reviewedPaths } from '../shared/review-model';
+import { isChatGuestMessage, type ChatGuestMessage } from '../shared/chat-protocol';
+import { ChatWebviewAssets, type ChatAssetSpec } from './chat-assets';
 import { explainDirty, restoreTo, unsavedPaths } from './journal-actions';
 import { WorkspaceFileCache, mentionResults } from './mentions';
-import { REFERENCE_LIMITS, scopeOf } from '../services/references';
 import { registerCommand } from './register';
 
 /** Bounds for a model-authored question and the untrusted answer it can receive. */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { type HostTransport, HostTransportMissingError } from '@comonad/harness';
 import * as vscode from 'vscode';
 import type { RpcResponse } from '@comonad/protocol';
-import { HostTransportMissingError, type HostTransport } from '../contracts/host-transport';
 
 /** VS Code owns discovery, window events and the command that crosses extension hosts. */
 export const vscodeTransport: HostTransport = {

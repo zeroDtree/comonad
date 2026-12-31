@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Context } from 'cordis';
-import type { ToolContext } from '../lib/types';
-import { clearWorkspaceIgnoreCache, WorkspaceIgnore } from '../lib/workspace-ignore';
-import { Tools } from '../services/tools';
-import { fileLimit, findFiles, gitDiff, workspaceTools } from '../tools/workspace';
+import type { ToolContext } from '../src/lib/types';
+import { clearWorkspaceIgnoreCache, WorkspaceIgnore } from '../src/lib/workspace-ignore';
+import { Tools } from '../src/services/tools';
+import { fileLimit, findFiles, gitDiff, workspaceTools } from '../src/tools/workspace';
 
 function context(workingDirectory: string, denyReadPaths: string[] = []): ToolContext {
 	return {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Context } from 'cordis';
-import { CORE_ROWS, createHarness } from '../create-harness';
+import { CORE_ROWS, createHarness } from './create-harness';
 import {
 	makeFakeProtocol,
 	type Disposable,
@@ -13,11 +13,11 @@ import {
 	type ToolCall,
 	type UsageRecord,
 } from '@comonad/model';
-import { DEFAULT_COMPACTION_RETAIN_PERCENT } from '../lib/prompt';
-import type { SandboxKind } from '../lib/sandbox';
-import { defaultWriteScope, type SettingsScope } from '../lib/settings-file';
-import { hostStorage, type Host } from '../services/host';
-import { DEFAULT_AUTO_COLLAPSE_PROCESS, DEFAULT_PROMPT_FOLD_LINES } from '../services/settings';
+import { DEFAULT_COMPACTION_RETAIN_PERCENT } from './lib/prompt';
+import type { SandboxKind } from './lib/sandbox';
+import { defaultWriteScope, type SettingsScope } from './lib/settings-file';
+import { hostStorage, type Host } from './contracts/host';
+import { DEFAULT_AUTO_COLLAPSE_PROCESS, DEFAULT_PROMPT_FOLD_LINES } from './services/settings';
 
 /**
  * A headless Cordis kernel for tests: the real services on a temporary storage root,
@@ -267,3 +267,24 @@ export async function createTestKernel(
 		},
 	};
 }
+
+export { MAX_PASTED_TEXT_CHARS, MAX_PASTED_TEXTS } from './lib/attachments';
+export { issueAuthorization } from './lib/authorization';
+export {
+	type BrokerCapability,
+	brokerCapabilityFor,
+	type BrokerExecRequest,
+	type BrokerVscodeRequest,
+	checkBrokerRequest,
+	MAX_BROKER_DEPTH,
+} from './lib/broker-protocol';
+export { type FileChange, isComonadPath, type JournalEntry, type JournalFile } from './lib/journal';
+export { asReferenceSpans, proseOf, renderSpanSlices, trimWithSpans } from './lib/reference-spans';
+export { sandboxKind, sandboxNested } from './lib/sandbox';
+export { isInsideReal, realPathFor, scratchDirectory } from './lib/scratch';
+export { clearWorkspaceIgnoreCache } from './lib/workspace-ignore';
+export { Checkpoints } from './services/checkpoints';
+export { pluginHost } from './services/plugins';
+export { DEFAULT_PROMPT_FOLD_LINES, Settings } from './services/settings';
+export { fsTools } from './tools/fs';
+export { shellTools } from './tools/shell';

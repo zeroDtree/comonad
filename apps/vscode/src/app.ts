@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { CORE_PLUGINS, CORE_ROWS, createHarness, type PluginRow } from '@comonad/harness';
 import type { Plugin } from 'cordis';
 import type { ExtensionContext } from 'vscode';
-import { CORE_PLUGINS, CORE_ROWS, createHarness, type PluginRow } from './create-harness';
-import { createVSCodeHost } from './host';
-import { vscodeTransport } from './platform/vscode-transport';
+import { createVSCodeHost } from './host/vscode';
+import { vscodeTransport } from './host/transport';
 import { reactions } from './plugins/reactions';
 import { localCatalog } from './plugins/local-catalog';
 import { vscodeTools } from './tools/vscode';
