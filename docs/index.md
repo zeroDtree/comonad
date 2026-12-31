@@ -10,13 +10,13 @@ description: Connect a model, inspect a project and review edits in VS Code, the
 import StartExample from './.vitepress/theme/StartExample.vue'
 </script>
 
-<main class="co-home">
+<main class="co-home" id="vsix">
 <div class="intro" id="quick-start">
 <div class="intro-copy" id="is-comonad-for-you">
 
 # Comonad
 
-<span id="a-coding-agent-for-vs-code-and-the-terminal-choose-the-model-and-control-its-tools">A coding agent for VS&nbsp;Code and the terminal.</span>
+<span id="a-coding-agent-for-vs-code-you-choose-the-model-you-decide-what-it-can-do"><span id="a-coding-agent-for-vs-code-and-the-terminal-choose-the-model-and-control-its-tools">A coding agent for VS&nbsp;Code and the terminal.</span></span>
 
 Bring your own model. Trace a bug across files, run a focused test and review each edit before you keep it.
 
@@ -52,7 +52,7 @@ Bring your own model. Trace a bug across files, run a focused test and review ea
 - **Configure** <span id="models">[Models](/guide/models)</span> [Context](/guide/context) [Skills](/guide/skills) [Settings](/reference/settings)
 - **Inspect** [Commands](/reference/commands) [Tools](/reference/tools) <span id="decision-trace">[Decision trace](/guide/audit)</span> [Turn diagram](/guide/graphs)
 - **Diagnose** [Troubleshooting](/guide/troubleshooting) [Performance](/guide/performance) [Recovery](/architecture/migration)
-- **Develop** <span id="build-from-source">[Build and test](/development)</span> <span id="how-it-fits-together">[Architecture](/architecture/overview)</span> [ACP](/architecture/acp) [Trust boundaries](/architecture/security)
+- **Develop** <span id="from-source"><span id="build-from-source">[Build and test](/development)</span></span> <span id="how-it-fits-together">[Architecture](/architecture/overview)</span> [ACP](/architecture/acp) [Trust boundaries](/architecture/security)
 
 </div>
 

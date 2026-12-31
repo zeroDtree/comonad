@@ -1,7 +1,7 @@
 # Architecture and development
 
-Start with the [architecture map](/architecture/overview).
-`apps/vscode/src/app.ts` and `apps/cli/src/host/node.ts` both call [`createHarness`](/architecture/harness).
+<span id="key-seams">Start with the [architecture map](/architecture/overview).</span>
+<span id="source-layout">`apps/vscode/src/app.ts`</span> and `apps/cli/src/host/node.ts` both call [`createHarness`](/architecture/harness).
 Keep editor APIs in the applications, domain services in `packages/harness` and independently installed packages in `plugins/`.
 Use public exports with `workspace:*` dependencies.
 
@@ -96,7 +96,7 @@ If Playwright is installed outside this workspace, set `COMONAD_PLAYWRIGHT` to t
 Set `COMONAD_CHROMIUM` to a compatible Chromium executable if the default browser is unavailable.
 The regular `pnpm test` suite includes the host-side tests in `apps/vscode/node-tests` and requires no Playwright installation.
 
-## Add a bundled plugin
+## <span id="plugin-packages">Add a bundled plugin</span>
 
 1. Create one workspace under `plugins/`.
    Use `plugins/math` and `plugins/pdf` as examples.
@@ -152,15 +152,15 @@ Save drafts, finish active turns and run **Developer: Reload Window**.
 Keep the previous archives outside `dist/release/` before rebuilding.
 See [migration and recovery](/architecture/migration) for state backups and rollback.
 
-## Prepare a version
+## <span id="releasing">Prepare a version</span>
 
 Use `pnpm version:bump patch --dry-run` on a clean local `main` branch.
 The actual command updates both extensions, the extension pack, the CLI, the root package, versioned install examples and the changelog.
 It commits locally unless passed `--no-commit`.
 The manual archive workflow runs the checks and uploads build artifacts.
-Publishing, signing, tagging, deployment and repository cutover are separate owner operations.
+Signing, tagging and publishing the packages are separate owner operations.
 
-## Documentation
+## <span id="documents">Documentation</span>
 
 Use Node.js 22 in `docs/` with its separate npm lockfile.
 
@@ -179,3 +179,9 @@ npm run preview
 English is the site root and `zh/` contains the Chinese pages.
 `internal/` holds local verification records and is excluded from the site.
 Keep `README.md` and `README.zh-CN.md` in the repository root identical to their counterparts in `apps/vscode/`.
+
+When changes to `docs/` or the [deployment workflow](https://github.com/zeroDtree/comonad/actions/workflows/deploy-docs.yml) reach `main`, GitHub Pages publishes the checked build at [blog.zerodtree.com/comonad/](https://blog.zerodtree.com/comonad/).
+Use **Run workflow** on `main` to redeploy. Pull requests only build and check the site.
+
+<span id="contributing">Before submitting changes, read the [contribution guide](https://github.com/zeroDtree/comonad/blob/main/CONTRIBUTING.md).</span>
+<span id="next">Explore [models](/guide/models), [the turn loop](/guide/graphs) and [extensions](/guide/extend).</span>

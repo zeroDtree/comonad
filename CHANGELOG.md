@@ -479,7 +479,7 @@ model adapter
 
 This release turns the transcript into a readable record and closes the remaining safety gaps.
 Highlights are below; the full implementation notes are linked at the end. The user guide lives at
-<https://zeroDtree.github.io/comonad-vscode-extension/>.
+<https://blog.zerodtree.com/comonad/>.
 
 ### Highlights
 
@@ -650,7 +650,7 @@ Highlights are below; the full implementation notes are linked at the end. The u
 ### Detailed notes
 
 The full, implementation-level notes for this release are kept at
-[docs/internal/release-notes.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/docs/internal/release-notes.md).
+[docs/internal/release-notes.md](https://github.com/zeroDtree/comonad/blob/main/docs/internal/release-notes.md).
 
 ## [0.2.0] — Cordis rewrite
 

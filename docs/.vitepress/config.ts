@@ -1,8 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 const github = 'https://github.com/zeroDtree/comonad'
-// The published site's mount point is independent of the source repository name.
-const base = '/comonad-vscode-extension/'
+const base = '/comonad/'
 
 type Label = [string, string]
 type Section = { label: Label, pages: [string, ...Label][] }

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 const root = join(import.meta.dirname, '.vitepress/dist')
 const html = path => readFileSync(join(root, path), 'utf8')
 const base = html('index.html').match(/href="([^"]*\/)assets\/[^"]+\.css"/)?.[1]
-if (!base?.startsWith('/')) throw new Error('Cannot determine the documentation base path.')
+if (base !== '/comonad/') throw new Error(`Expected Pages base /comonad/, found ${base}.`)
 const home = new URL(base, 'https://docs.invalid/')
 const files = readdirSync(root, { recursive: true }).map(p => p.replaceAll('\\', '/'))
 const ids = new Map()

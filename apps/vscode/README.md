@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="https://blog.zerodtree.com/comonad-vscode-extension/icon.png" width="80" height="80" alt="">
+<img src="https://blog.zerodtree.com/comonad/icon.png" width="80" height="80" alt="">
 
 # Comonad
 
 **A coding agent for VS Code and the terminal.**
 
-[简体中文](README.zh-CN.md) · [Documentation](https://blog.zerodtree.com/comonad-vscode-extension/) · [VS Code extension pack](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack) · [Source](https://github.com/zeroDtree/comonad)
+[简体中文](README.zh-CN.md) · [Documentation](https://blog.zerodtree.com/comonad/) · [VS Code extension pack](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack) · [Source](https://github.com/zeroDtree/comonad)
 
 </div>
 
@@ -101,7 +101,7 @@ ACP uses the CLI's state.
 
 ## Documentation and development
 
-Online guides · [Chat](https://blog.zerodtree.com/comonad-vscode-extension/guide/chat.html) · [Models](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html) · [Permissions](https://blog.zerodtree.com/comonad-vscode-extension/guide/safety.html) · [File review](https://blog.zerodtree.com/comonad-vscode-extension/guide/checkpoints.html) · [Remote workspaces](https://blog.zerodtree.com/comonad-vscode-extension/guide/remote.html)
+Online guides · [Chat](https://blog.zerodtree.com/comonad/guide/chat.html) · [Models](https://blog.zerodtree.com/comonad/guide/models.html) · [Permissions](https://blog.zerodtree.com/comonad/guide/safety.html) · [File review](https://blog.zerodtree.com/comonad/guide/checkpoints.html) · [Remote workspaces](https://blog.zerodtree.com/comonad/guide/remote.html)
 
 The guides for this checkout live in `docs/` and `docs/zh/`.
 Run `cd docs && npm ci && npm run dev` for local search, examples and troubleshooting.

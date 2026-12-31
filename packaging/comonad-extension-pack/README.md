@@ -30,4 +30,4 @@ If you built the extensions yourself, install the two matching VSIX files direct
 The pack lists extension IDs and does not embed their code.
 For a missing local model, run **Comonad Local: Show Status** and **Comonad: Reconnect Local Model Host**.
 
-[Documentation](https://blog.zerodtree.com/comonad-vscode-extension/) · [中文文档](https://blog.zerodtree.com/comonad-vscode-extension/zh/) · [Source](https://github.com/zeroDtree/comonad)
+[Documentation](https://blog.zerodtree.com/comonad/) · [中文文档](https://blog.zerodtree.com/comonad/zh/) · [Source](https://github.com/zeroDtree/comonad)

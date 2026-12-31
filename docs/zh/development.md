@@ -1,7 +1,7 @@
 # 架构与开发
 
-从[架构总览](/zh/architecture/overview)了解模块分工。
-`apps/vscode/src/app.ts` 和 `apps/cli/src/host/node.ts` 都通过 [`createHarness`](/zh/architecture/harness) 启动。
+<span id="关键接缝">从[架构总览](/zh/architecture/overview)</span>了解模块分工。
+<span id="源码布局">`apps/vscode/src/app.ts`</span> 和 `apps/cli/src/host/node.ts` 都通过 [`createHarness`](/zh/architecture/harness) 启动。
 编辑器 API 留在应用层，领域服务放在 `packages/harness`，可独立安装的插件放在 `plugins/`。
 跨包依赖使用 `workspace:*` 并通过公开入口导入。
 
@@ -96,7 +96,7 @@ COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad test:broker
 默认浏览器不可用时，可将 `COMONAD_CHROMIUM` 设为兼容的 Chromium 可执行文件路径。
 常规 `pnpm test` 已包含 `apps/vscode/node-tests` 里的宿主测试，无需安装 Playwright。
 
-## 添加随包插件
+## <span id="插件包">添加随包插件</span>
 
 1. 在 `plugins/` 下新增独立工作区，可参考 `plugins/math` 和 `plugins/pdf`。
    声明稳定的 `name`、位于 `dist/` 内的 JavaScript 入口 `main`、`comonad.plugin: true` 和所需能力 `comonad.requires`。
@@ -149,15 +149,15 @@ POSIX 的终端测试依赖 Python 3。
 重新构建前，将上一版安装包保存在 `dist/release/` 之外。
 数据备份和回退见[迁移与恢复](/zh/architecture/migration)。
 
-## 准备版本
+## <span id="发布">准备版本</span>
 
 在干净的本地 `main` 分支上执行 `pnpm version:bump patch --dry-run` 可预览变更。
 正式命令会同步双扩展、扩展包、CLI、根包、安装示例和更新日志。
 默认创建本地提交，可用 `--no-commit` 跳过提交。
 手动构建工作流会执行验证并上传构建产物。
-签名、打标签、发布、部署及仓库切换由仓库所有者另行处理。
+安装包的签名、打标签和发布由仓库所有者另行处理。
 
-## 文档站
+## <span id="文档">文档站</span>
 
 请在 `docs/` 下使用 Node.js 22 及独立的 npm 锁文件。
 
@@ -176,3 +176,9 @@ npm run preview
 英文页面位于站点根目录，中文页面位于 `zh/`。
 `internal/` 下的本地验证记录不会随站点发布。
 根目录的 `README.md`、`README.zh-CN.md` 应分别与 `apps/vscode/` 中的对应文件保持一致。
+
+`main` 分支上的 `docs/` 或[部署工作流](https://github.com/zeroDtree/comonad/actions/workflows/deploy-docs.yml) 有变更时，GitHub Pages 会将通过检查的文档发布到 [中文站](https://blog.zerodtree.com/comonad/zh/) 和 [英文站](https://blog.zerodtree.com/comonad/)。
+如需重新部署，请在工作流中对 `main` 选择 **Run workflow**。拉取请求仅构建和检查文档。
+
+<span id="贡献">提交前请阅读[贡献指南](https://github.com/zeroDtree/comonad/blob/main/CONTRIBUTING.md)。</span>
+<span id="下一步">继续了解[模型配置](/zh/guide/models)、[对话执行流程](/zh/guide/graphs)和[扩展机制](/zh/guide/extend)。</span>

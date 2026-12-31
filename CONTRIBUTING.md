@@ -129,6 +129,10 @@ Check search results, navigation, code samples and diagrams.
 The site excludes `docs/internal/` and serves files from `docs/public/` directly.
 Keep secrets, raw session data and private traces out of both the repository and the build.
 
+The [Pages workflow](.github/workflows/deploy-docs.yml) publishes the site under
+[`/comonad/`](https://blog.zerodtree.com/comonad/) when changes to `docs/` or the workflow reach `main`.
+Preserve existing page paths and heading IDs for readers following links from earlier versions.
+
 ## Pull requests
 
 - Keep one change per PR. Include the user-visible effect and the test that covers it.

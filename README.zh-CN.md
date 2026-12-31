@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="https://blog.zerodtree.com/comonad-vscode-extension/icon.png" width="80" height="80" alt="">
+<img src="https://blog.zerodtree.com/comonad/icon.png" width="80" height="80" alt="">
 
 # Comonad
 
 **在 VS Code 和终端里使用的编程助手**
 
-[English](README.md) · [中文文档](https://blog.zerodtree.com/comonad-vscode-extension/zh/) · [VS Code 扩展包](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack) · [源码](https://github.com/zeroDtree/comonad)
+[English](README.md) · [中文文档](https://blog.zerodtree.com/comonad/zh/) · [VS Code 扩展包](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack) · [源码](https://github.com/zeroDtree/comonad)
 
 </div>
 
@@ -99,7 +99,7 @@ ACP 使用 CLI 的存储。
 
 ## 文档和开发
 
-在线指南 · [聊天](https://blog.zerodtree.com/comonad-vscode-extension/zh/guide/chat.html) · [模型](https://blog.zerodtree.com/comonad-vscode-extension/zh/guide/models.html) · [工具权限](https://blog.zerodtree.com/comonad-vscode-extension/zh/guide/safety.html) · [审查改动](https://blog.zerodtree.com/comonad-vscode-extension/zh/guide/checkpoints.html) · [远程开发](https://blog.zerodtree.com/comonad-vscode-extension/zh/guide/remote.html)
+在线指南 · [聊天](https://blog.zerodtree.com/comonad/zh/guide/chat.html) · [模型](https://blog.zerodtree.com/comonad/zh/guide/models.html) · [工具权限](https://blog.zerodtree.com/comonad/zh/guide/safety.html) · [审查改动](https://blog.zerodtree.com/comonad/zh/guide/checkpoints.html) · [远程开发](https://blog.zerodtree.com/comonad/zh/guide/remote.html)
 
 当前源码对应的指南在 `docs/zh/` 和 `docs/`。
 运行 `cd docs && npm ci && npm run dev` 可在本地搜索文档、查看示例和排查问题。

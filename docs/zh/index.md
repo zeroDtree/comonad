@@ -10,13 +10,13 @@ description: 在 VS Code、终端或 ACP 编辑器中连接模型、理解项目
 import StartExample from '../.vitepress/theme/StartExample.vue'
 </script>
 
-<main class="co-home">
+<main class="co-home" id="vsix">
 <div class="intro" id="快速开始">
 <div class="intro-copy" id="comonad-适合谁">
 
 # Comonad
 
-<span id="在-vs-code-和终端里使用-comonad-自选模型并控制工具权限。">在 VS Code 和终端里编程</span>
+<span id="面向-vs-code-的-coding-agent。模型由你选-它能做什么由你定。"><span id="在-vs-code-和终端里使用-comonad-自选模型并控制工具权限。">在 VS Code 和终端里编程</span></span>
 
 自选模型，跨文件定位问题、运行测试，再逐处审查代码，决定保留哪些改动。
 
@@ -52,7 +52,7 @@ import StartExample from '../.vitepress/theme/StartExample.vue'
 - **配置** <span id="模型">[模型](/zh/guide/models)</span> [上下文](/zh/guide/context) [技能](/zh/guide/skills) [设置](/zh/reference/settings)
 - **查询** [命令](/zh/reference/commands) [工具](/zh/reference/tools) <span id="决策轨迹">[决策记录](/zh/guide/audit)</span> [对话执行流程](/zh/guide/graphs)
 - **排障** [常见故障](/zh/guide/troubleshooting) [性能与测量](/zh/guide/performance) [迁移与恢复](/zh/architecture/migration)
-- **开发** <span id="从源码构建">[构建与测试](/zh/development)</span> <span id="它如何组合">[架构总览](/zh/architecture/overview)</span> [ACP](/zh/architecture/acp) [信任边界](/zh/architecture/security)
+- **开发** <span id="从源码运行"><span id="从源码构建">[构建与测试](/zh/development)</span></span> <span id="它如何组合">[架构总览](/zh/architecture/overview)</span> [ACP](/zh/architecture/acp) [信任边界](/zh/architecture/security)
 
 </div>
 

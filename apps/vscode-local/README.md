@@ -34,4 +34,4 @@ An environment variable can still supply a credential.
 
 The local configuration file is `~/.comonad-local/settings.json`.
 Workspace settings and CLI credentials are separate.
-See the [model guide](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html) and [source repository](https://github.com/zeroDtree/comonad).
+See the [model guide](https://blog.zerodtree.com/comonad/guide/models.html) and [source repository](https://github.com/zeroDtree/comonad).

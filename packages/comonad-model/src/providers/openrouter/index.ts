@@ -16,7 +16,7 @@ export const openrouterProvider: ProviderDefinition = {
 		'chat-completions': {
 			protocol: 'openai-chat',
 			headers: {
-				'HTTP-Referer': 'https://github.com/zeroDtree/comonad-vscode-extension',
+				'HTTP-Referer': 'https://github.com/zeroDtree/comonad',
 				'X-OpenRouter-Title': 'Comonad',
 			},
 		},
