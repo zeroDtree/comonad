@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { reserveOutput, writeOutput } from './output/stdio';
 import { serveAcp } from './acp';
 import { plugins } from './commands/plugins';
 import { serve } from './commands/serve';
@@ -82,7 +83,7 @@ function parse() {
 async function main(controller: AbortController): Promise<number> {
 	const { positionals: [command, ...args], values } = parse();
 	if (values.version || values.help || !command || command === 'help') {
-		process.stdout.write(values.version ? version + '\n' : HELP);
+		writeOutput(values.version ? version + '\n' : HELP);
 		return EXIT.ok;
 	}
 	const [action, id] = args;
@@ -127,7 +128,7 @@ async function main(controller: AbortController): Promise<number> {
 		}
 		let text = (resume ? args.slice(2) : args).join(' ').trim();
 		if (!text && command === 'run') {
-			text = await inputText();
+			text = await inputText(controller.signal);
 		}
 		if (!text && command === 'run') {
 			throw new UsageError('Expected a non-empty prompt.');
@@ -149,10 +150,10 @@ async function main(controller: AbortController): Promise<number> {
 			.sort((a, b) => b.updatedAt - a.updatedAt)
 			.map(({ id, title, updatedAt, cursor }) => ({ id, title, updatedAt, suspended: !!cursor }));
 		if (values.json) {
-			process.stdout.write(JSON.stringify(list) + '\n');
+			writeOutput(JSON.stringify(list) + '\n');
 		} else {
 			for (const item of list) {
-				process.stdout.write(plain(item.id + '\t' + item.title) + '\n');
+				writeOutput(plain(item.id + '\t' + item.title) + '\n');
 			}
 		}
 	} else if (command === 'config' && (action === 'trust' || action === 'untrust')) {
@@ -162,19 +163,19 @@ async function main(controller: AbortController): Promise<number> {
 		const { directory, files } = new NodePaths(options);
 		const trusted = action === 'trust';
 		files.trust(directory, trusted);
-		process.stdout.write(JSON.stringify({ workspace: directory, trusted }) + '\n');
+		writeOutput(JSON.stringify({ workspace: directory, trusted }) + '\n');
 	} else if (command === 'config') {
 		const host = new NodeHost(!action || action === 'show' ? options : { ...options, trust: false });
-		const result = await configure(host, args, values.model, values['key-env']);
-		process.stdout.write(host.redactor.json(result) + '\n');
+		const result = await configure(host, args, controller.signal, values.model, values['key-env']);
+		writeOutput(host.redactor.json(result) + '\n');
 	} else if (command === 'model' && action === 'list' && args.length === 1) {
 		const host = new NodeHost(options);
 		const list = host.entries().map(({ id, model, origin }) => ({ id: id + ':' + model, origin }));
 		if (values.json) {
-			process.stdout.write(host.redactor.json(list) + '\n');
+			writeOutput(host.redactor.json(list) + '\n');
 		} else {
 			for (const item of list) {
-				process.stdout.write(plain(host.redactor.text(item.id + '\t' + item.origin)) + '\n');
+				writeOutput(plain(host.redactor.text(item.id + '\t' + item.origin)) + '\n');
 			}
 		}
 	} else {
@@ -183,10 +184,11 @@ async function main(controller: AbortController): Promise<number> {
 	return EXIT.ok;
 }
 
-// Reserve stdout for the command's protocol. Library diagnostics go to stderr.
-console.log = console.info = console.debug = console.error;
+reserveOutput();
 const controller = new AbortController();
 const cancel = () => controller.abort();
+// Closing a pipeline should release the same resources as a terminal interrupt.
+process.stdout.on('error', cancel);
 process.on('SIGINT', cancel);
 process.on('SIGTERM', cancel);
 main(controller).then(code => {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { writeOutput } from './stdio';
 import { randomUUID } from 'node:crypto';
 import type { Harness, SecretRedactor, TurnRef, TurnResult } from '@comonad/harness';
 import { plain, type Terminal } from './terminal';
@@ -30,12 +31,12 @@ export class TurnOutput {
 			return;
 		}
 		if (this.json) {
-			process.stdout.write(JSON.stringify({ version: 1, sessionId: this.sessionId, turnId: this.turnId, ...event }) + '\n');
+			writeOutput(JSON.stringify({ version: 1, sessionId: this.sessionId, turnId: this.turnId, ...event }) + '\n');
 			return;
 		}
 		switch (event.type) {
 			case 'delta':
-				process.stdout.write(plain(event.text));
+				writeOutput(plain(event.text));
 				break;
 			case 'tool':
 				process.stderr.write(plain('[' + event.state + '] ' + event.name + (event.reason ? ' — ' + event.reason : '')) + '\n');
@@ -47,10 +48,10 @@ export class TurnOutput {
 				if (event.status === 'error' || event.status === 'paused') {
 					process.stderr.write(plain(event.text) + '\n');
 				} else if (!this.streamed && event.text) {
-					process.stdout.write(plain(event.text));
+					writeOutput(plain(event.text));
 				}
 				if (this.streamed || event.text) {
-					process.stdout.write('\n');
+					writeOutput('\n');
 				}
 				break;
 		}

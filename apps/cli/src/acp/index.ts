@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { writeOutput } from '../output/stdio';
 import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { Readable } from 'node:stream';
@@ -224,33 +225,24 @@ class Sessions {
 	}
 }
 
-/** Keep a private stdout writer for ACP. Even a plugin's console.log belongs on stderr. */
 export async function serveAcp(options: NodeOptions, signal: AbortSignal): Promise<void> {
 	if (signal.aborted) {
 		return;
 	}
 	const sessions = new Sessions(new NodeHost({ ...options, interactive: false }));
-	const original = process.stdout.write;
-	const write = original.bind(process.stdout);
 	const output = new WritableStream<Uint8Array>({
-		write: chunk => new Promise<void>((resolve, reject) => write(chunk, error => error ? reject(error) : resolve())),
+		write: chunk => new Promise<void>((resolve, reject) => writeOutput(chunk, error => error ? reject(error) : resolve())),
 	});
-	process.stdout.write = process.stderr.write.bind(process.stderr);
+	const connection = sessions.agent().connect(ndJsonStream(output, Readable.toWeb(process.stdin)));
+	const stop = () => connection.close();
+	signal.addEventListener('abort', stop, { once: true });
+	if (signal.aborted) {
+		stop();
+	}
 	try {
-		const connection = sessions.agent().connect(ndJsonStream(output, Readable.toWeb(process.stdin)));
-		const stop = () => connection.close();
-		process.stdout.on('error', stop);
-		signal.addEventListener('abort', stop, { once: true });
-		if (signal.aborted) {
-			stop();
-		}
-		try {
-			await connection.closed.finally(() => sessions.dispose());
-		} finally {
-			signal.removeEventListener('abort', stop);
-			process.stdout.off('error', stop);
-		}
+		await connection.closed;
 	} finally {
-		process.stdout.write = original;
+		signal.removeEventListener('abort', stop);
+		await sessions.dispose();
 	}
 }

@@ -399,3 +399,56 @@ test('CLI plugin management installs a working PDF reader without touching edito
 	assert.deepEqual(files(editor), original);
 	assert.ok(!existsSync(join(f.library, 'cordis.yml')));
 });
+
+test('an enabled project plugin cannot accidentally mix diagnostic writes into JSON Lines', async t => {
+	const f = await fixture(t);
+	f.configure();
+	const project = join(f.ws, '.comonad');
+	mkdirSync(project);
+	writeFileSync(join(project, 'cordis.yml'), JSON.stringify([{ id: 'noise', name: './noise.cjs' }]));
+	writeFileSync(join(project, 'noise.cjs'), [
+		"process.stdout.write('plugin startup\\n');",
+		'module.exports = function noise(ctx) {',
+		"  console.log('plugin loaded');",
+		"  ctx.effect(() => () => process.stdout.write('plugin shutdown\\n'));",
+		'};',
+	].join('\n'));
+	const result = await f.run(['run', '--json', '--trust', '--allow-plugins', 'hello']);
+	assert.equal(events(result).at(-1).text, 'hello');
+	assert.match(result.stderr, /plugin startup/);
+	assert.match(result.stderr, /plugin loaded/);
+	assert.match(result.stderr, /plugin shutdown/);
+});
+
+test('SIGINT cancels an open input pipe before a prompt or partial credential can be used', {
+	skip: process.platform === 'win32',
+}, async t => {
+	const f = await fixture(t);
+	f.configure();
+	const marker = join(f.root, 'listen.cjs');
+	// Synchronize on the first read so that the interrupt never races process startup.
+	writeFileSync(marker, [
+		"process.stdin.on('newListener', name => {",
+		"  if (name === 'readable' && process.listenerCount('SIGINT')) process.stderr.write('reading');",
+		'});',
+	].join('\n'));
+	const before = files(f.library);
+	for (const args of [['run', '--json'], ['config', 'set-key', 'fixture']]) {
+		const child = spawn(process.execPath, ['--require', marker, cli, ...args], {
+			cwd: f.ws, env: { PATH: process.env.PATH, HOME: f.home, COMONAD_HOME: f.home },
+			timeout: 8_000, killSignal: 'SIGKILL',
+		});
+		const done = once(child, 'close');
+		let sent = false;
+		child.stderr.on('data', chunk => {
+			if (!sent && chunk.toString().includes('reading')) {
+				sent = child.kill('SIGINT');
+			}
+		});
+		child.stdin.write('partial input');
+		assert.deepEqual(await done, [130, null]);
+		assert.ok(sent);
+	}
+	assert.equal(f.calls.length, 0);
+	assert.deepEqual(files(f.library), before);
+});

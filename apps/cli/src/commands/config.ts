@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { addAbortSignal } from 'node:stream';
 import { isInside, sanitizeProviderLayer, writeSettings } from '@comonad/harness/host';
 import { providerSecretKey } from '@comonad/model';
 import type { NodeHost } from '../host/node';
 
 export class UsageError extends Error {}
 
-export async function inputText(limit = 1024 * 1024): Promise<string> {
+export async function inputText(signal: AbortSignal, limit = 1024 * 1024): Promise<string> {
 	if (process.stdin.isTTY) {
 		throw new UsageError('Pipe input on stdin.');
 	}
 	const chunks: Buffer[] = [];
 	let size = 0;
-	for await (const chunk of process.stdin) {
+	for await (const chunk of addAbortSignal(signal, process.stdin)) {
 		size += chunk.length;
 		if (size > limit) {
 			throw new UsageError('Input exceeds the size limit.');
 		}
 		chunks.push(chunk);
 	}
+	signal.throwIfAborted();
 	return Buffer.concat(chunks).toString('utf8').trim();
 }
 
-export async function configure(host: NodeHost, args: string[], model?: string, keyEnv?: string): Promise<unknown> {
+export async function configure(host: NodeHost, args: string[], signal: AbortSignal, model?: string, keyEnv?: string): Promise<unknown> {
 	const [command, id, base] = args;
 	if (!command || (command === 'show' && args.length === 1)) {
 		return {
@@ -44,7 +46,7 @@ export async function configure(host: NodeHost, args: string[], model?: string, 
 		if (!entry) {
 			throw new UsageError('Only user providers can store credentials.');
 		}
-		host.files.setSecret(providerSecretKey(entry.base), command === 'set-key' ? await inputText(65536) : undefined);
+		host.files.setSecret(providerSecretKey(entry.base), command === 'set-key' ? await inputText(signal, 65536) : undefined);
 		return { provider: id, stored: command === 'set-key' };
 	}
 	const settings = host.settingsPath('user');

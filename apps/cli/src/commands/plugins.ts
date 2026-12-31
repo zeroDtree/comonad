@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { writeOutput } from '../output/stdio';
 import { join } from 'node:path';
 import { bundledPlugins, readRows } from '@comonad/harness/host';
 import { NodeHost, NodePaths, startHarness } from '../host/node';
@@ -17,11 +18,11 @@ export async function plugins(workspace: string, args: string[], json: boolean):
 			return { id, label, requires, installed: !!row, enabled: !!row && !row.disabled };
 		});
 		if (json) {
-			process.stdout.write(JSON.stringify(items) + '\n');
+			writeOutput(JSON.stringify(items) + '\n');
 		} else {
 			for (const item of items) {
 				const state = !item.installed ? 'not installed' : item.enabled ? 'enabled' : 'disabled';
-				process.stdout.write(plain([item.id, state, item.requires.join(', ')].join('\t')) + '\n');
+				writeOutput(plain([item.id, state, item.requires.join(', ')].join('\t')) + '\n');
 			}
 		}
 		return;
@@ -53,5 +54,5 @@ export async function plugins(workspace: string, args: string[], json: boolean):
 	} finally {
 		await app.dispose();
 	}
-	process.stdout.write(JSON.stringify({ id, installed: action === 'install' }) + '\n');
+	writeOutput(JSON.stringify({ id, installed: action === 'install' }) + '\n');
 }

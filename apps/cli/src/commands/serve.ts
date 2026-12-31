@@ -8,7 +8,7 @@ import { UsageError } from './config';
 /** Model service startup must never load settings, code or secrets from the invoking project. */
 export async function serve(port: number, bootstrapFd: number, signal: AbortSignal): Promise<number> {
 	if (!Number.isSafeInteger(bootstrapFd) || bootstrapFd < 3) {
-		throw new UsageError('Pass --bootstrap-fd with a dedicated pipe. Use scripts/ssh-bridge.mjs to establish the forward.');
+		throw new UsageError('Pass --bootstrap-fd with a dedicated pipe. Use comonad-ssh to establish the forward.');
 	}
 	const local = new NodeHost({ workspace: process.cwd(), trust: false });
 	const entries = local.entries(true);
