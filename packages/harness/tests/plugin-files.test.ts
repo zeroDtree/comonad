@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
 	closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { syncGeneratedFile, writePrivateFile } from '../src/lib/atomic-file';
 import { syncPlugin } from '../src/services/plugin-files';
 import { writeModuleShims } from '../src/services/plugin-modules';
@@ -24,9 +26,41 @@ function fixture(t: TestContext) {
 	return { root, source, library, dest };
 }
 
+test('lazy CommonJS and ESM imports use the host for their own plugin library', async t => {
+	const left = fixture(t);
+	const right = fixture(t);
+	const first = { label: 'first' };
+	const second = { label: 'second' };
+	t.after(writeModuleShims(left.library, { sample: first }));
+	t.after(writeModuleShims(right.library, { sample: second }));
+	for (const [library, expected] of [[left.library, first], [right.library, second]] as const) {
+		const load = createRequire(join(library, 'probe.cjs'));
+		assert.equal(load('sample'), expected);
+		const file = join(library, 'probe.mjs');
+		writeFileSync(file, 'export { label, default } from "sample";');
+		const esm = await import(pathToFileURL(file).href);
+		assert.equal(esm.default, expected);
+		assert.equal(esm.label, expected.label);
+	}
+});
+
+test('a shared library keeps identical bindings until the last user releases them', t => {
+	const { library } = fixture(t);
+	const modules = { sample: { root: 'local', const: 42 }, other: { label: 'later' } };
+	const release = writeModuleShims(library, modules);
+	const last = writeModuleShims(library, modules);
+	assert.throws(() => writeModuleShims(library, { sample: {} }), /separate plugin libraries/);
+	release();
+	release();
+	const load = createRequire(join(library, 'probe.cjs'));
+	assert.equal(load('sample'), modules.sample);
+	last();
+	assert.throws(() => load('other'), /No active Comonad host/);
+});
+
 test('a concurrent reader keeps the previous file and generated modules are only rewritten when needed', t => {
 	const { library } = fixture(t);
-	writeModuleShims(library);
+	t.after(writeModuleShims(library));
 	const file = join(library, 'node_modules/cordis/index.cjs');
 	const original = readFileSync(file, 'utf8');
 	const fd = openSync(file, 'r');

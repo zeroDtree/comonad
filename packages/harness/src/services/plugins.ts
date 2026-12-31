@@ -7,7 +7,7 @@ import { Service, type Context, type Fiber, type Plugin } from 'cordis';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { writePrivateFile } from '../lib/atomic-file';
 import { syncPlugin, validPluginId } from './plugin-files';
-import { writeModuleShims } from './plugin-modules';
+import { PluginBindingConflict, writeModuleShims } from './plugin-modules';
 
 /**
  * The plugin host: what Comonad is made of, and what a user's own files add to it.
@@ -299,12 +299,16 @@ export class Plugins extends Service {
 		super(ctx, 'plugins');
 		// An installed plugin is loaded from the library, where `cordis` and `vscode` are the files
 		// Comonad lends it: they are written before any row loads, so a row of yours can require them.
+		let release: (() => void) | undefined;
 		try {
-			writeModuleShims(this.library, ctx.host.pluginModules);
+			release = writeModuleShims(this.library, ctx.host.pluginModules);
 		} catch (error) {
+			if (error instanceof PluginBindingConflict) {
+				throw error;
+			}
 			ctx.log.message(`plugins: could not write the modules a plugin requires: ${error instanceof Error ? error.message : String(error)}`);
 		}
-		ctx.effect(() => () => this.unmount());
+		ctx.effect(() => () => this.unmount().finally(release));
 	}
 
 	private get pluginRoot(): string {
