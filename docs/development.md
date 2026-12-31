@@ -27,11 +27,13 @@ pnpm --filter comonad test:pair
 The editor suite runs inside a real extension host.
 The paired suite also requires the local model extension and an RPC handshake.
 Set `COMONAD_VSCODE_EXECUTABLE` to the absolute path of a compatible local executable to reuse it.
-Press F5 in VS Code to launch a development host.
+Press F5 in VS Code to build both extensions and launch a development host.
+Select **Comonad workspace extension** to debug the workspace side alone.
+The **Both extensions** test task builds its own dependencies and checks the local RPC handshake.
 
 For a shorter loop after building the dependencies, run `pnpm --filter @comonad/harness test` or `pnpm --filter @comonad/cli test`.
 Use `pnpm watch:esbuild` for editor assets and plugin bundles.
-Run `pnpm build:test-deps` again after editing a shared library.
+Run `pnpm build:deps` again after editing a shared library.
 
 ## Add a bundled plugin
 

@@ -36,7 +36,7 @@ pnpm test:installed-vsix
 
 Use `xvfb-run -a` for editor commands on headless Linux.
 The [development guide](docs/development.md) covers the optional OpenSSH test and mixed-version upgrades.
-Use `pnpm build:test-deps` before a focused package check.
+Use `pnpm build:deps` before a focused package check.
 The installed tests use temporary profiles.
 Only `bash scripts/reinstall.sh` without `--build-only` installs extensions into your editor.
 

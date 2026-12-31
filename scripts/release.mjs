@@ -72,7 +72,7 @@ function finish() {
 
 try {
 	if (mode !== 'pack') {
-		pnpm('build:test-deps');
+		pnpm('build:deps');
 	}
 	if (mode === 'all' || mode === 'pair') {
 		await vsix('apps/vscode', `comonad-${version}.vsix`);

@@ -72,7 +72,7 @@ paths, the current write policy and a fresh confirmation. There is no overwrite 
 
 ## Verification and editor scope
 
-Run `pnpm --filter @comonad/cli test` after `pnpm build:test-deps`. The suite in
+Run `pnpm --filter @comonad/cli test` after `pnpm build:deps`. The suite in
 `apps/cli/tests/acp.test.ts` drives the built CLI through the standard SDK client,
 temporary workspaces and an isolated HTTP streaming provider. It exercises clients
 with and without optional capabilities, process restarts, concurrent sessions,

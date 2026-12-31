@@ -27,11 +27,13 @@ pnpm --filter comonad test:pair
 编辑器测试在真实扩展宿主中运行。
 双扩展模式还会检查本机模型扩展是否存在、激活并完成 RPC 握手。
 将 `COMONAD_VSCODE_EXECUTABLE` 设为本机兼容版本的可执行文件绝对路径，即可复用现有安装。
-在 VS Code 里按 F5 可启动扩展开发宿主。
+在 VS Code 里按 F5 会先构建双扩展，再启动扩展开发宿主。
+若只需调试工作区端，可选择 **Comonad workspace extension**。
+**Both extensions** 测试任务会自行构建依赖并检查本机端的 RPC 握手。
 
 依赖构建好后，可单独运行 `pnpm --filter @comonad/harness test` 或 `pnpm --filter @comonad/cli test`。
 编辑器资源和插件可以通过 `pnpm watch:esbuild` 监听变更。
-修改共享库后请重新运行 `pnpm build:test-deps`。
+修改共享库后请重新运行 `pnpm build:deps`。
 
 ## 添加随包插件
 
