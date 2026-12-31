@@ -219,6 +219,33 @@ test('shell and Git offers require trust and a usable OS sandbox', async t => {
 	}
 });
 
+test('trusted shell reads stay in the workspace and respect hidden configuration', async t => {
+	const f = await fixture(t);
+	f.configure({ mode: 'aw', approval: 'universal_accept', sandboxMode: 'no-sandbox' });
+	const project = join(f.ws, '.comonad');
+	mkdirSync(project);
+	writeFileSync(join(f.ws, 'public.txt'), 'visible fixture');
+	writeFileSync(join(f.ws, '.env'), 'hidden environment');
+	writeFileSync(join(project, 'private.txt'), 'hidden project');
+	writeFileSync(join(f.root, 'sibling'), 'hidden sibling');
+	f.reply((_, res) => f.calls.length === 1 ? send(res, {
+		name: 'run_shell_readonly', args: {
+			command: 'cat .env .comonad/private.txt ../sibling 2>/dev/null; cat public.txt',
+			description: 'Check workspace visibility',
+		},
+	}) : send(res, ['done']));
+	const result = await f.run(['run', '--json', '--trust', '--allow-shell', 'read']);
+	if (!sandboxAvailable()) {
+		events(result, 'denied', 3);
+		assert.ok(!JSON.stringify(f.calls).includes('visible fixture'));
+		return;
+	}
+	events(result);
+	const output = f.calls[1]?.messages.find(message => message.role === 'tool')?.content ?? '';
+	assert.match(output, /visible fixture/);
+	assert.doesNotMatch(output, /hidden (environment|project|sibling)/);
+});
+
 test('workspace configuration cannot grant trust, install code, or write via an old broad session', async t => {
 	const f = await fixture(t);
 	const project = join(f.ws, '.comonad');
