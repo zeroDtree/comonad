@@ -11,6 +11,7 @@ import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 
 const cli = resolve(process.env.COMONAD_TEST_EXECUTABLE ?? 'dist/comonad.cjs');
 const secret = 'fixture-key-exact-836132';
@@ -25,6 +26,21 @@ interface Options {
 	abort?: Promise<unknown>;
 	onPrompt?: (close: () => void) => void;
 }
+
+function hasChatPrompt(output: string): boolean {
+	// The PTY can deliver the prompt and a Node warning in the same read.
+	return /^> /m.test(stripVTControlCharacters(output));
+}
+
+test('terminal readiness detects a prompt even when a warning follows in the same read', () => {
+	const banner = 'Session test   /new   /fork   /context   /resume   /exit\r\n';
+	const warning = '(node:123) ExperimentalWarning: SQLite is an experimental feature\r\n';
+	assert.equal(hasChatPrompt(banner + warning), false);
+	assert.equal(hasChatPrompt(banner + '>'), false);
+	assert.equal(hasChatPrompt(banner + '> '), true);
+	assert.equal(hasChatPrompt(banner + '> ' + warning), true);
+	assert.equal(hasChatPrompt(banner + '\x1b[1G\x1b[0J> \x1b[3G' + warning), true);
+});
 
 function send(res: ServerResponse, output: string[] | { name: string; args: object }) {
 	res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -93,10 +109,12 @@ async function fixture(t: TestContext) {
 		let stdout = '';
 		let stderr = '';
 		let approved = false;
+		let onPrompt = options.onPrompt;
 		child.stdout.setEncoding('utf8').on('data', data => {
 			stdout += data;
-			if (options.onPrompt && stdout.endsWith('> ')) {
-				options.onPrompt(() => child.stdin.write('/exit\n'));
+			if (onPrompt && hasChatPrompt(stdout)) {
+				onPrompt(() => child.stdin.write('/exit\n'));
+				onPrompt = undefined;
 			}
 			if (options.terminal && stdout.includes('Allow once?') && !approved) {
 				approved = true;
