@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import ignore, { type Ignore } from 'ignore';
-import { readFile, readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 
 /**
@@ -77,42 +77,39 @@ export class WorkspaceIgnore {
 		return this.matcher();
 	}
 
+	/**
+	 * Load rules on descent, after the caller has checked the directory. A restricted walk must
+	 * neither scan denied subtrees nor use cached rules read under another session's policy.
+	 * Siblings can share their parent's matcher until they have rules of their own.
+	 */
+	async loadDirectory(directory: string, parent: Ignore | undefined, readable: (path: string) => boolean): Promise<Ignore> {
+		const rules = await readRules(join(directory, '.gitignore'), readable);
+		if (!parent) {
+			const matcher = ignore();
+			const git = join(directory, '.git');
+			const info = join(git, 'info');
+			// info/exclude has lower priority. Do not follow worktree pointers or symlinked metadata.
+			if (readable(git) && (await isDirectory(git)) && readable(info) && (await isDirectory(info))) {
+				matcher.add(await readRules(join(info, 'exclude'), readable));
+			}
+			return matcher.add(rules);
+		}
+		if (!rules) {
+			return parent;
+		}
+		const matcher = ignore().add(parent);
+		addNested(matcher, relative(this.root, directory), rules);
+		return matcher;
+	}
+
 	private async matcher(): Promise<Ignore> {
 		const cached = cache.get(this.root);
 		if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
 			return cached.matcher;
 		}
-		const matcher = ignore();
-		const files = await this.gitignoreFiles();
-		for (const file of files) {
-			let text = '';
-			try {
-				text = await readFile(file.absolute, 'utf8');
-			} catch {
-				continue;
-			}
-			if (file.directory) {
-				addNested(matcher, file.directory, text);
-			} else {
-				matcher.add(text);
-			}
-		}
-		cache.set(this.root, { matcher, at: Date.now() });
-		return matcher;
-	}
-
-	/** Every `.gitignore` and `.git/info/exclude` under the root, without entering fixed dirs. */
-	private async gitignoreFiles(): Promise<{ absolute: string; directory?: string }[]> {
-		const found: { absolute: string; directory?: string }[] = [];
-		const rootGitignore = join(this.root, '.gitignore');
-		if (await exists(rootGitignore)) {
-			found.push({ absolute: rootGitignore });
-		}
-		const exclude = join(this.root, '.git', 'info', 'exclude');
-		if (await exists(exclude)) {
-			found.push({ absolute: exclude });
-		}
-		const walk = async (directory: string, prefix: string): Promise<void> => {
+		const readable = () => true;
+		const matcher = await this.loadDirectory(this.root, undefined, readable);
+		const walk = async (directory: string): Promise<void> => {
 			let children;
 			try {
 				children = await readdir(directory, { withFileTypes: true });
@@ -120,51 +117,58 @@ export class WorkspaceIgnore {
 				return;
 			}
 			for (const child of children) {
-				if (!child.isDirectory() || child.isSymbolicLink() || FIXED_DIRS.has(child.name) || child.name === '.comonad') {
+				if (!child.isDirectory() || FIXED_DIRS.has(child.name) || child.name === '.comonad') {
 					continue;
 				}
 				const absolute = join(directory, child.name);
-				const relativeDir = prefix ? `${prefix}/${child.name}` : child.name;
-				const file = join(absolute, '.gitignore');
-				if (await exists(file)) {
-					found.push({ absolute: file, directory: relativeDir });
+				const rules = await readRules(join(absolute, '.gitignore'), readable);
+				if (rules) {
+					addNested(matcher, relative(this.root, absolute), rules);
 				}
-				await walk(absolute, relativeDir);
+				await walk(absolute);
 			}
 		};
-		await walk(this.root, '');
-		return found;
+		await walk(this.root);
+		cache.set(this.root, { matcher, at: Date.now() });
+		return matcher;
 	}
 }
 
 /** Fold a nested file in with its directory prefix; a bare name matches at any depth below it. */
 function addNested(matcher: Ignore, directory: string, text: string): void {
-	const prefix = slash(directory).replace(/^\/+|\/+$/g, '');
+	const prefix = slash(directory).replace(/[\\*?\[\]]/g, '\\$&');
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();
 		if (!trimmed || trimmed.startsWith('#')) {
 			continue;
 		}
 		const negated = trimmed.startsWith('!');
-		const body = (negated ? trimmed.slice(1) : trimmed).replace(/^\/+/, '');
+		const rule = negated ? trimmed.slice(1) : trimmed;
+		const body = rule.replace(/^\/+/, '');
 		if (!body) {
 			continue;
 		}
-		const add = (pattern: string): void => {
-			matcher.add(`${negated ? '!' : ''}${prefix}/${pattern}`);
-		};
-		add(body);
-		if (!body.includes('/')) {
-			add(`**/${body}`);
-		}
+		// A leading or internal slash anchors the name. A trailing slash only selects directories.
+		const anchored = rule.replace(/\/$/, '').includes('/');
+		matcher.add(`${negated ? '!' : ''}/${prefix}/${anchored ? '' : '**/'}${body}`);
 	}
 }
 
-async function exists(path: string): Promise<boolean> {
+async function isDirectory(path: string): Promise<boolean> {
 	try {
-		await stat(path);
-		return true;
+		return (await lstat(path)).isDirectory();
 	} catch {
 		return false;
+	}
+}
+
+async function readRules(path: string, readable: (path: string) => boolean): Promise<string> {
+	if (!readable(path)) {
+		return '';
+	}
+	try {
+		return (await lstat(path)).isFile() ? await readFile(path, 'utf8') : '';
+	} catch {
+		return '';
 	}
 }

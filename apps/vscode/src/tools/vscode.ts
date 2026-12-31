@@ -2,11 +2,12 @@
 import { relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import { abortable } from '../lib/cancel';
-import { deniedFiles, deniedGitExcludes, formatResult, guardPath, isDeniedRead, resolveInside, runCommand, sandboxConfinesReads } from '../lib/sandbox';
+import { guardPath, isDeniedRead, resolveInside, sandboxConfinesReads } from '../lib/sandbox';
 import { objectSchema } from '../lib/types';
 import { toolset } from '../services/tools';
+import { fileLimit, findFiles, gitDiff } from './workspace';
 
-/** Tools that use the editor itself: diagnostics, symbols, edits, tasks, git. */
+/** The VS Code workspace row keeps native file search and editor tools alongside git_diff. */
 
 function within(root: string, path: string): boolean {
 	if (!root) {
@@ -23,18 +24,13 @@ function shown(root: string, path: string): string {
 
 export const vscodeTools = toolset([
 	{
-		name: 'find_files',
-		description: 'Find files in the workspace by glob pattern, for example `**/*.test.ts`.',
-		capability: 'ro',
-		needsNetwork: false,
-		needsWorkspace: true,
-		parameters: objectSchema({ glob: { type: 'string' }, max: { type: 'number' } }, ['glob']),
+		...findFiles,
 		async execute(args, ctx) {
 			const { glob, max } = args as { glob: string; max?: number };
 			const uris = await vscode.workspace.findFiles(
 				glob,
 				'**/{node_modules,.git,bower_components,.next,dist,out,build,vendor}/**',
-				Math.min(max ?? 200, 400),
+				fileLimit(max),
 			);
 			const root = ctx.policy.workingDirectory;
 			const files = uris
@@ -176,35 +172,7 @@ export const vscodeTools = toolset([
 			return `applied ${edits.length} edit(s) to ${path}`;
 		},
 	},
-	{
-		name: 'git_diff',
-		description: 'Show the git status and the diff of the workspace. Useful before committing or reviewing changes.',
-		capability: 'ro',
-		needsNetwork: false,
-		needsWorkspace: true,
-		parameters: objectSchema({ staged: { type: 'boolean' } }),
-		async execute(args, ctx) {
-			const { staged } = args as { staged?: boolean };
-			const workspace = ctx.policy.workingDirectory;
-			const options = {
-				sandboxMode: ctx.policy.sandboxMode,
-				write: 'none' as const,
-				network: false,
-				denyReadPaths: deniedFiles(workspace, ctx.policy.denyReadPaths),
-				timeoutMs: 20_000,
-				signal: ctx.signal,
-			};
-			const excludes = deniedGitExcludes(ctx.policy.denyReadPaths);
-			const pathspec = excludes.length ? ['--', '.', ...excludes] : [];
-			const status = await runCommand(['git', 'status', '--porcelain=v1', '--branch', ...pathspec], workspace, options);
-			const diff = await runCommand(['git', 'diff', ...(staged ? ['--cached'] : []), ...pathspec], workspace, options);
-			const parts = [formatResult(status, 6_000)];
-			if (diff.stdout.trim()) {
-				parts.push(formatResult(diff, 30_000));
-			}
-			return parts.join('\n\n');
-		},
-	},
+	gitDiff,
 	{
 		name: 'run_task',
 		description: 'List or run a VS Code task by name (build, test, lint). Without a name, lists available tasks.',

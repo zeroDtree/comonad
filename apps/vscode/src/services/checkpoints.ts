@@ -4,7 +4,6 @@ import { spawn } from 'node:child_process';
 import { access, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { dirname, join, resolve } from 'node:path';
-import * as vscode from 'vscode';
 import { Service, type Context } from 'cordis';
 import { parseDiffs, type JournalHunk } from '../lib/diff';
 import { applyHunk, diffLines, hunkKey, type DiffResult, type LineHunk } from '../lib/line-diff';
@@ -23,9 +22,6 @@ import {
 	type PendingOptions,
 	type RevertReport,
 } from '../lib/journal';
-import { changeDiff } from '../ui/change-diff';
-import { fileReviewEditor } from '../ui/file-review-editor';
-import { reviewPanel } from '../ui/review-panel';
 
 /**
  * Per-file edit journal. Comonad never snapshots the workspace: every write the agent makes goes
@@ -96,7 +92,7 @@ export class Checkpoints extends Service implements JournalApi {
 		// Shadow repositories from the earlier snapshot-per-turn design are this feature's own leftovers,
 		// and this is the one place that knows what they look like: cleaned up when the journal is mounted.
 		// Fire and forget: a leftover that cannot be removed must not keep the journal from starting.
-		void this.purgeLegacy().catch((error) => this.ctx.log.message(`checkpoints: legacy purge failed: ${error}`));
+		void this.purgeLegacy().catch((error) => this.ctx.get('log')?.message(`checkpoints: legacy purge failed: ${error}`));
 	}
 
 	private get root(): string {
@@ -769,30 +765,6 @@ export class Checkpoints extends Service implements JournalApi {
 		return repo;
 	}
 }
-
-/**
- * The row as the tree mounts it: the journal, and the review surfaces that go with it. Each surface
- * is a plugin of its own so its handlers *inject* the journal — the commands read `ctx.checkpoints`,
- * and each surface's `.inject` declares it — and the whole row is one toggle: off, and writes are
- * simply writes again.
- */
-export async function checkpointsPlugin(ctx: Context): Promise<void> {
-	await ctx.plugin(Checkpoints);
-	// The journal's own surface: the Review tab, with the listing and the block-by-block diff.
-	ctx.plugin(reviewPanel);
-	// The whole file as an editable custom editor, deletions as real rows: the surface a decoration
-	// cannot draw, backed by the real TextDocument so save and dirty state are VS Code's own.
-	ctx.plugin(fileReviewEditor);
-	// The baseline a review surface opens as a plain diff: one column, the accepted content behind
-	// the file's current text.
-	ctx.plugin(changeDiff);
-	// The commands this row answers are declared in Comonad's manifest with an `enablement` of
-	// `comonad.checkpoints`: the palette and the keybinding show them while the row is loaded, and have
-	// nothing to offer (and nothing that fails) while it is not.
-	void vscode.commands.executeCommand('setContext', 'comonad.checkpoints', true);
-	ctx.effect(() => () => void vscode.commands.executeCommand('setContext', 'comonad.checkpoints', false));
-}
-checkpointsPlugin.inject = ['log', 'host', 'sessions'];
 
 /** The entries of a path after its last accepted one: what is still pending, oldest first. */
 function working(entries: JournalEntry[], path: string): JournalEntry[] {
