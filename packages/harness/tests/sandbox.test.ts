@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { issueAuthorization } from '../src/lib/authorization';
@@ -9,7 +9,7 @@ import { isLoopbackBase } from '../src/lib/endpoint';
 import { gateCalls, parseRules, type GateEnvironment } from '../src/lib/policy';
 import { MAX_SHELL_TIMEOUT_SECONDS, MIN_SHELL_TIMEOUT_SECONDS, sandboxStatus, shellTimeoutSeconds, shellTools } from '../src/tools/shell';
 import type { SandboxKind } from '../src/lib/sandbox';
-import { DEFAULT_SANDBOX_MODE, runCommand, sandboxKind, sanitizedEnv, shellArgv, type SandboxOptions } from '../src/lib/sandbox';
+import { bwrapArguments, DEFAULT_SANDBOX_MODE, runCommand, sandboxKind, sanitizedEnv, shellArgv, type SandboxOptions } from '../src/lib/sandbox';
 import type { SessionPolicy, ToolCall, ToolSpec } from '../src/lib/types';
 import { objectSchema } from '../src/lib/types';
 import { fsTools } from '../src/tools/fs';
@@ -265,20 +265,44 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('run_shell_readonly cannot read a basename denyReadPaths entry', async (t) => {
+	test('bwrap masks a directory before its children and still hides adjacent files', () => {
+		const root = realpathSync(mkdtempSync(join(tmpdir(), 'comonad-mask-')));
+		try {
+			const dir = join(root, 'vault');
+			const child = join(dir, 'key');
+			const file = join(root, 'vault.json');
+			mkdirSync(dir);
+			writeFileSync(child, 'hidden');
+			writeFileSync(file, 'hidden');
+			const args = bwrapArguments('bwrap', ['true'], root, {
+				sandboxMode: 'workspace-write', network: false, denyReadPaths: [child, file, dir, dir], timeoutMs: 1000,
+			});
+			const offset = args.indexOf(dir) - 1;
+			assert.deepStrictEqual(args.slice(offset, offset + 7), ['--tmpfs', dir, '--remount-ro', dir, '--ro-bind', '/dev/null', file]);
+			assert.ok(!args.includes(child));
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('run_shell_readonly can read a public file but no denied files or subtrees', async (t) => {
 		if (sandboxKind() === 'none' || process.env.COMONAD_BROKER_SOCKET) {
 			t.skip();
 			return;
 		}
-		const kernel = await createTestKernel({ config: { denyReadPaths: ['credentials.json'], sandboxMode: 'workspace-write' } });
+		const kernel = await createTestKernel({ config: { denyReadPaths: ['credentials.json', 'vault'], sandboxMode: 'workspace-write' } });
 		try {
 			await kernel.ctx.plugin(shellTools);
 			const spec = kernel.ctx.tools.get('run_shell_readonly');
 			assert.ok(spec);
 			const workspace = kernel.host.workspace();
+			mkdirSync(join(workspace, 'vault'));
+			writeFileSync(join(workspace, 'vault', 'key'), 'SECRET=tree-hidden\n');
+			writeFileSync(join(workspace, 'public.txt'), 'visible-file\n');
 			writeFileSync(join(workspace, 'credentials.json'), 'SECRET=shell-hidden\n');
-			const result = String(await spec.execute({ command: 'cat credentials.json', description: 'Read credentials file' }, directToolContext(kernel)));
-			assert.doesNotMatch(result, /shell-hidden/);
+			const result = String(await spec.execute({ command: 'cat credentials.json vault/key public.txt', description: 'Check visibility' }, directToolContext(kernel)));
+			assert.match(result, /visible-file/);
+			assert.doesNotMatch(result, /shell-hidden|tree-hidden/);
 		} finally {
 			await kernel.dispose();
 		}

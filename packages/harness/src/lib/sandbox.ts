@@ -1061,9 +1061,20 @@ export function bwrapArguments(bwrap: string, command: string[], cwd: string, op
 			}
 		}
 	}
-	for (const denyPath of options.denyReadPaths) {
-		if (existsSync(denyPath)) {
-			args.push('--ro-bind', '/dev/null', canonicalPath(denyPath));
+	// A file bind cannot mask a directory. Hide directory trees behind an empty read-only
+	// mount, then omit their children so bwrap never has to create paths inside that mount.
+	const masked: string[] = [];
+	const denied = new Set(options.denyReadPaths.map(canonicalPath));
+	for (const path of [...denied].sort()) {
+		if (masked.some((dir) => isInside(dir, path))) {
+			continue;
+		}
+		const stat = lstatSync(path, { throwIfNoEntry: false });
+		if (stat?.isDirectory()) {
+			args.push('--tmpfs', path, '--remount-ro', path);
+			masked.push(path);
+		} else if (stat) {
+			args.push('--ro-bind', '/dev/null', path);
 		}
 	}
 	if (root !== tmpRoot && !openWrite && !scratchWrite && !workspaceWrite) {
