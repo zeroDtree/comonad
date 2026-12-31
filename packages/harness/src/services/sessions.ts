@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { constrainPolicy, sandboxModeForHost } from '../contracts/access';
-import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
+import { hash, randomUUID } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
@@ -515,6 +515,27 @@ function fileStamp(stat: BigIntStats): string {
 	return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
 }
 
+interface SessionRevision {
+	id: string;
+	parentId?: string;
+	stamp?: string;
+	digest?: string;
+	unsupported?: boolean;
+}
+
+// A filesystem can report identical nanosecond fields for two edits in one clock tick.
+// Verify those bytes once more after the tick, then return to metadata-only cache checks.
+function recent(stat: BigIntStats): boolean {
+	return BigInt(Date.now()) - stat.ctimeMs < 1000n;
+}
+
+function revisionOf(session: Session, stat: BigIntStats, bytes: string): SessionRevision {
+	return {
+		id: session.id, parentId: session.parentId, stamp: fileStamp(stat),
+		digest: recent(stat) ? hash('sha256', bytes, 'base64') : undefined,
+	};
+}
+
 /** Session JSON is unversioned. Its nested task graphs already carry a schema number. */
 function unsupportedFormat(session: Session): boolean {
 	return 'schemaVersion' in session || 'schema' in session || 'version' in session ||
@@ -523,7 +544,7 @@ function unsupportedFormat(session: Session): boolean {
 }
 
 export class SessionStore {
-	private readonly revisions = new WeakMap<Session, { id: string; parentId?: string; stamp?: string; unsupported?: boolean }>();
+	private readonly revisions = new WeakMap<Session, SessionRevision>();
 
 	constructor(
 		private readonly dir: string,
@@ -569,9 +590,35 @@ export class SessionStore {
 		return sessions.sort((left, right) => right.updatedAt - left.updatedAt);
 	}
 
+	private current(revision: SessionRevision): boolean {
+		const stat = lstatSync(this.file(revision.id), { bigint: true, throwIfNoEntry: false });
+		if (!stat) {
+			return revision.stamp === undefined;
+		}
+		if (!stat.isFile() || revision.stamp !== fileStamp(stat)) {
+			return false;
+		}
+		if (!revision.digest) {
+			return true;
+		}
+		const fd = openSync(this.file(revision.id), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+		try {
+			if (fileStamp(fstatSync(fd, { bigint: true })) !== revision.stamp ||
+				hash('sha256', readFileSync(fd), 'base64') !== revision.digest) {
+				return false;
+			}
+			if (!recent(stat)) {
+				revision.digest = undefined;
+			}
+			return true;
+		} finally {
+			closeSync(fd);
+		}
+	}
+
 	private read(id: string, cached?: Session): Session {
 		const revision = cached && this.revisions.get(cached);
-		if (cached && revision?.id === id && revision.stamp && revision.stamp === this.stamp(id)) {
+		if (cached && revision?.id === id && revision.stamp && this.current(revision)) {
 			return cached;
 		}
 		// Associate the revision with the open file, even if another process replaces its name
@@ -582,15 +629,15 @@ export class SessionStore {
 			if (!stat.isFile()) {
 				throw new Error(`session ${id} is not a regular file`);
 			}
-			const stamp = fileStamp(stat);
-			const stored = JSON.parse(readFileSync(fd, 'utf8')) as Session;
+			const bytes = readFileSync(fd, 'utf8');
+			const stored = JSON.parse(bytes) as Session;
 			if (stored.id !== id) {
 				throw new Error(`session id does not match ${id}`);
 			}
 			const session = this.normalize(stored);
 			// Normalization may discard fields it does not know. Keep the format verdict from
 			// the original bytes so a read can never turn a newer document into a writable one.
-			this.revisions.set(session, { id, parentId: session.parentId, stamp, unsupported: unsupportedFormat(stored) });
+			this.revisions.set(session, { ...revisionOf(session, stat, bytes), unsupported: unsupportedFormat(stored) });
 			return session;
 		} finally {
 			closeSync(fd);
@@ -631,7 +678,7 @@ export class SessionStore {
 			// Creation must go through build/copy. In particular, a detached object from a
 			// previous client cannot recreate a document deleted during handover.
 			if (!revision || revision.id !== id || (revision.stamp && revision.parentId !== session.parentId) ||
-				revision.stamp !== this.stamp(id)) {
+				!this.current(revision)) {
 				throw new SessionOwnershipError(`stale session ${id}. Reload it before writing.`);
 			}
 			if (!session.parentId) {
@@ -773,9 +820,10 @@ export class SessionStore {
 		session.updatedAt = Date.now();
 		const file = this.file(session.id);
 		const temp = `${file}.${randomUUID()}.tmp`;
+		// Run cursors carry sets of writes and tool names. Plain JSON would silently drop them.
+		const bytes = JSON.stringify(session, (_key, value) => value instanceof Set ? [...value] : value);
 		try {
-			// Run cursors carry sets of writes and tool names. Plain JSON would silently drop them.
-			writeFileSync(temp, JSON.stringify(session, (_key, value) => value instanceof Set ? [...value] : value), { flag: 'wx', mode: 0o600 });
+			writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 });
 			// Never unlink the last good document on a transient rename failure.
 			renameSync(temp, file);
 		} catch (error) {
@@ -786,7 +834,7 @@ export class SessionStore {
 			}
 			throw error;
 		}
-		this.revisions.set(session, { id: session.id, parentId: session.parentId, stamp: fileStamp(statSync(file, { bigint: true })) });
+		this.revisions.set(session, revisionOf(session, lstatSync(file, { bigint: true }), bytes));
 	}
 
 	/** Resolve descendants from the durable store under the same fence as the removal. */
@@ -823,13 +871,13 @@ export class SessionStore {
 
 	/** A cheap identity for a stored document; a changed file must bypass a warm cache. */
 	stamp(id: string): string | undefined {
-		const stat = statSync(this.file(id), { bigint: true, throwIfNoEntry: false });
+		const stat = lstatSync(this.file(id), { bigint: true, throwIfNoEntry: false });
 		return stat && fileStamp(stat);
 	}
 
 	directoryStamp(): string | undefined {
 		const stat = statSync(this.dir, { bigint: true, throwIfNoEntry: false });
-		return stat && fileStamp(stat);
+		return stat && !recent(stat) ? fileStamp(stat) : undefined;
 	}
 
 	private normalize(session: Session): Session {
@@ -1436,7 +1484,7 @@ export class Sessions extends Service {
 	/** Atomic replacements by another process invalidate the directory stamp. */
 	list(): Session[] {
 		const stamp = this.store.directoryStamp();
-		if (!this.historyCache || this.historyStamp !== stamp) {
+		if (!this.historyCache || !stamp || this.historyStamp !== stamp) {
 			const all = this.store.list(this.loaded);
 			this.loaded.clear();
 			for (const session of all) {

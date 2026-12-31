@@ -579,10 +579,11 @@ suite('Cordis kernel', () => {
 			const legacy = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'legacy-quiet');
 			// A title makes it a used chat, so `save` writes the raw object instead of keeping a draft.
 			legacy.title = 'legacy quiet card';
-			(legacy as unknown as { quietReply?: unknown }).quietReply = { text: 'old card', at: 42, steps: [{ kind: 'thought', text: 'old thought' }] };
 			kernel.ctx.sessions.save(legacy);
 			const legacyFile = join(kernel.host.storage.sessions, 'legacy-quiet.json');
-			writeFileSync(legacyFile, readFileSync(legacyFile));
+			const raw = JSON.parse(readFileSync(legacyFile, 'utf8'));
+			raw.quietReply = { text: 'old card', at: 42, steps: [{ kind: 'thought', text: 'old thought' }] };
+			writeFileSync(legacyFile, JSON.stringify(raw));
 			const migrated = kernel.ctx.sessions.require('legacy-quiet');
 			assert.strictEqual(migrated.quietReplies?.length, 1);
 			assert.strictEqual(migrated.quietReplies?.[0]?.text, 'old card');
