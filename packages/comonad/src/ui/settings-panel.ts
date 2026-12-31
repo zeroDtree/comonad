@@ -155,6 +155,11 @@ export function settingsPanel(ctx: Context): void {
 	// The plugin list is the host's own service, and the host is what mounts this row: it is read when
 	// the tab is drawn rather than captured here, because at this moment it does not exist yet.
 	const pluginHost = () => ctx.get('plugins');
+	/** Remount MCP servers from settings and connect them, matching Comonad: Reload MCP Servers. */
+	const reconnectMcp = async (): Promise<void> => {
+		await ctx.mcp.reload();
+		await ctx.mcp.ensure();
+	};
 	/** One row per plugin, with what it provides, what it needs and who needs it. */
 	const pluginDependencies = () => (pluginHost()?.dependencies() ?? []).map((row) => ({ ...row, requires: row.requires.map((require) => ({ ...require })) }));
 	const pluginNodes = (): PluginNode[] =>
@@ -324,7 +329,7 @@ export function settingsPanel(ctx: Context): void {
 			await ctx.settings.update('mcpServers', mcpServers, scope);
 		}
 		if (mcpServers) {
-			await ctx.mcp.reload();
+			await reconnectMcp();
 		}
 	};
 
@@ -1058,7 +1063,7 @@ export function settingsPanel(ctx: Context): void {
 					const servers = sanitizeMcpServers(parsed);
 					const scope = fileScope(message.scope);
 					await ctx.settings.update('mcpServers', servers, scope);
-					await ctx.mcp.reload();
+					await reconnectMcp();
 					void panel.webview.postMessage({
 						type: 'ok',
 						message: `MCP servers updated in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}.`,
@@ -1066,7 +1071,7 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'reloadMcp':
-					await ctx.mcp.reload();
+					await reconnectMcp();
 					void panel.webview.postMessage({ type: 'ok', message: 'MCP servers reloaded.' });
 					break;
 				case 'plugins': {
@@ -1233,8 +1238,7 @@ export function settingsPanel(ctx: Context): void {
 		}
 	});
 	registerCommand(ctx, 'comonad.reloadMcp', async () => {
-		await ctx.mcp.reload();
-		await ctx.mcp.ensure();
+		await reconnectMcp();
 		void vscode.window.showInformationMessage('Comonad: MCP servers reloaded.');
 	});
 	registerCommand(ctx, 'comonad.pickModel', (scope?: SettingsScope) => pickModel(ctx, scope));
@@ -2364,13 +2368,15 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
           <div class="row">
             <button class="primary" id="mcp-save" type="button" disabled>Save and reload</button>
             <button class="secondary" id="mcp-reset" type="button">Discard</button>
-            <button class="secondary" id="mcp-reload" type="button">Reload</button>
           </div>
         </div>
       </details>
       <div class="field">
         <label>Status</label>
         <div class="table-scroll"><table id="mcp-status"></table></div>
+        <div class="row">
+          <button class="secondary" id="mcp-reload" type="button">Reload</button>
+        </div>
       </div>
     </div>
   </section>

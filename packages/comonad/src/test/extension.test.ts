@@ -5330,6 +5330,12 @@ suite('Cordis kernel', () => {
 			assert.match(document, /id="pe-save"/, 'the form can save one provider');
 			assert.match(document, /Click a row to edit it/, 'the list no longer sends every edit through Advanced');
 			assert.match(document, /id="mcp-reset"/, 'the MCP editor can discard a draft');
+			assert.match(document, /id="mcp-reload"/, 'MCP has a Reload button');
+			const mcpPane = document.slice(document.indexOf('data-pane="mcp"'), document.indexOf('data-pane="plugins"'));
+			const advancedEnd = mcpPane.indexOf('</details>');
+			assert.ok(advancedEnd >= 0, 'MCP Advanced JSON is a details fold');
+			assert.ok(mcpPane.indexOf('id="mcp-reload"') > advancedEnd, 'Reload sits with Status, outside Advanced JSON');
+			assert.ok(mcpPane.indexOf('id="mcp-status"') < mcpPane.indexOf('id="mcp-reload"'), 'Reload follows the status table');
 			assert.ok(
 				document.indexOf('id="scope-bar"') < document.indexOf('<section data-pane="agent">'),
 				'the selector precedes the tab content',

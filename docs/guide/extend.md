@@ -248,6 +248,9 @@ Each server can set `capability`, `writeTools`, `exclude` and per-tool `override
 `server__tool` and pass through the same policy gate as built-ins. A server is a child plugin: turning
 it off closes the connection and removes its tools.
 
+Settings → MCP **Reload** remounts the configured servers, connects them, and refreshes Status. Saving
+a server does the same. Until then, the first chat turn still connects lazily.
+
 ## Next
 
 - [Reference: tools](/reference/tools) — the built-in catalog

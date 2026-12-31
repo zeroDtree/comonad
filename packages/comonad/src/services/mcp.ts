@@ -302,7 +302,7 @@ export class Mcp extends Service {
 		}
 		this.state.clear();
 		this.pending.clear();
-		this.fiber = this.ctx.plugin(mcpServers, { owner: this });
+		this.fiber = await this.ctx.plugin(mcpServers, { owner: this });
 	}
 
 	/** Connects scheduled servers. Activation only records them; the first turn or call pays the spawn. */
@@ -367,6 +367,7 @@ export class Mcp extends Service {
 		const entry = this.state.get(name) ?? { settings: {}, tools: 0 };
 		entry.error = message;
 		this.state.set(name, entry);
+		this.ctx.emit('tools/changed');
 	}
 
 	private async connect(name: string, settings: McpServerSettings): Promise<void> {

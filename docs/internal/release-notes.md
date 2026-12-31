@@ -3,6 +3,7 @@
 > **Internal archive.** Implementation-level notes for the next release. User documentation lives
 > in `docs/`; the summary is in `CHANGELOG.md`.
 
+- **MCP Reload reconnects servers from Settings.** The MCP page **Reload** button now sits with Status, outside Advanced JSON, and does the same remount-and-connect as **Comonad: Reload MCP Servers**. Saving a server also connects. A failed connect records its error on Status.
 - **Settings got a global search and safe save path.** The sidebar search now indexes every settings pane and opens a grouped result list instead of filtering only the current tab; the scope/save bar sticks to the top and exposes live status. Explicit-save editors (Providers JSON, MCP, Routing, Prompts) track dirty state, keep drafts across state pushes, and refuse a scope/tab switch until saved or discarded. The provider status table now maps its five columns correctly, short form fields use a two-column template, budgets share a compact grid, and hints/tables/tab panels carry their accessibility relationships.
 - **A settled turn can fold its process away.** `autoCollapseProcess` (Settings → UI, off by
   default) hides every Thought line and ordinary tool card of a finished turn; a small **› Process**

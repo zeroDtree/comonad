@@ -229,6 +229,8 @@ MCP 服务器在 **Settings → MCP** 中配置，或写在[设置文件](/zh/re
 每个服务器可设置 `capability`、`writeTools`、`exclude` 和逐工具 `overrides`。工具以 `server__tool`
 出现，并经过与内置工具相同的策略门控。服务器是一个子插件：关掉它会关闭连接并移除其工具。
 
+Settings → MCP 的 **Reload** 会按当前配置重新挂载并连接服务器，然后刷新 Status。保存服务器也会做同样的事。在此之前，第一轮对话仍会懒连接。
+
 ## 下一步
 
 - [参考：工具](/zh/reference/tools) —— 内置工具目录
