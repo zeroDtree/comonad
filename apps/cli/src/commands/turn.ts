@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import type { Harness, HostTransport, Session } from '@comonad/harness';
-import { startHarness, type NodeHost } from '../host/node';
+import { SecretRedactor, type Harness, type HostTransport, type TurnResult } from '@comonad/harness';
+import { NodeHost, startHarness, type NodeOptions } from '../host/node';
 import { EXIT, TurnOutput } from '../output/turn';
 import { Terminal, plain } from '../output/terminal';
 
@@ -14,24 +14,49 @@ interface Conversation {
 	bridge?: () => Promise<HostTransport>;
 }
 
-export async function conversation(host: NodeHost, options: Conversation, controller: AbortController): Promise<number> {
+export async function conversation(node: NodeOptions, options: Conversation, controller: AbortController): Promise<number> {
 	const { signal } = controller;
 	let sessionId = options.id ?? randomUUID();
-	let app: Harness | undefined;
-	let session: Session;
-	const terminal = new Terminal(!!host.options.interactive, host.redactor, () => controller.abort());
+	const redactor = new SecretRedactor();
+	const terminal = new Terminal(!!node.interactive, redactor, () => controller.abort());
 	let current: TurnOutput | undefined;
-	const output = () => current ??= new TurnOutput(sessionId, options.json, host.redactor);
+	const output = () => current ??= new TurnOutput(sessionId, options.json, redactor);
 	if (options.json) {
 		output();
 	}
-	let transport: HostTransport | undefined;
+	// A non-interactive turn is only successful after persistence and transport shutdown.
 	try {
+		const result = await run();
+		if (result) {
+			return output().finish(result, signal);
+		}
+		return signal.aborted ? EXIT.cancelled : EXIT.ok;
+	} catch (error) {
+		return output().fail(error, signal);
+	}
+
+	async function run(): Promise<TurnResult | undefined> {
+		let app: Harness | undefined;
+		let transport: HostTransport | undefined;
+		try {
+			signal.throwIfAborted();
+			const host = new NodeHost(node, redactor);
+			transport = await options.bridge?.();
+			app = await startHarness(host, transport);
+			return await interact(app, host);
+		} finally {
+			terminal.close();
+			if (app) {
+				await app.dispose();
+			} else {
+				await transport?.dispose?.();
+			}
+		}
+	}
+
+	async function interact(app: Harness, host: NodeHost): Promise<TurnResult | undefined> {
 		signal.throwIfAborted();
-		transport = await options.bridge?.();
-		app = await startHarness(host, transport);
-		signal.throwIfAborted();
-		session = options.id === undefined ? app.createSession(sessionId)
+		let session = options.id === undefined ? app.createSession(sessionId)
 			: await app.openSession(sessionId, { recover: options.resume && host.trusted() });
 		const notify = (value: string) => process.stderr.write(plain(host.redactor.text(value)) + '\n');
 		if (options.chat) {
@@ -44,7 +69,7 @@ export async function conversation(host: NodeHost, options: Conversation, contro
 		}
 		if (!options.chat && !resume && !prompt && options.resume) {
 			const previous = session.transcript.findLast(message => message.role === 'assistant');
-			return output().finish({ sessionId, text: previous?.content ?? '' }, signal);
+			return { sessionId, text: previous?.content ?? '' };
 		}
 		while (!signal.aborted) {
 			if (!resume && !prompt) {
@@ -76,26 +101,16 @@ export async function conversation(host: NodeHost, options: Conversation, contro
 				const result = await (resume
 					? app.resume(sessionId, { signal, surface })
 					: app.runTurn({ sessionId, text: prompt, signal, surface, policy: host.options.model ? { model: host.options.model } : undefined }));
-				const status = turn.finish(result, signal);
 				if (!options.chat) {
-					return status;
+					return result;
 				}
+				turn.finish(result, signal);
 			} finally {
 				off();
 			}
 			current = undefined;
 			resume = false;
 			prompt = '';
-		}
-		return signal.aborted ? EXIT.cancelled : EXIT.ok;
-	} catch (error) {
-		return output().fail(error, signal);
-	} finally {
-		terminal.close();
-		if (app) {
-			await app.dispose();
-		} else {
-			await transport?.dispose?.();
 		}
 	}
 }

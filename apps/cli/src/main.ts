@@ -6,7 +6,7 @@ import { listSessions } from '@comonad/harness';
 import { version } from '../package.json';
 import { configure, inputText, UsageError } from './commands/config';
 import { conversation } from './commands/turn';
-import { NodeHost, type NodeOptions } from './host/node';
+import { NodeHost, NodePaths, type NodeOptions } from './host/node';
 import { plain } from './output/terminal';
 import { EXIT } from './output/turn';
 
@@ -109,22 +109,7 @@ async function main(controller: AbortController): Promise<number> {
 		interactive: tty && (chat || resume || command === 'run'),
 		notify: text => process.stderr.write(plain(text) + '\n'),
 	};
-	const host = new NodeHost(options);
-	const json = (value: unknown) => process.stdout.write(host.redactor.json(value) + '\n');
-	const print = (value: string) => process.stdout.write(plain(host.redactor.text(value)) + '\n');
-	if (command === 'config') {
-		json(await configure(host, args, values.model, values['key-env']));
-	} else if (command === 'model' && action === 'list' && args.length === 1) {
-		const list = host.entries().map(({ id, model, origin }) => ({ id: id + ':' + model, origin }));
-		if (values.json) { json(list); }
-		else { list.forEach(item => print(item.id + '\t' + item.origin)); }
-	} else if (command === 'session' && action === 'list' && args.length === 1) {
-		const list = listSessions(host.storage.sessions, host.workspace())
-			.sort((a, b) => b.updatedAt - a.updatedAt)
-			.map(({ id, title, updatedAt, cursor }) => ({ id, title, updatedAt, suspended: !!cursor }));
-		if (values.json) { json(list); }
-		else { list.forEach(item => print(item.id + '\t' + item.title)); }
-	} else if (command === 'run' || command === 'chat' || resume) {
+	if (command === 'run' || command === 'chat' || resume) {
 		if ((resume && (!id || values.session !== undefined)) || values.session === '') {
 			throw new UsageError('Specify one session ID.');
 		}
@@ -135,7 +120,7 @@ async function main(controller: AbortController): Promise<number> {
 		if (!text && command === 'run') {
 			throw new UsageError('Expected a non-empty prompt.');
 		}
-		return conversation(host, {
+		return conversation(options, {
 			id: resume ? id : values.session, text, chat, resume, json: !!values.json,
 			bridge: bridge ? () => connectSshBridge({
 				port: values['bridge-port'] === undefined ? undefined : Number(values['bridge-port']),
@@ -143,6 +128,41 @@ async function main(controller: AbortController): Promise<number> {
 				clientVersion: version,
 			}) : undefined,
 		}, controller);
+	}
+	if (command === 'session' && action === 'list' && args.length === 1) {
+		const paths = new NodePaths(options);
+		const list = listSessions(paths.storage.sessions, paths.directory)
+			.sort((a, b) => b.updatedAt - a.updatedAt)
+			.map(({ id, title, updatedAt, cursor }) => ({ id, title, updatedAt, suspended: !!cursor }));
+		if (values.json) {
+			process.stdout.write(JSON.stringify(list) + '\n');
+		} else {
+			for (const item of list) {
+				process.stdout.write(plain(item.id + '\t' + item.title) + '\n');
+			}
+		}
+	} else if (command === 'config' && (action === 'trust' || action === 'untrust')) {
+		if (args.length !== 1) {
+			throw new UsageError('Choose the workspace using --cwd.');
+		}
+		const { directory, files } = new NodePaths(options);
+		const trusted = action === 'trust';
+		files.trust(directory, trusted);
+		process.stdout.write(JSON.stringify({ workspace: directory, trusted }) + '\n');
+	} else if (command === 'config') {
+		const host = new NodeHost(!action || action === 'show' ? options : { ...options, trust: false });
+		const result = await configure(host, args, values.model, values['key-env']);
+		process.stdout.write(host.redactor.json(result) + '\n');
+	} else if (command === 'model' && action === 'list' && args.length === 1) {
+		const host = new NodeHost(options);
+		const list = host.entries().map(({ id, model, origin }) => ({ id: id + ':' + model, origin }));
+		if (values.json) {
+			process.stdout.write(host.redactor.json(list) + '\n');
+		} else {
+			for (const item of list) {
+				process.stdout.write(plain(host.redactor.text(item.id + '\t' + item.origin)) + '\n');
+			}
+		}
 	} else {
 		throw new UsageError('Unknown command. See comonad --help.');
 	}

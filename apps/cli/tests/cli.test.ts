@@ -268,3 +268,26 @@ test('credentials are owner-only, can be overridden, and never cross stdout, std
 		assert.ok(!readFileSync(join(f.state, 'audit', name), 'utf8').includes(secret));
 	}
 });
+
+test('history and revoking trust do not depend on settings, and startup errors end JSON turns exactly once', async t => {
+	const f = await fixture(t);
+	f.configure();
+	const id = events(await f.run(['run', '--json', 'hello']))[0].sessionId;
+	if (process.platform !== 'win32') {
+		assert.equal((await f.run(['config', 'trust'])).code, 0);
+	}
+	mkdirSync(join(f.ws, '.comonad'), { recursive: true });
+	writeFileSync(join(f.ws, '.comonad', 'settings.json'), '{"malformed":');
+	const before = files(f.library);
+	const failed = events(await f.run(['run', '--trust', '--json', 'test']), 'error', 1);
+	assert.match(failed.at(-1).text, /Invalid settings/);
+	assert.equal(JSON.parse((await f.run(['session', 'list', '--json', '--trust'])).stdout)[0].id, id);
+	assert.deepEqual(files(f.library), before);
+	assert.equal((await f.run(['config', 'untrust'])).code, 0);
+	assert.equal(JSON.parse((await f.run(['config'])).stdout).trusted, false);
+	writeFileSync(join(f.library, 'settings.json'), '{');
+	assert.equal(JSON.parse((await f.run(['session', 'list', '--json'])).stdout)[0].id, id);
+	events(await f.run(['run', '--json', 'test']), 'error', 1);
+	events(await f.run(['run', '--json', '--cwd', 'missing', 'test']), 'error', 1);
+	assert.equal(f.calls.length, 1);
+});

@@ -23,19 +23,12 @@ export async function inputText(limit = 1024 * 1024): Promise<string> {
 
 export async function configure(host: NodeHost, args: string[], model?: string, keyEnv?: string): Promise<unknown> {
 	const [command, id, base] = args;
-	if (!command || command === 'show') {
+	if (!command || (command === 'show' && args.length === 1)) {
 		return {
 			settings: host.settingsPath('user'), state: host.storage.root, workspace: host.workspace(),
 			trusted: host.trusted(), model: host.config().model ?? 'auto',
 			providers: host.entries().map(entry => entry.id),
 		};
-	}
-	if (command === 'trust' || command === 'untrust') {
-		if (args.length !== 1) {
-			throw new UsageError('Choose the workspace using --cwd.');
-		}
-		host.files.trust(host.workspace(), command === 'trust');
-		return { workspace: host.workspace(), trusted: command === 'trust' };
 	}
 	if (!id) {
 		throw new UsageError('Expected a provider or model ID.');

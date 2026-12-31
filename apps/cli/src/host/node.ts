@@ -79,25 +79,15 @@ function readLayer(file: string): SettingsData {
 	return data;
 }
 
-/** Creating this object is read-only. Even model and history queries need no plugin tree. */
-export class NodeHost implements Host {
+/** History and trust management must work even if settings are malformed. */
+export class NodePaths {
 	readonly directory: string;
 	readonly library: string;
 	readonly userHome: string;
 	readonly storage;
-	readonly scratchRoot;
-	readonly pluginRoot;
-	readonly bundledPluginsPath = join(__dirname, 'plugins');
-	readonly defaultKeySource = 'env';
-	readonly redactor = new SecretRedactor();
 	readonly files: PrivateFiles;
-	readonly access: HostAccess;
-	readonly #trusted: boolean;
-	readonly #layers: { user: SettingsData; workspace: SettingsData };
-	readonly #config: SettingsData;
-	readonly #sandbox = sandboxKind();
 
-	constructor(readonly options: NodeOptions) {
+	constructor(options: Pick<NodeOptions, 'home' | 'workspace'>, readonly redactor = new SecretRedactor()) {
 		this.directory = realpathSync(options.workspace);
 		if (!statSync(this.directory).isDirectory()) {
 			throw new Error('The workspace must be a directory.');
@@ -105,9 +95,24 @@ export class NodeHost implements Host {
 		this.userHome = resolve(options.home || process.env.COMONAD_HOME?.trim() || homedir());
 		this.library = join(this.userHome, '.comonad');
 		this.storage = hostStorage(join(this.library, 'state'));
-		this.scratchRoot = this.storage.tmp;
-		this.pluginRoot = join(this.storage.root, 'extensions');
 		this.files = new PrivateFiles(this.library, this.redactor);
+	}
+}
+
+/** Creating this host is read-only. Only startHarness opens writable state. */
+export class NodeHost extends NodePaths implements Host {
+	readonly scratchRoot = this.storage.tmp;
+	readonly pluginRoot = join(this.storage.root, 'extensions');
+	readonly bundledPluginsPath = join(__dirname, 'plugins');
+	readonly defaultKeySource = 'env';
+	readonly access: HostAccess;
+	readonly #trusted: boolean;
+	readonly #layers: { user: SettingsData; workspace: SettingsData };
+	readonly #config: SettingsData;
+	readonly #sandbox = sandboxKind();
+
+	constructor(readonly options: NodeOptions, redactor?: SecretRedactor) {
+		super(options, redactor);
 		this.#trusted = options.trust ?? this.files.trusted(this.directory);
 		this.access = accessFor(options, this.#trusted, this.library, this.directory);
 		const user = readLayer(this.settingsPath('user'));
@@ -168,6 +173,7 @@ export class NodeHost implements Host {
 }
 
 export async function startHarness(host: NodeHost, modelTransport?: HostTransport): Promise<Harness> {
+	host.files.prepareState();
 	const app = await createHarness({
 		host, modelTransport,
 		modelBridge: host.options.fallbackModel ? { fallbackModel: host.options.fallbackModel } : undefined,

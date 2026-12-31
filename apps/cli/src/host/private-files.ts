@@ -25,6 +25,11 @@ function owned(dir: string, create: boolean): boolean {
 export class PrivateFiles {
 	constructor(private readonly library: string, private readonly redactor: SecretRedactor) {}
 
+	prepareState(): void {
+		owned(this.library, true);
+		owned(join(this.library, 'state'), true);
+	}
+
 	private directory(kind: 'credentials' | 'trust', create: boolean): string | undefined {
 		if (process.platform === 'win32') {
 			if (create) {
