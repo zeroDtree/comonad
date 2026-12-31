@@ -8,13 +8,15 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage: comonad-ssh [options] HOST -- [run options] "prompt"
+       comonad-ssh --resume ID [options] HOST -- [resume options]
+  --resume ID        Explicitly retry a paused turn over a fresh bridge
   --local PATH       Local comonad executable (default comonad)
   --remote PATH      Remote comonad executable (default comonad)
   --cwd PATH         Absolute workspace on the remote POSIX host
   --ssh-config PATH  Optional OpenSSH configuration
 
 The host must already be trusted by SSH. Use GatewayPorts no or clientspecified.
-This launches one remote comonad run using a one-time authenticated reverse forward.`;
+A resume may repeat a model request if its previous outcome is unknown.`;
 
 // The SSH command is interpreted by the remote login shell. Quote each argument
 // separately, including executable names, workspace paths and untrusted prompts.
@@ -33,6 +35,7 @@ async function run() {
 			local: { type: 'string', default: 'comonad' },
 			remote: { type: 'string', default: 'comonad' },
 			cwd: { type: 'string' },
+			resume: { type: 'string' },
 			'ssh-config': { type: 'string' },
 			help: { type: 'boolean', short: 'h' },
 		},
@@ -43,7 +46,8 @@ async function run() {
 		return 0;
 	}
 	if (process.platform === 'win32' || !host || !/^[a-zA-Z0-9_\[][a-zA-Z0-9._@:\[\]%-]*$/.test(host)
-		|| !args.length || !values.local || !values.remote || values.remote.startsWith('-') || (values.cwd && !values.cwd.startsWith('/'))
+		|| (values.resume !== undefined && (!values.resume.trim() || values.resume.startsWith('-')))
+		|| (!args.length && !values.resume) || !values.local || !values.remote || values.remote.startsWith('-') || (values.cwd && !values.cwd.startsWith('/'))
 		|| args.some(arg => /^--bridge-(stdin|port)(=|$)/.test(arg))) {
 		throw new Error(usage);
 	}
@@ -134,7 +138,8 @@ async function run() {
 			throw new Error('The SSH host refused the loopback forward');
 		}
 		const cwd = values.cwd ? 'cd ' + quote(values.cwd) + ' && ' : '';
-		const command = cwd + 'exec ' + [values.remote, 'run', '--bridge-stdin', '--bridge-port', String(port), ...args]
+		const action = values.resume ? ['session', 'resume', values.resume] : ['run'];
+		const command = cwd + 'exec ' + [values.remote, ...action, '--bridge-stdin', '--bridge-port', String(port), ...args]
 			.map(quote).join(' ');
 		const remote = launch('ssh', [...control, host, command], ['pipe', 'inherit', 'inherit']);
 		remote.child.stdin.on('error', () => remote.child.kill());

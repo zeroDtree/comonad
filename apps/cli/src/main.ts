@@ -33,7 +33,7 @@ const HELP = `Comonad ${version}
   --cwd DIR            Workspace (defaults to the current directory)
   --model ID           Provider, provider:model or local/provider:model
   --trust              Trust this workspace for one invocation
-  --bridge-stdin       Read a single-use SSH bootstrap from a pipe (run only)
+  --bridge-stdin       Read the one-time bridge record for run or session resume
   --bridge-port N      Override the loopback port on the receiving side
   --fallback-model ID  Explicit runtime fallback for a known unsent bridge call
   --allow-write        Permit workspace edits subject to policy
@@ -91,11 +91,12 @@ async function main(controller: AbortController): Promise<number> {
 		return serve(Number(values.port ?? 0), Number(values['bootstrap-fd']), controller.signal);
 	}
 	const bridge = values['bridge-stdin'];
-	if ((bridge && (command !== 'run' || process.stdin.isTTY || !args.join(' ').trim())) ||
-		(!bridge && (values['bridge-port'] !== undefined || values['fallback-model'] !== undefined))) {
-		throw new UsageError('A bridge requires comonad run --bridge-stdin with a prompt and piped credentials.');
-	}
 	const resume = command === 'session' && action === 'resume';
+	const canBridge = (command === 'run' && args.join(' ').trim()) || (resume && args.length === 2);
+	if ((bridge && (!canBridge || process.stdin.isTTY)) ||
+		(!bridge && (values['bridge-port'] !== undefined || values['fallback-model'] !== undefined))) {
+		throw new UsageError('A piped bridge requires run with a prompt or session resume with only a session ID.');
+	}
 	const tty = !bridge && !!process.stdin.isTTY && !!process.stderr.isTTY && !values.json;
 	const chat = command === 'chat' || (resume && args.length === 2 && tty);
 	if (chat && !tty) {
