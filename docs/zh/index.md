@@ -4,7 +4,7 @@
 
 # Comonad
 
-### 面向 VS Code 的 coding agent。模型由你选，它能做什么由你定。
+### 在 VS Code 和终端里使用 Comonad，自选模型并控制工具权限。
 
 它用你配置的 provider 运行工具循环。
 默认不配置任何 provider。
@@ -13,8 +13,8 @@
 
 ## Comonad 适合谁？
 
-Comonad 是一个 VS Code 扩展。
-模型 provider 由你添加。
+可以在 VS Code 或终端里使用 Comonad，也可以通过 ACP 接入其他编辑器。
+模型服务商由你选择。
 Work mode、tool approval 与 sandbox mode 决定一轮能做什么。
 
 如果你自备模型、要明确管理工具权限，或在远程窗口里希望本地 provider 的密钥留在自己电脑上，它适合你。
@@ -29,30 +29,26 @@ Work mode、tool approval 与 sandbox mode 决定一轮能做什么。
 code --install-extension zeroDtree.comonad-extension-pack
 ```
 
-#### VSIX
+#### 从源码构建
 
-从 [latest release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest) 下载 `comonad.vsix` 和 `comonad-local.vsix`，然后：
-
-```sh
-code --install-extension comonad.vsix
-code --install-extension comonad-local.vsix
-```
-
-#### 从源码运行
-
-需要 Node.js 22 或更新、pnpm，以及 VS Code 1.137 或更新：
+在仓库根目录使用 Node.js 24、pnpm 11.9.0 和 VS Code 1.137 或更新版本。
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
 ```
 
-按 `F5` 启动 Extension Development Host。
-要在本地构建并安装这两个 VSIX：
+按 F5 启动扩展开发宿主。
+如需安装本地构建，在仓库根目录执行以下命令。
 
 ```sh
-./scripts/reinstall.sh
+pnpm release:local
+code --install-extension ./dist/release/comonad-1.3.1.vsix
+code --install-extension ./dist/release/comonad-local-1.3.1.vsix
 ```
+
+[终端指南](/zh/guide/cli)介绍 CLI 安装、会话与工作区权限。
+[架构总览](/zh/architecture/overview)介绍扩展、CLI 和共享内核之间的分工。
 
 ### 2 · 添加 provider
 
@@ -71,9 +67,10 @@ pnpm build
 
 ```mermaid
 flowchart LR
-  UI["VS Code 聊天<br/>面板 · participant"] --> Agent["Agent<br/>图 + 策略"]
-  Agent --> Local["本地 ModelHost<br/>comonad-local · 你的电脑"]
-  Agent --> Remote["远程 ModelHost<br/>comonad · 远程工作区"]
+  UI["VS Code 聊天"] --> Agent["Harness<br/>任务图与策略"]
+  CLI["终端 · ACP"] --> Agent
+  Agent --> Local["本地 ModelHost<br/>本机扩展 · SSH"]
+  Agent --> Remote["运行端 ModelHost<br/>当前工作区"]
   Agent --> Tools["工具<br/>文件 · shell · web · VS Code"]
   Tools --> Sandbox["OS 沙箱<br/>sandbox-exec / bwrap"]
   Agent --> Journal["变更日志<br/>影子存储"]
@@ -91,7 +88,8 @@ flowchart LR
 
 workspace 扩展可以调用远程宿主上的 provider。
 **Comonad Local Model Host** 把本地 provider 的密钥和模型 HTTP 留在你的电脑上。
-见[远程与容器](/zh/guide/remote)。
+终端可用 [comonad-ssh](/zh/guide/cli) 连接远程运行端。
+编辑器的配置见[远程与容器](/zh/guide/remote)。
 
 ### 安全
 
@@ -121,6 +119,7 @@ Skills 从 `SKILL.md` 目录加载。
 
 | 开始 | 内容 |
 | --- | --- |
+| [终端与 ACP](/zh/guide/cli) | 安装、模型配置、会话、权限与 SSH |
 | [聊天](/zh/guide/chat) | 会话、输入区、转录、工具卡、`@` 引用 |
 | [模型](/zh/guide/models) | Provider、wire、本地与远程引用 |
 | [安全](/zh/guide/safety) | 模式、审批策略、规则、沙箱、密钥 |

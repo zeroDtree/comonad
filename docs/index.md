@@ -4,7 +4,7 @@
 
 # Comonad
 
-### A coding agent for VS Code. You choose the model. You decide what it can do.
+### A coding agent for VS Code and the terminal. Choose the model and control its tools.
 
 It runs a tool loop against the provider you configure.
 No provider is configured out of the box.
@@ -13,8 +13,8 @@ No provider is configured out of the box.
 
 ## Is Comonad for you?
 
-Comonad is a VS Code extension.
-You add the model provider.
+Use Comonad in VS Code, in a terminal or through an ACP client.
+You choose the model provider.
 Work mode, tool approval and sandbox mode decide what a turn may do.
 
 It is for you if you bring your own model, want explicit control over tools, or use a remote window and want local-provider keys to stay on your computer.
@@ -29,30 +29,27 @@ Search for **Comonad Extension Pack** in the Extensions view, or run:
 code --install-extension zeroDtree.comonad-extension-pack
 ```
 
-#### VSIX
+#### Build from source
 
-Download `comonad.vsix` and `comonad-local.vsix` from the [latest release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest), then:
-
-```sh
-code --install-extension comonad.vsix
-code --install-extension comonad-local.vsix
-```
-
-#### From source
-
-Node.js 22 or newer, pnpm, and VS Code 1.137 or newer:
+Use Node.js 24, pnpm 11.9.0 and VS Code 1.137 or newer.
+From the repository root, run the following commands.
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
 ```
 
-Press `F5` to launch the Extension Development Host.
-To build and install both VSIX files locally:
+Press F5 to launch an Extension Development Host.
+To install the locally built extensions, use the two VSIX files from the same build.
 
 ```sh
-./scripts/reinstall.sh
+pnpm release:local
+code --install-extension ./dist/release/comonad-1.3.1.vsix
+code --install-extension ./dist/release/comonad-local-1.3.1.vsix
 ```
+
+The [terminal guide](/guide/cli) covers CLI installation, sessions and permissions.
+See the [architecture map](/architecture/overview) for the shared runtime.
 
 ### 2 · Add a provider
 
@@ -71,9 +68,10 @@ Review pending files above the composer with **Keep**, **Undo**, or **Review**.
 
 ```mermaid
 flowchart LR
-  UI["VS Code chat<br/>panel · participant"] --> Agent["Agent<br/>graph + policy"]
-  Agent --> Local["Local ModelHost<br/>comonad-local · this computer"]
-  Agent --> Remote["Remote ModelHost<br/>comonad · workspace host"]
+  UI["VS Code chat"] --> Agent["Harness<br/>graph + policy"]
+  CLI["Terminal · ACP"] --> Agent
+  Agent --> Local["Local ModelHost<br/>local extension · SSH"]
+  Agent --> Remote["Runtime ModelHost<br/>workspace host"]
   Agent --> Tools["Tools<br/>files · shell · web · VS Code"]
   Tools --> Sandbox["OS sandbox<br/>sandbox-exec / bwrap"]
   Agent --> Journal["Change journal<br/>shadow store"]
@@ -91,7 +89,8 @@ See [Models](/guide/models).
 
 The workspace extension can call providers on the remote host.
 **Comonad Local Model Host** keeps local-provider keys and model HTTP on your computer.
-See [Remote and containers](/guide/remote).
+For the terminal, see [comonad-ssh](/guide/cli).
+For the editor, see [Remote and containers](/guide/remote).
 
 ### Safety
 
@@ -121,6 +120,7 @@ See [Extending](/guide/extend), [Skills](/guide/skills) and [Orchestration](/gui
 
 | Start | What it covers |
 | --- | --- |
+| [Terminal and ACP](/guide/cli) | Installation, model settings, sessions, permissions and SSH |
 | [Chat](/guide/chat) | Sessions, composer, transcript, tool cards, `@` references |
 | [Models](/guide/models) | Providers, wires, local and remote refs |
 | [Safety](/guide/safety) | Modes, approval policies, rules, sandboxing, secrets |

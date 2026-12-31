@@ -1,144 +1,101 @@
 # Architecture and development
 
-Comonad is a pnpm monorepo with two VS Code extensions. The workspace extension is one
-[Cordis](https://github.com/cordiverse/cordis) plugin tree: `apps/vscode/src/app.ts` composes
-it, and `apps/vscode/src/main.ts` creates the root context and mounts the app. Deactivation
-disposes the root fiber, and every registration unwinds with its plugin. `comonad-local` runs in
-the local UI extension host and serves `model.*` RPC to the workspace extension.
-
-```mermaid
-flowchart TB
-  Main["main.ts<br/>activate · dispose"] --> App["app.ts<br/>plugin tree"]
-  App --> Host["host · log · settings<br/>built in"]
-  App --> Agent["agent<br/>graph · policy · hooks · usage"]
-  App --> Tools["tools<br/>fs · shell · plan · web · vscode"]
-  App --> Local["local ModelHost<br/>comonad-local"]
-  App --> Remote["remote ModelHost<br/>ModelRuntime + providers"]
-  App --> UI["ui<br/>chat · participant · settings · views"]
-  App --> Checkpoints["checkpoints<br/>journal · review"]
-  Agent --> Tools
-  Agent --> Local
-  Agent --> Remote
-  UI --> Agent
-```
-
-## Key seams
-
-- **Surfaces talk to the agent through typed events.** A surface calls
-  `ctx.agent.runTurn({ surface })` and renders `agent/*` events for its own surface id.
-  `approval/request` is a Cordis waterfall: each surface answers for its own turns, and the command
-  palette provides the modal fallback. `question/request` is the same shape for `ask_user`; the
-  native host is its default when no surface claims the question.
-- **Tools are plugin effects.** `ctx.tools.register(spec)` is attached to the calling plugin's
-  lifetime. MCP mounts one child plugin per server.
-- **One turn pipeline.** UI never assembles prompts; `ctx.agent` owns the graph loop, policy gate,
-  hooks, usage and subagents, and mirrors everything to the audit log.
-- **File writes go through `ctx.edit`** when the journal is loaded, which is how the journal sees
-  every write without the agent knowing what a journal is.
-
-## Source layout
-
-```text
-apps/
-  vscode/           workspace extension: agent, tools, UI, sessions
-    src/
-      main.ts       activate/deactivate
-      app.ts        the plugin tree
-      host.ts       the VS Code Host contract
-      lib/          pure domain: policy, subagent, trace, graph, sandbox, prompt, diff, references
-      services/     Cordis services: agent, tools, decisions, model, sessions, checkpoints, mcp, hooks, …
-      tools/        tool plugins
-      ui/           chat panel, participant, settings, views, commands
-      plugins/      watchers that reload catalogs and MCP on config/trust changes
-  vscode-local/     UI extension: local provider settings, SecretStorage, local ModelHost, model.* RPC
-packages/
-  protocol/         @comonad/protocol: versioned model.* RPC contract
-  model-host/       @comonad/model-host: shared catalog/runtime adapter
-  comonad-model/    @comonad/model: provider/protocol/runtime/transport
-plugins/
-  math/, pdf/       plugin bundles shipped beside the workspace extension
-```
+Start with the [architecture map](/architecture/overview).
+`apps/vscode/src/app.ts` and `apps/cli/src/host/node.ts` both call [`createHarness`](/architecture/harness).
+Keep editor APIs in the applications, domain services in `packages/harness` and independently installed packages in `plugins/`.
+Use public exports with `workspace:*` dependencies.
 
 ## Build and test
 
+Use Node.js 24 and pnpm 11.9.0 at the repository root.
+Use a local filesystem and a desktop session for VS Code.
+In a headless Linux environment, prefix commands that launch VS Code with `xvfb-run -a`.
+
 ```sh
-pnpm install
-pnpm --filter comonad watch        # typecheck + bundle in watch mode
-pnpm -r check-types
-pnpm -r lint
-pnpm --filter comonad test         # VS Code suite for the workspace extension
-pnpm test                          # builds shared model packages, then all tests
-pnpm package                       # builds shared packages, then production-builds each package
+pnpm install --frozen-lockfile
+pnpm build
+pnpm check-types
+pnpm lint
+pnpm check-artifacts
+pnpm check-boundaries
+node scripts/sync-vsix-version.mjs --check
+pnpm test
 pnpm --filter comonad test:pair
-pnpm build                         # all packages
 ```
 
-`pnpm test` first builds `@comonad/model`, `@comonad/protocol` and `@comonad/model-host`, so a clean
-checkout does not need a separate `pnpm build` before the suite.
+`pnpm test` builds the shared packages and discovers tests in their owning workspaces.
+The editor suite runs inside a real extension host.
+The paired suite also requires the local model extension and an RPC handshake.
+Set `COMONAD_VSCODE_EXECUTABLE` to the absolute path of a compatible local executable to reuse it.
+Press F5 in VS Code to launch a development host.
 
-esbuild bundles the extension into one CJS file; the test bundle is built the same way, so the fast
-suite runs the real services on a headless Cordis context with a fake host
-(`apps/vscode/src/test/harness.ts`).
-Tests cover the policy gate, rule syntax, graph parse/compile/suspend, frontmatter, path guards,
-diff parsing, session persistence, the journal and the Cordis kernel itself.
+For a shorter loop after building the dependencies, run `pnpm --filter @comonad/harness test` or `pnpm --filter @comonad/cli test`.
+Use `pnpm watch:esbuild` for editor assets and plugin bundles.
+Run `pnpm build:test-deps` again after editing a shared library.
 
-## Plugin packages
+## Add a bundled plugin
 
-Two packages ship beside the bundle as plugins:
-
-- `plugins/math` — KaTeX, its stylesheet and its fonts.
-- `plugins/pdf` — PDF text extraction.
-
-Each is built as its own bundle by `pnpm --filter comonad build:plugins` (part of the workspace
-extension build). A plugin imports the host's shared vocabulary by name (`@comonad/*`) and ships as
-one folder.
-
-## Releasing
-
-Version preparation and publishing are separate:
+1. Create one workspace under `plugins/`.
+   Use `plugins/math` and `plugins/pdf` as examples.
+   Set a stable `name`, a JavaScript `main` under `dist/`, `comonad.plugin: true` and explicit `comonad.requires`.
+2. Declare the plugin's tests, build, lint and type checks.
+   Import only `@comonad/harness/plugin-api` from Harness.
+   Declare browser assets in the manifest.
+3. Build the plugin and its dependencies without building either application.
 
 ```sh
-pnpm version:bump patch --notes "Add the new tool; fix the parser"
-# review the release commit
-pnpm release:publish
+pnpm --filter comonad-plugin-pdf... build
+pnpm --filter comonad-plugin-math... build
 ```
 
-`version:bump` updates `apps/vscode/package.json`, `apps/vscode-local/package.json`, the
-root package and the extension pack, syncs the versioned VSIX name in README and the docs, updates
-`CHANGELOG.md`, and commits `release: x.y.z`. It refuses to run unless those four versions already
-match, and it moves all four together, so the workspace extension and its local host always ship the
-same version. It does not build, tag or push.
+`scripts/plugins.cjs` discovers manifests and checks IDs, entry files and required assets.
+The editor stages runtime files under `apps/vscode/packages/<id>/`.
+The CLI stages them under `apps/cli/dist/plugins/<id>/`.
+Never install a source checkout as a bundled plugin.
+See [installation paths](/architecture/migration#plugin-paths).
 
-`release:publish` reads the current version, checks the four version fields and the versioned
-install snippets, runs `pnpm package`, creates `vx.y.z`, pushes the branch and tag, and waits for
-the publish workflow. Re-run it after a failed workflow; do not bump the version again.
+## Package and verify
 
-The version string is informational: the extensions interoperate by the RPC protocol integer, so a
-newer workspace extension may talk to an older local host. Do not hand-edit one extension's version;
-that would leave the two manifests mismatched and `version:bump`, `release:publish` and `reinstall`
-would refuse to run.
-
-## Documents
-
-The docs site is VitePress. Run it locally:
+`pnpm package` builds production code.
+`pnpm release:local` builds the dependencies, runs VSIX prepublish builds and packs the CLI.
+It writes three VSIX archives, one CLI tarball and `SHA256SUMS` to `dist/release/`.
+It leaves the editor profile and remote repositories untouched.
 
 ```sh
-cd docs
-npm install
+pnpm release:local
+(cd dist/release && shasum -a 256 -c SHA256SUMS)
+pnpm test:installed-cli
+pnpm test:installed-vsix
+```
+
+On POSIX, the terminal tests need Python 3.
+For the real SSH loopback test, install OpenSSH and `asyncssh==2.26.0` in a Python 3.12 virtual environment.
+Activate it or set `COMONAD_SSH_PYTHON` to its interpreter and run `pnpm test:installed-cli --ssh`.
+The test covers a dropped connection and one explicit resume.
+Add `--baseline DIR` to `pnpm test:installed-vsix` to check each single-extension upgrade and a paired upgrade against an older set of three VSIX files.
+
+`bash scripts/reinstall.sh --build-only` and `pnpm package:extension-pack` write individual VSIX files at the repository root.
+Without `--build-only`, the reinstall script also installs both extensions in your editor.
+`pnpm package:cli` writes the npm tarball under `dist/`.
+
+## Prepare a version
+
+Use `pnpm version:bump patch --dry-run` on a clean local `main` branch.
+The actual command updates both extensions, the extension pack, the CLI, the root package, versioned install examples and the changelog.
+It commits locally unless passed `--no-commit`.
+The manual archive workflow runs the checks and uploads build artifacts.
+Publishing, signing, tagging, deployment and repository cutover are separate owner operations.
+
+## Documentation
+
+Use Node.js 22 in `docs/` with its separate npm lockfile.
+
+```sh
+npm ci
 npm run dev
+npm run build
 ```
 
-The site root is English; `/zh/` is Chinese. `docs/internal/` is excluded from the build.
-
-## Contributing
-
-See [CONTRIBUTING.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/CONTRIBUTING.md)
-for the development setup, test expectations and documentation style.
-
-## Next
-
-- [Models](/guide/models) — providers and the local host
-- [Graphs](/guide/graphs) — the turn loop
-- [Reference: settings](/reference/settings)
-- [Extending](/guide/extend)
-- [GitHub repository](https://github.com/zeroDtree/comonad-vscode-extension)
+English is the site root and `zh/` contains the Chinese pages.
+`internal/` holds local verification records and is excluded from the site.
+Keep the two extension README copies identical.

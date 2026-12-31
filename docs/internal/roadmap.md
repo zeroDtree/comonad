@@ -5,22 +5,19 @@
 
 ## 定位
 
-把 Comonad 的 Agent 内核（图编排 + 能力门控 + 审批 + 沙箱 + 检查点）做成 VS Code 原生扩展，
-入口、上下文、工具与 UI 全部使用 VS Code 的形态，同时对齐 Claude Code / Codex 已验证的扩展性与
-安全能力。
-
-设计原则：
-
-1. **本地优先**：密钥进 `SecretStorage`；默认不外发遥测；代码不出本机。
-2. **默认安全**：只读起步；写/执行显式升级；完全访问必须显式开启。
-3. **一切可审计**：工具调用、审批、diff、checkpoint 全程留痕。
-4. **单一管线**：UI 与 headless 共用 `ctx.agent.runTurn`，入口不组装 prompt。
-5. **可编程优先**：图、Hooks、自定义命令、MCP、插件都是一等公民。
+Comonad 以 `packages/harness` 为共享内核，分别服务 VS Code、交互终端、自动化脚本和 ACP 客户端。
+应用负责信任、用户交互、模型传输和存储路径，内核统一执行工具策略、任务编排及文件变更记录。
 
 ## 当前状态
 
-已交付的能力见文档站 `docs/` 与 [CHANGELOG](../../CHANGELOG.md)。其中 Hybrid ModelHosts（远程
-provider + 本地模型宿主、scoped refs）已交付；下面只列后续工作。
+- VS Code 在扩展进程内运行，保留编辑器缓冲区、诊断和检查点审查。
+- `comonad run --json` 和 `chat` 复用相同的回合循环，CLI 与 ACP 共用本机存储。
+- `comonad acp` 公开标准会话、流式、审批与取消。
+  任务图、会话分支和审查使用可选扩展。
+- 模型 RPC v3 同时服务于 VS Code 命令桥和 SSH 反向隧道。
+  文件工具、Shell、变更记录和沙箱仍在工作区一侧执行。
+- 公式和 PDF 插件分别在 `plugins/math/`、`plugins/pdf/` 独立构建。
+  插件与服务商集成的权限要求见[安全说明](../zh/architecture/security.md)。
 
 ## 后续路线
 
@@ -65,11 +62,11 @@ provider + 本地模型宿主、scoped refs）已交付；下面只列后续工�
 ### 扩展与平台
 
 - [ ] Plugins / Marketplace：打包分发 skills / commands / subagents / hooks / MCP 配置。
-- [ ] Headless / SDK：`comonad exec`（非交互、JSON / stream-json 输出）、CI 集成、事件流 API。
+- [ ] 根据 CLI 与 ACP 的实际使用情况，评估是否需要单独发布并维护第三方 SDK。
 - [ ] 计划任务：定时/事件触发提示。
 - [ ] GitHub：PR 审查/创建、issue 上下文。
 - [ ] Windows 原生：PowerShell 工具、Windows 沙箱。
-- [ ] 会话跨端接力：VS Code ↔ CLI ↔ Remote。
+- [ ] 设计跨端会话导出、导入和冲突处理，继续禁止跨主机共享写目录。
 - [ ] 更多编辑器入口（JetBrains 等）。
 
 ### 可观测性

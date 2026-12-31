@@ -4,7 +4,7 @@
 
 # Comonad
 
-### A coding agent for VS Code. You choose the model. You decide what it can do.
+### A coding agent for VS Code and the terminal. Choose the model and control its tools.
 
 It runs a tool loop against the provider you configure.
 No provider is configured out of the box.
@@ -32,29 +32,23 @@ Search for **Comonad Extension Pack** in the Extensions view, or run:
 code --install-extension zeroDtree.comonad-extension-pack
 ```
 
-#### VSIX
+#### Build from source
 
-Download `comonad.vsix` and `comonad-local.vsix` from the [latest release](https://github.com/zeroDtree/comonad-vscode-extension/releases/latest), then:
-
-```sh
-code --install-extension comonad.vsix
-code --install-extension comonad-local.vsix
-```
-
-#### From source
-
-Node.js 22 or newer, pnpm, and VS Code 1.137 or newer:
+Use Node.js 24, pnpm 11.9.0 and VS Code 1.137 or newer.
+From the repository root, run the following commands.
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build
 ```
 
-Press `F5` to launch the Extension Development Host.
-To build and install both VSIX files locally:
+Press F5 to launch an Extension Development Host.
+To install the locally built extensions, use the two VSIX files from the same build.
 
 ```sh
-./scripts/reinstall.sh
+pnpm release:local
+code --install-extension ./dist/release/comonad-1.3.1.vsix
+code --install-extension ./dist/release/comonad-local-1.3.1.vsix
 ```
 
 ### 2 · Add a provider
@@ -70,13 +64,30 @@ Ask a question, or describe a change.
 Approvals appear inline: **Allow once**, **Always allow**, or **Deny**.
 Review pending files above the composer with **Keep**, **Undo**, or **Review**.
 
+## Terminal and ACP
+
+Use the CLI tarball from the same local build.
+On macOS or Linux, install it under your home directory.
+
+```sh
+npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-1.3.1.tgz
+export PATH="$HOME/.local/bin:$PATH"
+comonad --help
+```
+
+Configure a provider with `comonad config provider`.
+Use `comonad chat` for a terminal session, `comonad run --json` for scripts or `comonad acp` for an editor client.
+The CLI starts with an untrusted workspace and keeps its own history.
+See `docs/guide/cli.md` and `docs/architecture/` in this checkout.
+
 ## How it fits together
 
 ```mermaid
 flowchart LR
-  UI["VS Code chat<br/>panel · participant"] --> Agent["Agent<br/>graph + policy"]
-  Agent --> Local["Local ModelHost<br/>comonad-local · this computer"]
-  Agent --> Remote["Remote ModelHost<br/>comonad · workspace host"]
+  UI["VS Code chat"] --> Agent["Harness<br/>graph + policy"]
+  CLI["Terminal · ACP"] --> Agent
+  Agent --> Local["Local ModelHost<br/>local extension · SSH"]
+  Agent --> Remote["Runtime ModelHost<br/>workspace host"]
   Agent --> Tools["Tools<br/>files · shell · web · VS Code"]
   Tools --> Sandbox["OS sandbox<br/>sandbox-exec / bwrap"]
   Agent --> Journal["Change journal<br/>shadow store"]
@@ -121,5 +132,5 @@ See [CHANGELOG.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/ma
 
 ## License
 
-Comonad Agent for VS Code is licensed under **AGPL-3.0-only**.
+Comonad is licensed under **AGPL-3.0-only**.
 See [LICENSE](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/LICENSE), [THIRD_PARTY_NOTICES.md](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/THIRD_PARTY_NOTICES.md) and [NOTICE](https://github.com/zeroDtree/comonad-vscode-extension/blob/main/NOTICE).

@@ -1,63 +1,69 @@
 # Contributing
 
-Comonad is a VS Code extension built as one Cordis plugin tree. This page covers the local loop and
-the rules that keep the tree honest.
+The VS Code workspace extension and the CLI share a headless Harness.
+The local VS Code extension and the SSH service share a model host.
+See the [architecture map](docs/architecture/overview.md) for package ownership.
 
 ## Setup
 
-```sh
-pnpm install
-pnpm build            # bundle every package; comonad also typechecks and lints
-```
-
-Press `F5` to launch the Extension Development Host. Node 22 or newer and pnpm are required.
-
-To rebuild and install a normal extension build into VS Code:
+Use Node.js 24 and pnpm 11.9.0.
+For editor work, use VS Code 1.137 or later.
 
 ```sh
-./scripts/reinstall.sh            # build, package and install
-./scripts/reinstall.sh --build-only
+pnpm install --frozen-lockfile
+pnpm build
 ```
+
+Press F5 for the Extension Development Host.
+Run `node apps/cli/dist/comonad.cjs --help` for the terminal.
+Set `COMONAD_HOME` to an empty directory outside the checkout when experimenting with settings or models.
+Use the built-in fixtures in tests and keep personal credentials out of test processes.
 
 ## Checks
 
 ```sh
-pnpm -r check-types
-pnpm -r lint
-pnpm --filter comonad test         # VS Code suite for the workspace extension
-pnpm test                          # builds shared model packages, then all tests
+pnpm check-types
+pnpm lint
+pnpm check-artifacts
+pnpm check-boundaries
+node scripts/sync-vsix-version.mjs --check
+pnpm test
 pnpm --filter comonad test:pair
+pnpm release:local
+pnpm test:installed-cli
+pnpm test:installed-vsix
 ```
 
-`pnpm test` activates the real extension in VS Code and builds the shared model packages first. The
-fast suite runs the real services on a headless Cordis context with a fake host
-(`apps/vscode/src/test/harness.ts`). A change to a gate, a graph route, a tool schema or a
-settings key needs a test.
+Use `xvfb-run -a` for editor commands on headless Linux.
+The [development guide](docs/development.md) covers the optional OpenSSH test and mixed-version upgrades.
+Use `pnpm build:test-deps` before a focused package check.
+The installed tests use temporary profiles.
+Only `bash scripts/reinstall.sh` without `--build-only` installs extensions into your editor.
 
 ## Code
 
-- `apps/vscode/src/lib/` is pure domain code: no `vscode`, no `cordis`.
-- `apps/vscode/src/services/` are Cordis services;
-  `apps/vscode/src/tools/`, `apps/vscode/src/ui/` and `apps/vscode/src/plugins/`
-  are plugins. The model runtime lives in `packages/comonad-model` and the host adapter in
-  `packages/model-host`.
-- Registrations are effects. If it is not registered through `ctx`, it does not disappear with its
-  plugin, and that is a bug.
-- Cross-module signals go through typed events (`apps/vscode/src/events.ts`), not callbacks.
-- Comonad settings live in `~/.comonad/settings.json` and the trusted workspace's
-  `.comonad/settings.json`, not in VS Code configuration. Read them through
-  `apps/vscode/src/services/settings.ts`; provider entries are documented in
-  `docs/reference/settings.md`.
+- Put runtime services, policies and tools under `packages/harness/src/`.
+  Expose host capabilities through `contracts/` and release registrations with their Cordis effects.
+- Keep UI, editor actions and Webview messages in `apps/vscode/`.
+  Keep terminal and ACP adapters in `apps/cli/`.
+- Use `@comonad/protocol` for model RPC.
+  The shared RPC server and model dispatch live in `packages/model-host/`.
+  Provider wire logic lives in `packages/comonad-model/`.
+- Put independent plugin sources in `plugins/<short-name>/`.
+  The manifest assigns the stable ID.
+  The generated `apps/vscode/packages/` directory is disposable.
+- Declare workspace dependencies with `workspace:*`.
+  Import public exports.
+  Use `@comonad/harness/testing` for fixtures and `@comonad/harness/plugin-api` for plugin types.
+- Co-locate tests with their package.
+  Exercise editor-only behavior in `apps/vscode/src/test/`.
+  Changes to policy, session ownership, protocol messages and credential handling need regression tests.
 
 ## Testing in a sandbox
 
-A test shell is itself sandboxed, so it cannot apply a second seatbelt. The extension host exposes a
-capability broker instead; `run_shell*` and `scripts/broker-vscode` use it. To run the VS Code suite
-inside a test shell, copy the repository into `$COMONAD_SCRATCH/repo`, keep `node_modules` a
-read-only link, and run `pnpm build:test-deps && pnpm --filter comonad test` there.
-`apps/vscode/.vscode-test.mjs` uses
-`COMONAD_WORKSPACE` to find the host install and puts `ud`/`ext` in the short scratch. See
-`docs/internal/test-runtime.md` for the protocol, capability rules and failure modes.
+Use the [test runtime guide](docs/internal/test-runtime.md) for a nested extension host.
+Run nested tests from a scratch copy, with the broker applying the narrower sandbox profile.
+Keep the host repository and reference checkouts outside the writable tree.
 
 ## Docs
 
@@ -66,7 +72,7 @@ Chinese translation. `docs/internal/` is excluded from the site.
 
 ```sh
 cd docs
-npm install
+npm ci
 npm run dev
 npm run build
 ```
@@ -79,6 +85,8 @@ uses the package copy.
 
 | Topic | Page |
 | --- | --- |
+| Terminal and JSON Lines | `docs/guide/cli.md` |
+| Runtime, transports and migration | `docs/architecture/` |
 | Chat UI | `docs/guide/chat.md` |
 | Providers, wires, local bridge | `docs/guide/models.md` |
 | Policy, sandbox, presets | `docs/guide/safety.md` |

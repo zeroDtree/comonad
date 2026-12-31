@@ -1,21 +1,21 @@
 # Test runtime: the sandbox broker
 
-The extension host is the only process that may apply an OS sandbox. A test shell runs inside one,
+The outer runtime applies the OS sandbox. A test shell runs inside one,
 so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one-way, and a second
-`apply` returns `EPERM`. The test runtime therefore uses a capability broker in the extension host.
+`apply` returns `EPERM`. The nested editor suite delegates to the capability broker in the outer extension host.
 
 ## Pieces
 
-- `apps/vscode/src/lib/scratch.ts` gives every session a short private scratch tree outside the
+- `packages/harness/src/lib/scratch.ts` gives every session a short private scratch tree outside the
   workspace (`/private/tmp/comonad-<hash>` on macOS, `/tmp/...` on Linux). The length matters: VS Code
   puts its instance socket below `user-data`, and a `sun_path` above 103 bytes fails with `EINVAL`.
-- `apps/vscode/src/services/broker.ts` listens on `<scratch>/.broker/broker.sock` (0700/0600).
+- `packages/harness/src/services/broker.ts` listens on `<scratch>/.broker/broker.sock` (0700/0600).
   A token is bound to one session and one capability. Requests carry a tool name and arguments,
   never a profile.
-- `apps/vscode/src/lib/broker-protocol.ts` checks requests. The profile is the narrower of the
+- `packages/harness/src/lib/broker-protocol.ts` checks requests. The profile is the narrower of the
   request and the outer capability. The broker can only tighten; a request wider than the outer
   sandbox is `BrokerCapabilityDenied`.
-- `apps/vscode/src/lib/broker-client.ts` is the nested side:
+- `packages/harness/src/lib/broker-client.ts` is the nested side:
   `COMONAD_BROKER_SOCKET`/`TOKEN` in the environment makes `run_shell*` ask the host instead of
   calling `sandbox-exec`.
 - `scripts/broker-vscode` is a transparent launcher. `apps/vscode/.vscode-test.mjs` points
@@ -50,10 +50,19 @@ the host, or rewrite them against the scratch/workspace profile they actually ne
 
 ## Verification
 
-- `pnpm -r check-types`
-- `pnpm -r lint`
+Build the test bundles with `pnpm test` first.
+On a Mac with a desktop session and working Seatbelt support, run the two opt-in checks directly.
+
+```sh
+COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad exec vscode-test --grep 'minimal VS Code test|VS Code suite runs inside'
+```
+
+Then verify the rest of the test matrix.
+
+- `pnpm check-types`
+- `pnpm lint`
 - `pnpm build:test-deps && pnpm --filter comonad test` on the host (direct `sandbox-exec`, no broker)
-- `pnpm --filter comonad-local test` and `pnpm --filter protocol test` for the local/model contract
+- `pnpm --filter comonad-local test` and `pnpm --filter @comonad/protocol test` for the local/model contract
 - `pnpm --filter comonad test:pair` for both extensions in one host
 - A brokered run: `ud/logs/<timestamp>/main.log` exists, the install directory is unchanged, and a
   nested `run_shell` can write the test copy while a write to the host workspace is refused.
