@@ -269,6 +269,8 @@ export interface ResolvedProvider extends ResolvedWire {
 
 /** The credential seam: the package never touches SecretStorage or process.env itself. */
 export interface KeyProvider {
+	/** Used when the provider instance did not explicitly choose its preferred source. */
+	readonly defaultKeySource?: 'env' | 'keychain';
 	/** The stored secret for this endpoint identity, scoped to the provider's settings layer. */
 	keyFor(baseURL: string, providerId: string, origin?: ProviderOrigin): Promise<string | undefined>;
 	/** An environment variable's value, or undefined when unset. */

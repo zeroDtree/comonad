@@ -28,6 +28,7 @@ export interface Host {
 	readonly scratchRoot?: string;
 	/** Share one credential registry between host output and harness logs. */
 	readonly redactor?: SecretRedactor;
+	readonly defaultKeySource?: 'env' | 'keychain';
 	/** Optional host assets, bundled plugin sources and host-owned writable plugin state. */
 	readonly resourceRoot?: string;
 	readonly bundledPluginsPath?: string;

@@ -130,6 +130,7 @@ export class Model extends Service {
 	constructor(ctx: Context) {
 		super(ctx, 'model');
 		const keys: KeyProvider = {
+			defaultKeySource: ctx.host.defaultKeySource,
 			keyFor: async (baseURL, _providerId, origin) => {
 				const user = await this.ctx.host.secret(providerSecretKey(baseURL));
 				this.ctx.log.redactor.add(user);
@@ -630,7 +631,7 @@ export class Model extends Service {
 			stored: workspaceStored || userStored,
 			storedScope: workspaceStored ? 'workspace' : userStored ? 'user' : 'none',
 			env: Boolean(envName),
-			preferred: entry.keySource === 'env' ? 'env' : 'keychain',
+			preferred: entry.keySource ?? this.ctx.host.defaultKeySource ?? 'keychain',
 			error,
 		};
 	}

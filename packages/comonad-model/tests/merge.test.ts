@@ -506,6 +506,22 @@ suite('resolveProvider', () => {
 		assert.strictEqual(resolved.keySource, 'none');
 	});
 
+	test('a host may prefer the environment without overriding an explicit keychain or reading an unused file', async () => {
+		let reads = 0;
+		const keys = {
+			defaultKeySource: 'env' as const,
+			keyFor: async () => { reads++; return 'stored-key'; },
+			env: () => 'env-key',
+		};
+		const resolve = (keySource?: 'env' | 'keychain') => resolveProvider(
+			makeProtocol(), makeProvider(), makeWire(), 'chat-completions', makeEntry({ keyEnv: ['KEY'], keySource }), keys,
+		);
+		assert.strictEqual((await resolve()).key, 'env-key');
+		assert.strictEqual(reads, 0);
+		assert.strictEqual((await resolve('keychain')).key, 'stored-key');
+		assert.strictEqual(reads, 1);
+	});
+
 	test('keySource env prefers the environment when both sources hold a key', async () => {
 		const resolved = await resolveProvider(
 			makeProtocol(),

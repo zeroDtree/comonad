@@ -32,8 +32,7 @@ export async function resolveProvider(
 	const merged = mergeWire(protocol, definition, wire, wireKey, entry);
 	// The entry's `keyEnv` replaces the definition's list wholesale when present.
 	const envNames = keyEnvNames(entry.keyEnv ?? definition.keyEnv);
-	const preferEnv = entry.keySource === 'env';
-	const stored = (await keys.keyFor(merged.baseURL, entry.id, entry.origin))?.trim() || undefined;
+	const preferEnv = (entry.keySource ?? keys.defaultKeySource) === 'env';
 	let env: string | undefined;
 	for (const name of envNames) {
 		const value = keys.env(name)?.trim();
@@ -44,6 +43,7 @@ export async function resolveProvider(
 	}
 	// The entry's `keySource` decides which credential wins when both exist; the other one
 	// stays as the fallback so a preference never leaves the provider without a key.
+	const stored = preferEnv && env ? undefined : (await keys.keyFor(merged.baseURL, entry.id, entry.origin))?.trim() || undefined;
 	const key = preferEnv ? env ?? stored : stored ?? env;
 	const keySource: ResolvedProvider['keySource'] = key ? (preferEnv ? (env ? 'env' : 'stored') : stored ? 'stored' : 'env') : 'none';
 	return {
