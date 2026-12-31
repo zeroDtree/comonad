@@ -299,11 +299,6 @@ export class Broker extends Service implements BrokerApi {
 			};
 			session.tokens.add(childRecord);
 			options.broker = { socket: session.socket, token: childToken };
-			options.extraEnv = {
-				...options.extraEnv,
-				COMONAD_BROKER_SOCKET: session.socket,
-				COMONAD_BROKER_TOKEN: childToken,
-			};
 		}
 		await warmLoginPath();
 		const argv = request.type === 'vscodeTest'

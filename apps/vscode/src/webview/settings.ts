@@ -1233,7 +1233,6 @@ declare function acquireVsCodeApi(): {
 		checked('exclude-gitignored', config.excludeGitignoredFromReferences);
 		checked('exclude-comonad-refs', config.excludeComonadFromReferences);
 		checked('chat-window', config.chatWindow);
-		checked('filter-sensitive-env', config.filterSensitiveEnv);
 		checked('allow-full-access', config.allowFullAccess);
 		checked('skills-index', config.skills);
 		checked('load-instructions', config.instructions);

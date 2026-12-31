@@ -287,8 +287,6 @@ export interface ToolContext {
 	broker?: import('./broker-protocol').BrokerApi;
 	/** Resolve a path through the same guards and format resolvers `@` uses. */
 	resolveReference?(path: string, options?: { range?: SourceRange }): Promise<ReferenceResolution | undefined>;
-	/** Remove secret-shaped environment variables from spawned commands. Defaults to true. */
-	sensitiveEnv?: boolean;
 	/**
 	 * Journal a write to one workspace file: its content before and after `write` runs. Every file
 	 * tool writes through this, so the per-file checkpoints see each change the agent makes.

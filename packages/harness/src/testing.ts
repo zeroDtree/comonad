@@ -242,7 +242,6 @@ export async function createTestKernel(
 		compactionHeadroom: 0,
 		compactionRetainPercent: DEFAULT_COMPACTION_RETAIN_PERCENT,
 		budgetUsd: 0,
-		filterSensitiveEnv: true,
 		allowFullAccess: true,
 		chatWindow: false,
 		...options.config,

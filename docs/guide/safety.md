@@ -165,8 +165,10 @@ one. The chat footer and `/status` say when the host has no OS sandbox. (`No san
   refused with `BrokerCapabilityDenied`.
 - `.env` files are denied to reading and writing; `.git` is never writable by file tools.
 - Symlinks are resolved before the containment check.
-- Secrets (keys, tokens, passwords) are stripped from the environment unless
-  `filterSensitiveEnv` is off.
+- Shells, hooks and MCP servers inherit only basic system paths, user, locale and temporary
+  directory settings. This applies even without a sandbox. Put additional literal variables under
+  the individual command hook or MCP server's `env` field. They are visible to that process.
+  Keep secrets out of project files. A trusted in-process plugin can access the host environment.
 
 ## Orchestrator and subagents
 

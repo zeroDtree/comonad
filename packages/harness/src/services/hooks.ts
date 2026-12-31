@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { sanitizedEnv } from '../lib/child-env';
 import { makeCtx } from '../lib/invocation';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -17,6 +18,7 @@ export interface CommandHook {
 	type: 'command';
 	command: string;
 	args?: string[];
+	env?: Record<string, string>;
 	async?: boolean;
 	timeout?: number;
 	if?: string;
@@ -208,7 +210,7 @@ export class Hooks extends Service {
 	private async runCommand(handler: CommandHook, context: HookContext): Promise<HookOutcome> {
 		const argv = handler.args?.length ? [handler.command, ...handler.args] : shellArgv(handler.command);
 		const timeout = handler.timeout ?? DEFAULT_TIMEOUT;
-		const result = await withStdin(argv, context.cwd, JSON.stringify(context.input), timeout);
+		const result = await withStdin(argv, context.cwd, JSON.stringify(context.input), timeout, handler.env);
 		const outcome: HookOutcome = { contexts: [] };
 		if (result.code === 2) {
 			outcome.blocked = true;
@@ -354,9 +356,9 @@ function applyHookJson(parsed: Record<string, unknown>, outcome: HookOutcome): v
 	}
 }
 
-function withStdin(argv: string[], cwd: string, input: string, timeoutMs: number): Promise<{ code: number; stdout: string; stderr: string }> {
+function withStdin(argv: string[], cwd: string, input: string, timeoutMs: number, env?: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
 	return new Promise((resolvePromise) => {
-		const child = spawn(argv[0]!, argv.slice(1), { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+		const child = spawn(argv[0]!, argv.slice(1), { cwd, env: sanitizedEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
 		let stdout = '';
 		let stderr = '';
 		const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);

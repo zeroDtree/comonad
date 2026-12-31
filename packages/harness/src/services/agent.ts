@@ -3518,7 +3518,6 @@ export class Agent extends Service {
 				return this.todos(state.sessionId);
 			},
 			tasks: this.ctx.tasks,
-			sensitiveEnv: this.ctx.settings.get().filterSensitiveEnv,
 			edit: (path, write) => this.journalEdit(state, path, write),
 			noteCreated: (path) => this.noteCreated(state, path),
 			noteCreatedDir: (path) => this.noteCreatedDir(state, path),

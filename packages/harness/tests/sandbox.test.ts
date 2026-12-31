@@ -801,7 +801,7 @@ suite('Comonad domain', () => {
 		assert.strictEqual(result.code, 0, result.stderr);
 	});
 
-	test('sensitive environment variables are filtered', () => {
+	test('child environments exclude custom variables, SSH access and private git identity', () => {
 		const prior = { ssh: process.env.SSH_AUTH_SOCK, author: process.env.GIT_AUTHOR_NAME };
 		process.env.COMONAD_TEST_API_KEY = 'sk-x';
 		process.env.COMONAD_TEST_TOKEN = 't';
@@ -814,10 +814,11 @@ suite('Comonad domain', () => {
 			assert.ok(!('COMONAD_TEST_API_KEY' in env));
 			assert.ok(!('COMONAD_TEST_TOKEN' in env));
 			assert.ok(!('COMONAD_TEST_SECRET' in env));
-			assert.strictEqual(env.COMONAD_TEST_PLAIN, 'visible');
-			// "auth" inside a name is not a secret: git and ssh need both of these.
-			assert.strictEqual(env.SSH_AUTH_SOCK, '/tmp/agent.sock');
-			assert.strictEqual(env.GIT_AUTHOR_NAME, 'A User');
+			assert.strictEqual(env.COMONAD_TEST_PLAIN, undefined);
+			assert.strictEqual(env.SSH_AUTH_SOCK, undefined);
+			assert.strictEqual(env.GIT_AUTHOR_NAME, undefined);
+			assert.strictEqual(env.PATH, process.env.PATH);
+			assert.strictEqual(sanitizedEnv({ COMONAD_TEST_PLAIN: 'explicit' }).COMONAD_TEST_PLAIN, 'explicit');
 		} finally {
 			delete process.env.COMONAD_TEST_API_KEY;
 			delete process.env.COMONAD_TEST_TOKEN;

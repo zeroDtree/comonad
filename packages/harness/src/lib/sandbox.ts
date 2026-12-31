@@ -5,6 +5,9 @@ import { realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { abortable } from './cancel';
+import { sanitizedEnv } from './child-env';
+
+export { sanitizedEnv };
 
 /** Path guards, OS sandboxing and process helpers. Pure module (Node only, no vscode). */
 
@@ -325,14 +328,12 @@ export interface SandboxOptions {
 	timeoutMs: number;
 	/** The turn's cancellation for foreground commands. Background tasks never receive it. */
 	signal?: AbortSignal;
-	/** Remove secret-shaped environment variables before spawning. Defaults to true. */
-	filterEnv?: boolean;
 	/**
 	 * The sandbox broker this command may call back into. The endpoint is injected into the child's
 	 * environment; a nested Comonad uses it instead of trying to apply a second OS sandbox.
 	 */
 	broker?: { socket: string; token: string };
-	/** Extra environment merged over the sandbox environment, after the broker endpoint is set. */
+	/** Extra environment validated by the broker before the sandbox endpoint is added. */
 	extraEnv?: NodeJS.ProcessEnv;
 	/**
 	 * Further writable roots a brokered request needs beyond the mode's own scope. The broker has
@@ -450,6 +451,7 @@ export function sandboxNested(): boolean {
 	}
 	const result = spawnSync(exe, ['-p', '(version 1)(allow default)', '--', '/usr/bin/true'], {
 		encoding: 'utf8',
+		env: sanitizedEnv(),
 		timeout: 2_000,
 	});
 	nestedProbe =
@@ -462,24 +464,6 @@ export function shellArgv(command: string): string[] {
 		return ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', command];
 	}
 	return ['/bin/sh', '-c', command];
-}
-
-/**
- * Secret-shaped names, not values: the test is the variable's role, not the word "auth" inside
- * `GIT_AUTHOR_NAME` or `SSH_AUTH_SOCK`, which a sandboxed git still needs.
- */
-const SENSITIVE_ENV =
-	/(?:^|_)(?:API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIALS?|AUTH[_-]?(?:TOKEN|KEY|SECRET))(?:_|$)/i;
-
-/** Copy of the environment without secret-shaped variables (API keys, tokens, passwords). */
-export function sanitizedEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (!SENSITIVE_ENV.test(key)) {
-			env[key] = value;
-		}
-	}
-	return env;
 }
 
 const LOGIN_START = '<<<COMONAD_PATH_START>>>';
@@ -605,9 +589,8 @@ export function isProtectedPath(workspace: string, target: string): boolean {
 }
 
 /**
- * The environment a sandboxed child gets: secrets stripped unless the user turned that off, the
- * login shell's PATH in front of the host's, and a TMPDIR the child can actually write to.
- * `undefined` keeps Node's inherit-everything behaviour when there is nothing to adjust.
+ * Start with the login shell's PATH in front of the host's, and a writable TMPDIR.
+ * Always start with the same limited environment, even without an OS sandbox.
  *
  * bwrap always gets its private /tmp. On macOS, once writes are confined the host temp directory lies
  * outside the boundary, so a workspace-writable shell points TMPDIR at the session scratch instead of
@@ -618,7 +601,7 @@ export function sandboxEnv(
 	kind: SandboxKind = sandboxKind(),
 	loginPath: string | undefined = loginPathNow(),
 	cwd?: string,
-): NodeJS.ProcessEnv | undefined {
+): NodeJS.ProcessEnv {
 	const sandboxed = osSandboxApplies(options, kind);
 	const scope = writeScopeFor(options);
 	// A test shell gets a hermetic home: every place a test runner or build tool would write outside
@@ -639,19 +622,7 @@ export function sandboxEnv(
 	if (workspaceScratch) {
 		createScratch(workspaceScratch, false);
 	}
-	if (
-		options.filterEnv === false &&
-		!loginPath &&
-		!wantsTmp &&
-		!workspaceScratch &&
-		!testScratch &&
-		!options.broker &&
-		!options.extraEnv &&
-		(sandboxed || (!process.env.COMONAD_SANDBOX_ACTIVE && !process.env.COMONAD_SANDBOX_BACKEND && !process.env.COMONAD_SANDBOX_DEPTH))
-	) {
-		return undefined;
-	}
-	const env = options.filterEnv === false ? { ...process.env } : sanitizedEnv();
+	const env = sanitizedEnv();
 	if (loginPath) {
 		env.PATH = mergePath(loginPath, env.PATH);
 	}
@@ -775,7 +746,7 @@ export function spawnSandboxed(argv: string[], cwd: string, options: SandboxOpti
 function spawnOptions(cwd: string, env: NodeJS.ProcessEnv | undefined): SpawnOptions {
 	return {
 		cwd,
-		env,
+		env: env ?? sanitizedEnv(),
 		stdio: ['ignore', 'pipe', 'pipe'],
 		detached: platform() !== 'win32',
 		windowsHide: platform() === 'win32',
@@ -792,7 +763,7 @@ export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals = 'S
 		return;
 	}
 	if (platform() === 'win32') {
-		spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+		spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { env: sanitizedEnv(), stdio: 'ignore', windowsHide: true });
 		try {
 			child.kill();
 		} catch {

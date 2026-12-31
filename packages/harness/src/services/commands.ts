@@ -152,7 +152,6 @@ export class Commands extends Service {
 			network: config.network,
 			denyReadPaths: [...config.denyReadPaths],
 			timeoutMs: 20_000,
-			filterEnv: config.filterSensitiveEnv,
 		};
 	}
 }

@@ -614,7 +614,6 @@ suite('Comonad domain', () => {
 			process.env.TMPDIR,
 			'a read-only shell capability gets no writable scratch space',
 		);
-		assert.strictEqual(sandboxEnv({ ...base, filterEnv: false }, 'macos', undefined), undefined, 'inheriting is preserved');
 
 		// The test shell gets its own hermetic tree: every place a test runner would write is
 		// redirected there, and the tree exists before the command starts.
@@ -663,7 +662,6 @@ suite('Comonad domain', () => {
 			reasoningEffort: 'auto' as const,
 			contextWindow: 0,
 			chatWindow: false,
-			filterSensitiveEnv: true,
 			allowFullAccess: true,
 			budgetUsd: 0,
 			skills: true,
@@ -768,7 +766,6 @@ suite('Comonad domain', () => {
 				'reasoningEffort',
 				'contextWindow',
 				'chatWindow',
-				'filterSensitiveEnv',
 				'allowFullAccess',
 				'budgetUsd',
 				'skills',

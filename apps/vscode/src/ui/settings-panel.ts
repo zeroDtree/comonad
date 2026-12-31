@@ -471,7 +471,6 @@ export function settingsPanel(ctx: Context): void {
 				excludeComonadFromReferences: config.excludeComonadFromReferences,
 				grepMaxHits: config.grepMaxHits,
 				chatWindow: config.chatWindow,
-				filterSensitiveEnv: config.filterSensitiveEnv,
 				allowFullAccess: config.allowFullAccess,
 				budgetUsd: config.budgetUsd,
 				skills: config.skills,
@@ -2122,11 +2121,6 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
         <label>Clean now</label>
         <p class="hint">Removes every scratch tree past the retain window.</p>
         <button id="scratch-clean" class="secondary" type="button">Clean now</button>
-      </div>
-      <div class="field">
-        <label for="filter-sensitive-env">Filter sensitive environment</label>
-        <p class="hint">Strip keys, tokens and passwords from command environments.</p>
-        <label class="check"><input type="checkbox" id="filter-sensitive-env" data-key="filterSensitiveEnv" /></label>
       </div>
       <div class="field">
         <label for="allow-full-access">Offer unrestricted preset</label>

@@ -355,7 +355,6 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 			network,
 			denyReadPaths,
 			timeoutMs: timeout(req.timeoutMs),
-			filterEnv: true,
 			extraEnv: env,
 		};
 		const childWriteRoots = write === 'none' ? [] : write === 'scratch' ? [profileScratch] : write === 'workspace' ? [cap.workspace] : ['/'];
@@ -414,7 +413,6 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		network: cap.network,
 		denyReadPaths: cap.denyReadPaths,
 		timeoutMs: 0,
-		filterEnv: true,
 		extraEnv: env,
 		// The test host is an extension-host process; its VSCODE_* IPC markers and Electron-as-Node
 		// marker would make the real Code binary join the parent instance instead of starting its own.

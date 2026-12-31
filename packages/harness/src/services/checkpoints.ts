@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { sanitizedEnv } from '../lib/child-env';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -919,7 +920,7 @@ function gitInput(repo: Repo, args: string[], input: string | Buffer, index?: st
 		const child = spawn('git', args, {
 			cwd: repo.work,
 			env: {
-				...process.env,
+				...sanitizedEnv(),
 				GIT_DIR: repo.dir,
 				GIT_WORK_TREE: repo.work,
 				...(index ? { GIT_INDEX_FILE: index } : {}),
@@ -954,7 +955,7 @@ function gitBytes(repo: Repo, args: string[]): Promise<Buffer | null> {
 	return new Promise((resolvePromise) => {
 		const child = spawn('git', args, {
 			cwd: repo.work,
-			env: { ...process.env, GIT_DIR: repo.dir, GIT_WORK_TREE: repo.work },
+			env: { ...sanitizedEnv(), GIT_DIR: repo.dir, GIT_WORK_TREE: repo.work },
 			stdio: ['ignore', 'pipe', 'ignore'],
 		});
 		const chunks: Buffer[] = [];

@@ -640,7 +640,6 @@ export interface Config {
 	/** Percent of the window kept verbatim after a summary. */
 	compactionRetainPercent: number;
 	budgetUsd: number;
-	filterSensitiveEnv: boolean;
 	allowFullAccess: boolean;
 	/** A local tokenizer folder whose `src/tokenizers` holds the tokenizer files it ships. */
 	tokenizerDir: string;
@@ -723,7 +722,6 @@ export const CONFIG_KEYS = [
 	'compactionHeadroom',
 	'compactionRetainPercent',
 	'budgetUsd',
-	'filterSensitiveEnv',
 	'allowFullAccess',
 	'tokenizerDir',
 	'prompts',
@@ -779,7 +777,6 @@ export const AGENT_KEYS = [
 	'reasoningEffort',
 	'contextWindow',
 	'chatWindow',
-	'filterSensitiveEnv',
 	'allowFullAccess',
 	'budgetUsd',
 	'skills',
@@ -1011,9 +1008,6 @@ export function normalizeAgentPatch(
 	if (has('chatWindow')) {
 		next.chatWindow = Boolean(patch.chatWindow);
 	}
-	if (has('filterSensitiveEnv')) {
-		next.filterSensitiveEnv = Boolean(patch.filterSensitiveEnv);
-	}
 	if (has('allowFullAccess')) {
 		next.allowFullAccess = Boolean(patch.allowFullAccess);
 	}
@@ -1189,7 +1183,6 @@ export class Settings extends Service {
 				MAX_COMPACTION_RETAIN_PERCENT,
 			),
 			budgetUsd: count('budgetUsd', 0, 0),
-			filterSensitiveEnv: flag('filterSensitiveEnv', true),
 			allowFullAccess: flag('allowFullAccess', true),
 			tokenizerDir: typeof raw.tokenizerDir === 'string' ? raw.tokenizerDir : '',
 			// Both are untrusted arrays: a webview save, a hand-edited settings file or a value from an

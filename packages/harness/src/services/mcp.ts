@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { sanitizedEnv } from '../lib/child-env';
 import { spawn } from 'node:child_process';
 import { Service, type Context, type Fiber } from 'cordis';
 import type { Capability, ToolSpec } from '../lib/types';
@@ -46,7 +47,7 @@ class StdioTransport implements Transport {
 	private readonly child;
 
 	constructor(command: string, args: string[], env: Record<string, string>, cwd: string) {
-		this.child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+		this.child = spawn(command, args, { cwd, env: sanitizedEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
 		this.child.stdout.setEncoding('utf8');
 		this.child.stdout.on('data', (chunk: string) => {
 			this.buffer += chunk;

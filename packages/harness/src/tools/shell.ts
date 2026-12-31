@@ -235,7 +235,6 @@ function shellOptions(
 		// Only runCommand reads these; start_shell spawns without a deadline or a turn signal.
 		timeoutMs: shellTimeoutSeconds(ctx.policy, requestedTimeout) * 1000,
 		signal: ctx.signal,
-		filterEnv: ctx.sensitiveEnv !== false,
 		broker,
 	};
 }

@@ -140,7 +140,6 @@ export const gitDiff: ToolSpec = {
 				sandboxMode: ctx.policy.sandboxMode,
 				write: 'none',
 				network: false,
-				filterEnv: true,
 				denyReadPaths,
 				timeoutMs,
 				signal: ctx.signal,

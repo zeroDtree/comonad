@@ -121,7 +121,6 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `subagentConcurrency` | `4` | 所有聊天中活跃 worker/verifier 子级的全局上限；1..32 |
 | `orchestrationMode` | `model` | `model`：编排器委派每一批；`auto`：运行时自行启动 ready 节点 |
 | `backgroundNotifications` | `true` | 后台工作结算或暂停时，用运行时任务更新唤醒主 Agent；关闭则把更新留在 inbox，等下一轮用户回合 |
-| `filterSensitiveEnv` | `true` | 从命令环境中移除 key、token 与密码 |
 | `permissions` | `{allow:[], ask:[], deny:[]}` | 用户规则；见[安全](/zh/guide/safety#_3-用户规则) |
 | `subagents` | `{}` | 子角色的逐角色授权：`files`（可跟踪文件工具）与 `test`（`run_shell_test`）。默认值来自角色表：`coder`、`tester`、`data-analyst`、`scientist` 两者都有；`technical-writer` 只有 files；`math-researcher` 只有 test；其它内置角色默认只读。 |
 
