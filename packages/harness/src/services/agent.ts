@@ -67,7 +67,7 @@ import {
 	type PolicyStep,
 } from '../lib/policy';
 import { issueAuthorization, verifyAuthorization, type ToolAuthorization } from '../lib/authorization';
-import { sandboxReads, writeScopeFor } from '../lib/sandbox';
+import { sandboxModeForHost, sandboxReads, writeScopeFor } from '../lib/sandbox';
 import { scratchDirectory } from '../lib/scratch';
 import {
 	buildSubagentPolicy,
@@ -808,9 +808,7 @@ export class Agent extends Service {
 				if (input.policy?.workMode && input.policy.capabilities === undefined) {
 					policy.capabilities = [...MODE_CAPS[input.policy.workMode]];
 				}
-				if (this.ctx.host.sandboxKind() === 'none') {
-					policy.sandboxMode = 'no-sandbox';
-				}
+				policy.sandboxMode = sandboxModeForHost(policy.sandboxMode, this.ctx.host);
 				session.policy = constrainPolicy(this.ctx.host, policy);
 			}
 			if (session.modelContext && !this.ctx.sessions.verifyModelContext(session)) {

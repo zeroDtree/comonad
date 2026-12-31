@@ -97,3 +97,36 @@ test('disposing waits for active turns to settle before releasing the store', as
 	const loaded = await next.openSession(session.id);
 	assert.equal(loaded.transcript[0].content, 'stop on shutdown');
 });
+
+test('without an OS sandbox a capped host keeps read-only file policy and drops every shell capability', async t => {
+	const root = mkdtempSync(join(tmpdir(), 'comonad-file-policy-'));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const host = Object.assign(fakeHost(root, {
+		mode: 'aw', approval: 'universal_accept', sandboxMode: 'read-only', network: true,
+		model: 'test:fake',
+		providers: { test: { provider: 'custom', base: 'http://127.0.0.1:1', model: 'fake', protocol: 'openai-chat' } },
+	}, root), {
+		access: { ...limits, capabilities: ['ro', 'rw', 'shell_ro', 'shell_rw', 'shell_test'] as const },
+	});
+	host.sandboxValue = 'none';
+	const app = await createHarness({ host });
+	t.after(() => app.dispose());
+	assert.equal(app.ctx.settings.get().sandboxMode, 'read-only');
+	const session = app.createSession();
+	let first = true;
+	useFakeModel(app, {
+		async chat() {
+			if (first) {
+				first = false;
+				const call = { id: 'file', name: 'write_file', arguments: '{"path":"must-not-exist","content":"test"}' };
+				return { message: { role: 'assistant', content: '', toolCalls: [call] }, toolCalls: [call] };
+			}
+			return { message: { role: 'assistant', content: 'finished' } };
+		},
+	});
+	const result = await app.runTurn({ sessionId: session.id, text: 'test' });
+	assert.equal(result.denied, true, result.text);
+	assert.equal(session.policy.sandboxMode, 'workspace-read');
+	assert.deepEqual(session.policy.capabilities, ['ro', 'rw']);
+	assert.ok(!existsSync(join(root, 'must-not-exist')));
+});

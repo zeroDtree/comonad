@@ -1424,7 +1424,7 @@ export class Sessions extends Service {
 		if (session.parentId || session.subagent) {
 			return;
 		}
-		session.policy.sandboxMode = sandboxModeForHost(session.policy.sandboxMode, this.ctx.host.sandboxKind());
+		session.policy.sandboxMode = sandboxModeForHost(session.policy.sandboxMode, this.ctx.host);
 	}
 
 	private remember(session: Session): void {

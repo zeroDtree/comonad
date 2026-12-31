@@ -1129,7 +1129,7 @@ export class Settings extends Service {
 			dangerousCommands: asDangerPolicy(raw.dangerousCommands),
 			approvalResponse: oneOf('approvalResponse', APPROVAL_RESPONSES, 'ask'),
 			network: flag('network', false),
-			sandboxMode: sandboxModeForHost(asSandboxMode(raw.sandboxMode, DEFAULT_SANDBOX_MODE), this.host.sandboxKind()),
+			sandboxMode: sandboxModeForHost(asSandboxMode(raw.sandboxMode, DEFAULT_SANDBOX_MODE), this.host),
 			scratchCleanup: oneOf('scratchCleanup', SCRATCH_CLEANUP_MODES, DEFAULT_SCRATCH_CLEANUP),
 			scratchRetainDays: range('scratchRetainDays', DEFAULT_SCRATCH_RETAIN_DAYS, 0, MAX_SCRATCH_RETAIN_DAYS),
 			workingDirectory: (typeof raw.workingDirectory === 'string' ? raw.workingDirectory : '') || folder,
@@ -1275,7 +1275,7 @@ export class Settings extends Service {
 		}
 		if (Object.hasOwn(settings, 'sandboxMode')) {
 			const mode = asSandboxMode(settings.sandboxMode, DEFAULT_SANDBOX_MODE);
-			if (!sandboxModeSelectable(mode, this.host.sandboxKind())) {
+			if (!sandboxModeSelectable(mode, this.host)) {
 				delete settings.sandboxMode;
 			}
 		}
@@ -1300,7 +1300,7 @@ export class Settings extends Service {
 	/** Refuses a confined sandbox mode on a host that cannot enforce one. */
 	private assertSandboxModeWritable(value: unknown): void {
 		const mode = asSandboxMode(value, DEFAULT_SANDBOX_MODE);
-		if (!sandboxModeSelectable(mode, this.host.sandboxKind())) {
+		if (!sandboxModeSelectable(mode, this.host)) {
 			throw new Error(NO_OS_SANDBOX_MODE_LOCK);
 		}
 	}
@@ -1350,7 +1350,7 @@ export class Settings extends Service {
 		if (patch.sandboxMode) {
 			// A preset may still name Workspace write; on a host with no OS sandbox that pick becomes
 			// No sandbox rather than failing the rest of the preset.
-			const mode = sandboxModeForHost(patch.sandboxMode, this.host.sandboxKind());
+			const mode = sandboxModeForHost(patch.sandboxMode, this.host);
 			await this.host.update('sandboxMode', mode, scope);
 		}
 		this.ctx.emit('settings/changed');

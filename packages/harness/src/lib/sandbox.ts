@@ -4,6 +4,7 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync
 import { realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
+import type { Host } from '../contracts/host';
 import { abortable } from './cancel';
 import { sanitizedEnv } from './child-env';
 import { SecretRedactor } from './redaction';
@@ -39,17 +40,18 @@ export function asSandboxMode(value: unknown, fallback: SandboxMode = DEFAULT_SA
 export const NO_OS_SANDBOX_MODE_LOCK =
 	'This host has no OS sandbox, so only the No sandbox mode can be used.';
 
+type SandboxHost = Pick<Host, 'sandboxKind' | 'access'>;
+
 /**
- * The mode a host can actually honor. Confined modes need an OS sandbox; without one the only
- * honest choice is No sandbox, even if a settings file still names another mode.
+ * Hosts with an explicit capability ceiling drop shell access when an OS sandbox is
+ * unavailable. Their built-in file tools still enforce the requested file restrictions.
  */
-export function sandboxModeForHost(mode: SandboxMode, kind: SandboxKind): SandboxMode {
-	return kind === 'none' ? 'no-sandbox' : mode;
+export function sandboxModeForHost(mode: SandboxMode, host: SandboxHost): SandboxMode {
+	return host.access || host.sandboxKind() !== 'none' ? mode : 'no-sandbox';
 }
 
-/** Whether `mode` may be selected on this host. */
-export function sandboxModeSelectable(mode: SandboxMode, kind: SandboxKind): boolean {
-	return kind !== 'none' || mode === 'no-sandbox';
+export function sandboxModeSelectable(mode: SandboxMode, host: SandboxHost): boolean {
+	return sandboxModeForHost(mode, host) === mode;
 }
 
 /** Which reads the mode allows: the workspace alone, or the whole disk. */
