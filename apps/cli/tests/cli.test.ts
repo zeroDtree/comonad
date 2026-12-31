@@ -71,7 +71,7 @@ async function fixture(t: TestContext) {
 	assert.ok(address && typeof address !== 'string');
 	const base = 'http://127.0.0.1:' + address.port + '/v1';
 	const configure = (settings: object = {}, provider: object = {}) => {
-		mkdirSync(library, { recursive: true });
+		mkdirSync(library, { recursive: true, mode: 0o700 });
 		writeFileSync(join(library, 'settings.json'), JSON.stringify({
 			model: 'fixture:example',
 			providers: { fixture: { provider: 'custom', model: 'example', base, keyEnv: 'LOCAL_KEY', ...provider } },
@@ -300,7 +300,7 @@ test('a linked or nested configuration home cannot store credentials in the proj
 	symlinkSync(nested, linked, 'dir');
 	for (const home of [nested, linked, f.ws]) {
 		const library = join(home, '.comonad');
-		mkdirSync(library, { recursive: true });
+		mkdirSync(library, { recursive: true, mode: 0o700 });
 		writeFileSync(join(library, 'settings.json'), readFileSync(join(f.library, 'settings.json')));
 		const result = await f.run(['config', 'set-key', 'fixture'], { env: { COMONAD_HOME: home }, stdin: secret });
 		assert.equal(result.code, 2);
@@ -310,6 +310,22 @@ test('a linked or nested configuration home cannot store credentials in the proj
 	}
 	// Running the command from a regular home directory remains supported.
 	assert.equal((await f.run(['--cwd', f.home, 'config', 'set-key', 'fixture'], { stdin: secret })).code, 0);
+});
+
+test('first-run configuration is private and an existing shared directory is rejected without mutation', { skip: process.platform === 'win32' }, async t => {
+	const f = await fixture(t);
+	const provider = await f.run(['config', 'provider', 'fixture', f.base, '--model', 'example', '--key-env', 'LOCAL_KEY']);
+	assert.equal(provider.code, 0, provider.stderr);
+	assert.equal(statSync(f.library).mode & 0o777, 0o700);
+	assert.equal(statSync(join(f.library, 'settings.json')).mode & 0o777, 0o600);
+	chmodSync(f.library, 0o770);
+	const before = files(f.library);
+	const denied = await f.run(['config', 'set-key', 'fixture'], { stdin: secret });
+	assert.notEqual(denied.code, 0);
+	assert.match(denied.stderr, /without group or other write/);
+	assert.ok(!denied.stderr.includes(secret));
+	assert.deepEqual(files(f.library), before);
+	assert.equal(statSync(f.library).mode & 0o777, 0o770);
 });
 
 test('credentials are owner-only, can be overridden, and never cross stdout, stderr or audit traces', { skip: process.platform === 'win32' }, async t => {

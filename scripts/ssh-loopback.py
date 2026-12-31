@@ -143,7 +143,7 @@ async def check(cli: Path, root: Path):
                 asyncssh.listen(LOOPBACK, 0, server_factory=Server, server_host_keys=[host_key],
                                 process_factory=command, config=None, encoding=None) as ssh):
         settings = local / ".comonad"
-        settings.mkdir()
+        settings.mkdir(mode=0o700)
         endpoint = f"http://{LOOPBACK}:{http.sockets[0].getsockname()[1]}/v1"
         (settings / "settings.json").write_text(json.dumps({"model": "fixture:example", "providers": {
             "fixture": {"provider": "custom", "base": endpoint, "wire": "chat-completions",
