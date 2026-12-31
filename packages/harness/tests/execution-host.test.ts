@@ -7,7 +7,7 @@ import { test, type TestContext } from 'node:test';
 import { createHarness, LocalExecutionHost, type HostAccess, type ToolContext } from '../src';
 import { issueAuthorization } from '../src/lib/authorization';
 import { brokerFromEnv } from '../src/lib/broker-client';
-import { sandboxKind, sandboxNested } from '../src/lib/sandbox';
+import { sandboxAvailable, sandboxNested } from '../src/lib/sandbox';
 import { fakeHost, useFakeModel, waitFor } from '../src/testing';
 
 const limits: HostAccess = {
@@ -184,7 +184,7 @@ test('the local host does not follow dangling links or truncate multiply linked 
 });
 
 test('foreground and background shells receive only the constrained sandbox profile', async t => {
-	if (brokerFromEnv() || sandboxNested() || sandboxKind() === 'none') {
+	if (brokerFromEnv() || sandboxNested() || !sandboxAvailable()) {
 		return t.skip('needs a local OS sandbox');
 	}
 	const { root, workspace, execution, invoke, harness, signal } = await fixture(t);

@@ -4,7 +4,7 @@ import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { brokerFromEnv, runBrokerExec } from '../lib/broker-client';
 import { gitReadArgv, type GitReadCommand } from '../lib/broker-protocol';
 import { executionFor } from '../lib/local-execution';
-import { deniedFiles, deniedGitExcludes, formatResult, isInside, sandboxConfinesReads, sandboxNested } from '../lib/sandbox';
+import { deniedFiles, deniedGitExcludes, formatResult, isInside, sandboxAvailable, sandboxConfinesReads, sandboxNested } from '../lib/sandbox';
 import { objectSchema, type ToolContext, type ToolSpec } from '../lib/types';
 import { readable, walkFiles } from '../lib/tool-files';
 import { toolset } from '../services/tools';
@@ -78,6 +78,9 @@ export const gitDiff: ToolSpec = {
 		const broker = brokerFromEnv();
 		if (!broker && sandboxNested()) {
 			throw new Error('NestedSandboxUnsupported: git_diff requires an authenticated broker inside a sandbox');
+		}
+		if (!broker && !sandboxAvailable()) {
+			throw new Error('git_diff requires a usable OS sandbox for read-only execution');
 		}
 		const denyReadPaths = deniedFiles(workspace, ctx.policy.denyReadPaths);
 		const excludes = await gitExcludes(workspace, ctx);

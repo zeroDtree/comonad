@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Context } from 'cordis';
 import type { ToolContext } from '../src/lib/types';
+import { sandboxAvailable } from '../src/lib/sandbox';
 import { clearWorkspaceIgnoreCache, WorkspaceIgnore } from '../src/lib/workspace-ignore';
 import { Tools } from '../src/services/tools';
 import { fileLimit, findFiles, gitDiff, workspaceTools } from '../src/tools/workspace';
@@ -132,6 +133,10 @@ suite('Node workspace tools', () => {
 		}
 		git('add', '.');
 		put(project, 'public.txt', 'working-change\n');
+		if (!sandboxAvailable()) {
+			await assert.rejects(gitDiff.execute({ staged: true }, ctx), /requires a usable OS sandbox/);
+			return;
+		}
 		for (const staged of [true, false]) {
 			const result = String(await gitDiff.execute({ staged }, ctx));
 			assert.match(result, staged ? /\+staged-change/ : /\+working-change/);

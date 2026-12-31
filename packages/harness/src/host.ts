@@ -64,6 +64,7 @@ export {
 	PathEscapeError,
 	resolveInside,
 	sandboxAllowsWrites,
+	sandboxAvailable,
 	sandboxConfinesReads,
 	sandboxKind,
 	warmLoginPath,

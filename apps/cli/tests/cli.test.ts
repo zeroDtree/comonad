@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { pdfOf } from '@comonad/harness/testing';
+import { sandboxAvailable } from '@comonad/harness/host';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -192,6 +193,30 @@ test('restart resumes the selected transcript and reads workspace files using re
 	assert.equal(first[0].sessionId, next[0].sessionId);
 	assert.notEqual(first[0].turnId, next[0].turnId);
 	assert.ok(f.calls[2].messages.some(m => m.role === 'user' && m.content.includes('read the note')));
+});
+
+test('shell and Git offers require trust and a usable OS sandbox', async t => {
+	const f = await fixture(t);
+	f.configure({ mode: 'aw', sandboxMode: 'workspace-write' });
+	const names = () => f.calls.at(-1)!.tools.map(tool => tool.function.name);
+	const args = ['run', '--json', '--allow-shell', '--allow-write'];
+	events(await f.run([...args, 'untrusted']));
+	assert.ok(!names().some(name => name.includes('shell') || name === 'git_diff'));
+	events(await f.run([...args, '--trust', 'trusted']));
+	for (const name of ['run_shell_readonly', 'run_shell', 'git_diff']) {
+		assert.equal(names().includes(name), sandboxAvailable(), name);
+	}
+	if (process.platform === 'linux') {
+		const bin = join(f.root, 'bin');
+		mkdirSync(bin);
+		writeFileSync(join(bin, 'bwrap'), '#!/bin/sh\ntouch "$HOME/probed"\nexit 1\n', { mode: 0o700 });
+		const env = { PATH: bin + ':' + process.env.PATH };
+		events(await f.run(['run', '--json', '--trust', 'without commands'], { env }));
+		assert.ok(!existsSync(join(f.home, 'probed')));
+		events(await f.run([...args, '--trust', 'unavailable'], { env }));
+		assert.ok(existsSync(join(f.home, 'probed')));
+		assert.ok(!names().some(name => name.includes('shell') || name === 'git_diff'));
+	}
 });
 
 test('workspace configuration cannot grant trust, install code, or write via an old broad session', async t => {

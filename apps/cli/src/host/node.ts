@@ -7,7 +7,7 @@ import {
 	type Capability, type Harness, type Host, type HostAccess, type HostTransport,
 } from '@comonad/harness';
 import {
-	mergeSettings, readSettings, sandboxKind, sanitizeProviderLayer, settingsFile, type SettingsData, type SettingsScope,
+	mergeSettings, readSettings, sandboxAvailable, sandboxKind, sanitizeProviderLayer, settingsFile, type SettingsData, type SettingsScope,
 } from '@comonad/harness/host';
 import { definitionIdOf, keyEnvNames, providerSecretKey, resolveProviderLayers, type KeyProvider, type ProviderEntry } from '@comonad/model';
 import { MODEL_DEFINITIONS } from '@comonad/model-host';
@@ -36,7 +36,7 @@ const READ_TOOLS = new Set([
 
 function accessFor(options: NodeOptions, trusted: boolean, library: string, workspace: string): HostAccess {
 	const write = trusted && (options.interactive || options.write);
-	const shell = trusted && options.shell;
+	const shell = trusted && options.shell && sandboxAvailable();
 	const capabilities: Capability[] = ['ro', 'ro_plan'];
 	if (write) {
 		capabilities.push('rw', 'rw_plan');

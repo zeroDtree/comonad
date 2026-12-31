@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Context } from 'cordis';
 import { brokerFromEnv } from '../src/lib/broker-client';
 import { brokerCapabilityFor, checkBrokerRequest, gitReadArgv, type BrokerExecRequest, type BrokerHandle } from '../src/lib/broker-protocol';
-import { sandboxKind, sandboxNested } from '../src/lib/sandbox';
+import { sandboxAvailable, sandboxNested } from '../src/lib/sandbox';
 import { realPathFor } from '../src/lib/scratch';
 import type { ToolContext } from '../src/lib/types';
 import { LocalExecutionHost } from '../src/lib/local-execution';
@@ -92,9 +92,9 @@ suite('Nested git_diff', () => {
 		assert.strictEqual(checkBrokerRequest(cap, { ...request, command: { ...command, excludes: ['--help'] } }).ok, false);
 	});
 
-	test('an authenticated broker runs Git without exposing either side’s denied staged contents', async () => {
-		if (brokerFromEnv() || sandboxNested() || sandboxKind() === 'none') {
-			return;
+	test('an authenticated broker runs Git without exposing either side’s denied staged contents', async t => {
+		if (brokerFromEnv() || sandboxNested() || !sandboxAvailable()) {
+			return t.skip('needs a local OS sandbox');
 		}
 		const root = mkdtempSync(join(tmpdir(), 'git-'));
 		const project = join(root, "quoted 'work'");
@@ -165,7 +165,7 @@ suite('Nested shell execution', () => {
 	});
 
 	test('an authenticated nested tool spawns through the host with the inner restrictions', async t => {
-		if (brokerFromEnv() || sandboxNested() || sandboxKind() === 'none') {
+		if (brokerFromEnv() || sandboxNested() || !sandboxAvailable()) {
 			return t.skip('needs a local OS sandbox');
 		}
 		const kernel = await createTestKernel({ config: { providers: {} } });

@@ -9,7 +9,7 @@ import { isLoopbackBase } from '../src/lib/endpoint';
 import { gateCalls, parseRules, type GateEnvironment } from '../src/lib/policy';
 import { MAX_SHELL_TIMEOUT_SECONDS, MIN_SHELL_TIMEOUT_SECONDS, sandboxStatus, shellTimeoutSeconds, shellTools } from '../src/tools/shell';
 import type { SandboxKind } from '../src/lib/sandbox';
-import { bwrapArguments, DEFAULT_SANDBOX_MODE, runCommand, sandboxKind, sanitizedEnv, shellArgv, type SandboxOptions } from '../src/lib/sandbox';
+import { bwrapArguments, DEFAULT_SANDBOX_MODE, runCommand, sandboxAvailable, sandboxKind, sanitizedEnv, shellArgv, type SandboxOptions } from '../src/lib/sandbox';
 import type { SessionPolicy, ToolCall, ToolSpec } from '../src/lib/types';
 import { objectSchema } from '../src/lib/types';
 import { fsTools } from '../src/tools/fs';
@@ -187,9 +187,9 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('run_shell_test writes only its scratch directory', async () => {
-		if (sandboxKind() === 'none') {
-			return; // the tool refuses on such a host; the gate test covers that path
+	test('run_shell_test writes only its scratch directory', async (t) => {
+		if (!sandboxAvailable()) {
+			return t.skip('needs a usable OS sandbox');
 		}
 		const kernel = await createTestKernel();
 		try {
@@ -213,9 +213,9 @@ suite('Comonad domain', () => {
 		}
 	});
 
-	test('run_shell writes its workspace through the broker', async () => {
-		if (sandboxKind() === 'none') {
-			return;
+	test('run_shell writes its workspace through the broker', async (t) => {
+		if (!sandboxAvailable()) {
+			return t.skip('needs a usable OS sandbox');
 		}
 		const kernel = await createTestKernel({ config: { sandboxMode: 'workspace-write', network: true } });
 		try {
@@ -286,9 +286,8 @@ suite('Comonad domain', () => {
 	});
 
 	test('run_shell_readonly can read a public file but no denied files or subtrees', async (t) => {
-		if (sandboxKind() === 'none' || process.env.COMONAD_BROKER_SOCKET) {
-			t.skip();
-			return;
+		if (!sandboxAvailable() || process.env.COMONAD_BROKER_SOCKET) {
+			return t.skip('needs a usable, non-nested OS sandbox');
 		}
 		const kernel = await createTestKernel({ config: { denyReadPaths: ['credentials.json', 'vault'], sandboxMode: 'workspace-write' } });
 		try {
@@ -774,9 +773,8 @@ suite('Comonad domain', () => {
 	});
 
 	test('No sandbox with network on runs unconfined; narrowed calls still wrap', async (t) => {
-		if (sandboxKind() === 'none' || process.env.COMONAD_BROKER_SOCKET) {
-			t.skip();
-			return;
+		if (!sandboxAvailable() || process.env.COMONAD_BROKER_SOCKET) {
+			return t.skip('needs a usable, non-nested OS sandbox');
 		}
 		const root = mkdtempSync(join(tmpdir(), 'comonad-unconfined-'));
 		try {

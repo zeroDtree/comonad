@@ -8,6 +8,8 @@ import { BUILTIN_ROLES } from '../src/lib/agents';
 import { COMONAD_BLOCK } from '../src/lib/blocks';
 import { clampResumeBudget } from '../src/lib/budget';
 import { STOPPED_BY_USER } from '../src/lib/runs';
+import { sandboxAvailable } from '../src/lib/sandbox';
+import { toolset } from '../src/services/tools';
 import { reconcileTaskGraph, taskChildrenOf, type TaskBoard } from '../src/lib/task-graph';
 import { fsTools } from '../src/tools/fs';
 import { messageTools } from '../src/tools/message';
@@ -2163,6 +2165,16 @@ suite('Resume budget clamp', () => {
 });
 
 suite('Verifier acceptance mapping', () => {
+	// Keep mapping and repair coverage on hosts without OS isolation. The end-to-end
+	// evidence test below always requires the real tool and a successful command.
+	const available = sandboxAvailable();
+	const testTools = available ? shellTools : toolset([{
+		name: 'run_shell_test', description: 'Return a successful command result for report tests.',
+		capability: 'shell_test', needsWorkspace: true, needsNetwork: false,
+		parameters: { type: 'object', properties: { command: { type: 'string' }, description: { type: 'string' } } },
+		execute: async () => 'exit_code: 0',
+	}]);
+
 	async function commandTaskKernel(tester: {
 		acceptance: unknown[];
 		evidence: unknown[];
@@ -2240,7 +2252,7 @@ suite('Verifier acceptance mapping', () => {
 			},
 		});
 		await kernel.ctx.plugin(fsTools);
-		await kernel.ctx.plugin(shellTools);
+		await kernel.ctx.plugin(testTools);
 		await kernel.ctx.plugin(orchestrateTools);
 		return kernel;
 	}
@@ -2325,7 +2337,10 @@ suite('Verifier acceptance mapping', () => {
 		}
 	});
 
-	test('a real shell run supplies command evidence even when the report omits it', async () => {
+	test('a real shell run supplies command evidence even when the report omits it', async t => {
+		if (!available) {
+			return t.skip('needs a usable OS sandbox');
+		}
 		const kernel = await commandTaskKernel({
 			acceptance: [{ id: 'check', met: true }],
 			evidence: [],

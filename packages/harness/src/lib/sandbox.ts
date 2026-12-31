@@ -353,9 +353,10 @@ export function osSandboxApplies(
 	options: Pick<SandboxOptions, 'sandboxMode' | 'write' | 'network'>,
 	kind: SandboxKind = sandboxKind(),
 ): boolean {
-	if (kind === 'none') {
-		return false;
-	}
+	return kind !== 'none' && needsSandbox(options);
+}
+
+function needsSandbox(options: Pick<SandboxOptions, 'sandboxMode' | 'write' | 'network'>): boolean {
 	return writeScopeFor(options) !== 'all' || sandboxConfinesReads(options.sandboxMode) || !options.network;
 }
 
@@ -413,6 +414,29 @@ export function sandboxKind(): SandboxKind {
 		return 'bwrap';
 	}
 	return 'none';
+}
+
+let bwrapProbe: { exe: string; usable: boolean } | undefined;
+
+/** An installed bwrap may still be denied user namespaces in this process's security profile.
+ * Probe only when a caller asks to use confined commands. Keep sandboxKind separate: an OS
+ * denial must never change the session's requested sandbox mode to unconfined execution.
+ */
+export function sandboxAvailable(): boolean {
+	if (platform() !== 'linux') {
+		return sandboxKind() !== 'none';
+	}
+	const exe = findExecutable('bwrap');
+	if (!exe) {
+		return false;
+	}
+	if (bwrapProbe?.exe !== exe) {
+		const probe = spawnSync(exe, ['--unshare-net', '--ro-bind', '/', '/', '--', '/usr/bin/true'], {
+			env: sanitizedEnv(), stdio: 'ignore', timeout: 2000,
+		});
+		bwrapProbe = { exe, usable: probe.status === 0 };
+	}
+	return bwrapProbe.usable;
 }
 
 let nestedProbe: boolean | undefined;
@@ -681,21 +705,16 @@ function createScratch(root: string, withHome: boolean): void {
 	}
 }
 
-/** The argv that runs `argv` under the OS sandbox, or `null` when this call is unconfined. */
-function sandboxArgv(argv: string[], cwd: string, options: SandboxOptions): string[] | null {
-	const kind = sandboxKind();
-	if (!osSandboxApplies(options, kind)) {
-		return null;
+/** A missing wrapper must fail closed even if it disappeared after the policy check. */
+function sandboxArgv(argv: string[], cwd: string, options: SandboxOptions, kind: SandboxKind): string[] {
+	if (!needsSandbox(options)) {
+		return argv;
 	}
-	if (kind === 'macos') {
-		const exe = findExecutable('sandbox-exec');
-		return exe ? [exe, '-p', buildSbpl(cwd, options), '--', ...argv] : null;
+	const exe = kind === 'macos' ? findExecutable('sandbox-exec') : kind === 'bwrap' ? findExecutable('bwrap') : undefined;
+	if (!exe) {
+		throw new Error('An OS sandbox is required for this command');
 	}
-	if (kind === 'bwrap') {
-		const exe = findExecutable('bwrap');
-		return exe ? bwrapArguments(exe, argv, cwd, options) : null;
-	}
-	return null;
+	return kind === 'macos' ? [exe, '-p', buildSbpl(cwd, options), '--', ...argv] : bwrapArguments(exe, argv, cwd, options);
 }
 
 /** A bare command name searches the same PATH the child gets, not the host's alone. */
@@ -716,8 +735,9 @@ export async function runCommand(argv: string[], cwd: string, options: SandboxOp
 		}
 		throw error;
 	}
-	const env = sandboxEnv(options, sandboxKind(), loginPathNow(), cwd);
-	const sandboxed = sandboxArgv(argv, cwd, options) ?? argv;
+	const kind = sandboxKind();
+	const env = sandboxEnv(options, kind, loginPathNow(), cwd);
+	const sandboxed = sandboxArgv(argv, cwd, options, kind);
 	return runProcess(sandboxed, cwd, options.timeoutMs, env, options.signal);
 }
 
@@ -726,8 +746,9 @@ export async function runCommand(argv: string[], cwd: string, options: SandboxOp
  * output as it arrives instead of waiting for it to exit.
  */
 export function spawnSandboxed(argv: string[], cwd: string, options: SandboxOptions): ChildProcess {
-	const env = sandboxEnv(options, sandboxKind(), loginPathNow(), cwd);
-	const sandboxed = sandboxArgv(argv, cwd, options) ?? argv;
+	const kind = sandboxKind();
+	const env = sandboxEnv(options, kind, loginPathNow(), cwd);
+	const sandboxed = sandboxArgv(argv, cwd, options, kind);
 	return spawn(executable(sandboxed[0]!, env), sandboxed.slice(1), spawnOptions(cwd, env));
 }
 
@@ -1000,6 +1021,24 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 /** Read-only system mounts a confined shell needs to run at all. */
 const SYSTEM_BIND_PREFIXES = ['/usr', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/opt', '/System', '/opt/homebrew'];
 
+// A private /tmp hides an enclosing repository when the workspace is a subdirectory.
+// For Git with full read access, restore just its metadata, never sibling worktrees.
+function bindTemporaryGitParent(args: string[], root: string, tmp: string): void {
+	if (!isInside(tmp, root) || existsSync(join(root, '.git'))) {
+		return;
+	}
+	for (let dir = dirname(root); dir !== tmp && isInside(tmp, dir); dir = dirname(dir)) {
+		const git = join(dir, '.git');
+		const stat = lstatSync(git, { throwIfNoEntry: false });
+		if (stat) {
+			if (stat.isDirectory() || stat.isFile()) {
+				args.push('--ro-bind', git, git, '--setenv', 'GIT_DISCOVERY_ACROSS_FILESYSTEM', '1');
+			}
+			break;
+		}
+	}
+}
+
 export function bwrapArguments(bwrap: string, command: string[], cwd: string, options: SandboxOptions): string[] {
 	const root = canonicalPath(cwd);
 	const tmpRoot = canonicalPath('/tmp');
@@ -1038,6 +1077,9 @@ export function bwrapArguments(bwrap: string, command: string[], cwd: string, op
 	// bind, so a workspace under /tmp keeps its own writable mount.
 	if (root !== tmpRoot) {
 		args.push('--tmpfs', '/tmp');
+		if (openRead && command[0] === 'git') {
+			bindTemporaryGitParent(args, root, tmpRoot);
+		}
 	}
 	args.push(openWrite || workspaceWrite ? '--bind' : '--ro-bind', root, root);
 	// Only the test shell has a scratch tree of its own. Its bind comes after the workspace so it
