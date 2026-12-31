@@ -4,12 +4,9 @@ import type { ExecutionHost } from '../contracts/execution';
 
 import type {
 	AttachmentPart,
-	DocumentAttachment,
-	ImageAttachment,
 	ImageMime,
 	JsonSchema,
 	SourceRange,
-	TextAttachment,
 	ToolCall,
 	ToolDeclaration,
 	UsageRecord,
@@ -112,12 +109,6 @@ export interface ReferenceResolution {
 	notices?: string[];
 	errors?: { token: string; message: string }[];
 }
-
-/** What a resolver produces; the core stamps `origin` before placing it. */
-export type ResolvedPart =
-	| Omit<TextAttachment, 'origin'>
-	| Omit<ImageAttachment, 'origin'>
-	| Omit<DocumentAttachment, 'origin'>;
 
 /** Raw bytes a tool hands back; the attachment store sniffs the real type. */
 export interface ToolImage {

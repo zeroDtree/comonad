@@ -64,6 +64,11 @@ CLI 提供范围更窄的工具策略，以及终端或 ACP 的事件处理器�
 | `@comonad/harness/plugin-api` | 引用解析器、附件及聊天资源类型 |
 | `@comonad/harness/testing` | 测试用宿主、脚本化模型和夹具 |
 
+嵌入完整宿主时请使用 TypeScript 的 `moduleResolution: "bundler"`。
+Cordis 类型声明中包含无扩展名的导入，严格的 Node ESM 解析无法识别。
+浏览器和解析器契约可独立使用 NodeNext。
+`pnpm check-boundaries` 在工作区外编译这三种用例，并检查依赖的类型声明。
+
 插件在 `comonad.requires` 中声明所需能力，并共享宿主的 Cordis 和 schemastery 模块。
 [DeepSeek Harness 适配器](/zh/guide/extend#deepseek-harness-插件)支持工具注册、工具事件和 schemastery。
 各运行时自行维护 Agent 与会话的内部对象。

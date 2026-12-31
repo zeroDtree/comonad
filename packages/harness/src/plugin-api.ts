@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-export type { ReferenceResolver } from './services/references';
-export type { DocumentAttachment } from './lib/types';
+export type { ReferenceResolver } from './contracts/reference-resolver';
+export type { DocumentAttachment } from '@comonad/model';
 
 export interface ChatAssetSpec {
 	/** A stable id: registering it again replaces the earlier contribution. */

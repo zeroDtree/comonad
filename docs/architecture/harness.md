@@ -66,6 +66,11 @@ See [migration and recovery](./migration).
 | `@comonad/harness/plugin-api` | Types for resolvers, attachments and chat assets |
 | `@comonad/harness/testing` | Fake host, scripted model and fixtures for tests |
 
+Use TypeScript's `moduleResolution: "bundler"` when embedding the full host.
+Cordis declarations use extensionless imports that strict Node ESM resolution rejects.
+The browser and resolver contracts work independently with NodeNext.
+`pnpm check-boundaries` compiles all three consumers outside the workspace with declaration checking enabled.
+
 Plugins declare their capabilities under `comonad.requires`.
 The host lends them its Cordis and schemastery modules.
 The [DeepSeek Harness adapter](/guide/extend#deepseek-harness-plugins) supports tool registration, tool events and schemastery.

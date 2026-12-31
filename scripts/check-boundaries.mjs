@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { checkConsumers } from './check-consumers.mjs';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const workspace = new Map();
@@ -23,16 +24,16 @@ for (const kind of ['packages', 'plugins', 'apps']) {
 
 function inside(base, path) {
 	const rel = relative(base, path);
-	return !rel.startsWith('..' + sep) && rel !== '..';
+	return !isAbsolute(rel) && !rel.startsWith('..' + sep) && rel !== '..';
 }
 
 function checkImport(file, specifier, { kind, dir, pkg }) {
 	const context = relative(root, file) + ' imports ' + specifier;
-	if (specifier.startsWith('.')) {
+	if (specifier.startsWith('.') || isAbsolute(specifier)) {
 		assert.ok(inside(dir, resolve(dirname(file), specifier)), context + ' outside its workspace');
 		return;
 	}
-	if (kind !== 'apps') {
+	if (kind !== 'apps' || pkg.name === '@comonad/cli') {
 		assert.notEqual(specifier, 'vscode', context);
 	}
 	const name = specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
@@ -60,8 +61,9 @@ for (const info of workspace.values()) {
 		if (!existsSync(parent)) {
 			continue;
 		}
+		const pattern = name === 'dist' ? /\.d\.[cm]?ts$/ : /\.[cm]?[jt]sx?$/;
 		for (const path of readdirSync(parent, { recursive: true })) {
-			if (path.split(sep).includes('node_modules') || !path.endsWith(name === 'dist' ? '.d.ts' : '.ts')) {
+			if (path.split(sep).includes('node_modules') || !pattern.test(path)) {
 				continue;
 			}
 			const file = join(parent, path);
@@ -111,4 +113,6 @@ for (const path of ['index', 'host', 'testing', 'browser', 'plugin-api']) {
 }
 const node = await graph('node', ['index', 'host', 'testing'].map(name => join(harness, 'dist', name + '.js')), ['@agnai/web-tokenizers', 'gpt-tokenizer/*']);
 const browser = await graph('browser', [join(harness, 'dist', 'browser.js'), ...webviewEntries]);
+await checkConsumers(root, workspace);
+console.log('External browser, plugin and headless application consumers verified.');
 console.log('Boundaries verified across ' + checked + ' source and declaration files, ' + node + ' Node inputs and ' + browser + ' browser inputs.');
