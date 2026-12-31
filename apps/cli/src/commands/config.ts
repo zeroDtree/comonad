@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import { isInside, sanitizeProviderLayer, writeSettings } from '@comonad/harness/host';
 import { providerSecretKey } from '@comonad/model';
@@ -39,12 +42,16 @@ export async function configure(host: NodeHost, args: string[], signal: AbortSig
 		if (args.length !== 2) {
 			throw new UsageError('Pass only the provider ID. API keys are read from stdin.');
 		}
-		if (isInside(host.workspace(), host.library) && host.workspace() !== host.home()) {
-			throw new UsageError('Choose a user home outside the workspace for private credentials.');
-		}
 		const entry = host.entries(true).find(p => p.id === id);
 		if (!entry) {
 			throw new UsageError('Only user providers can store credentials.');
+		}
+		// User providers imply an existing settings directory. Check its physical path, including
+		// any symlink in COMONAD_HOME, before reading the secret from the pipe.
+		const library = realpathSync(host.library);
+		if (command === 'set-key' && isInside(host.workspace(), library) &&
+			(host.workspace() !== realpathSync(homedir()) || library !== join(host.workspace(), '.comonad'))) {
+			throw new UsageError('Choose a user home outside the workspace for private credentials.');
 		}
 		host.files.setSecret(providerSecretKey(entry.base), command === 'set-key' ? await inputText(signal, 65536) : undefined);
 		return { provider: id, stored: command === 'set-key' };

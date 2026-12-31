@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { isInside } from './path-scope';
 
 /**
  * The session scratch tree, shared by the test shell and a workspace-writable shell. It is
@@ -46,7 +47,7 @@ export function realPathFor(target: string): string {
 		if (parent === current) {
 			return absolute;
 		}
-		missing.unshift(current.slice(parent.length + 1));
+		missing.unshift(basename(current));
 		current = parent;
 		try {
 			return join(realpathSync(current), ...missing);
@@ -60,8 +61,7 @@ export function realPathFor(target: string): string {
 
 /** Whether `target` is at or below `root`, comparing canonical paths. */
 export function isInsideReal(root: string, target: string): boolean {
-	const rel = relative(realPathFor(root), realPathFor(target));
-	return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+	return isInside(realPathFor(root), realPathFor(target));
 }
 
 /**

@@ -5,10 +5,11 @@ import { lstat, realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { abortable } from './cancel';
+import { isInside } from './path-scope';
 import { sanitizedEnv } from './child-env';
 import { SecretRedactor } from './redaction';
 
-export { sanitizedEnv };
+export { isInside, sanitizedEnv };
 
 /** Path guards, OS sandboxing and process helpers. Pure module (Node only, no vscode). */
 
@@ -72,17 +73,10 @@ export class PathEscapeError extends Error {
 export function resolveInside(root: string, input: string): string {
 	const base = resolve(root);
 	const target = resolve(base, input);
-	const rel = relative(base, target);
-	if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+	if (isInside(base, target)) {
 		return target;
 	}
 	throw new PathEscapeError(`path escapes the workspace: ${input}`);
-}
-
-/** Whether `target` sits at or under `root`. Both sides must already be resolved. */
-export function isInside(root: string, target: string): boolean {
-	const rel = relative(resolve(root), resolve(target));
-	return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 export function isDeniedRead(workspace: string, target: string, patterns: readonly string[]): boolean {

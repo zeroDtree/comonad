@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
-	chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+	chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -265,6 +265,26 @@ test('SIGINT during a live request has one cancelled terminal event and releases
 	assert.equal(f.calls.length, 1);
 	f.reply((_, res) => send(res, ['again']));
 	events(await f.run(['run', '--json', '--session', stopped[0].sessionId, 'retry']));
+});
+
+test('a linked or nested configuration home cannot store credentials in the project', { skip: process.platform === 'win32' }, async t => {
+	const f = await fixture(t);
+	f.configure();
+	const nested = join(f.ws, '..local');
+	const linked = join(f.root, 'alias');
+	symlinkSync(nested, linked, 'dir');
+	for (const home of [nested, linked, f.ws]) {
+		const library = join(home, '.comonad');
+		mkdirSync(library, { recursive: true });
+		writeFileSync(join(library, 'settings.json'), readFileSync(join(f.library, 'settings.json')));
+		const result = await f.run(['config', 'set-key', 'fixture'], { env: { COMONAD_HOME: home }, stdin: secret });
+		assert.equal(result.code, 2);
+		assert.match(result.stderr, /outside the workspace/);
+		assert.ok(!existsSync(join(library, 'credentials')));
+		assert.ok(!result.stderr.includes(secret));
+	}
+	// Running the command from a regular home directory remains supported.
+	assert.equal((await f.run(['--cwd', f.home, 'config', 'set-key', 'fixture'], { stdin: secret })).code, 0);
 });
 
 test('credentials are owner-only, can be overridden, and never cross stdout, stderr or audit traces', { skip: process.platform === 'win32' }, async t => {

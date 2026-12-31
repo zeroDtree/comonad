@@ -23,6 +23,7 @@ import type { SandboxKind } from '../src/lib/sandbox';
 import {
 	asSandboxMode,
 	DEFAULT_SANDBOX_MODE,
+	isDeniedRead,
 	loginShellArgv,
 	mergePath,
 	parseLoginPath,
@@ -555,6 +556,14 @@ suite('Comonad domain', () => {
 	test('path guard rejects escapes', () => {
 		assert.strictEqual(resolveInside('/tmp/ws', 'src/a.ts'), '/tmp/ws/src/a.ts');
 		assert.throws(() => resolveInside('/tmp/ws', '../secrets'), PathEscapeError);
+	});
+
+	test('two leading dots in a file name are not a parent path segment', () => {
+		const root = join(tmpdir(), 'workspace');
+		const hidden = join(root, 'private', '..local');
+		assert.strictEqual(resolveInside(root, '..local'), join(root, '..local'));
+		assert.ok(isDeniedRead(root, hidden, [join(root, 'private')]));
+		assert.throws(() => resolveInside(root, '../..local'), PathEscapeError);
 	});
 
 	test('the login-shell PATH is read between sentinels and merged without duplicates', () => {

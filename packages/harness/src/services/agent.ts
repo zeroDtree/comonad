@@ -2,7 +2,7 @@
 import { constrainPolicy, sandboxModeForHost } from '../contracts/access';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { abortable, linkAbort } from '../lib/cancel';
 import { cacheFingerprint, firstCacheChange, type CacheFingerprint } from '../lib/cache';
@@ -67,7 +67,7 @@ import {
 	type PolicyStep,
 } from '../lib/policy';
 import { issueAuthorization, verifyAuthorization, type ToolAuthorization } from '../lib/authorization';
-import { sandboxReads, writeScopeFor } from '../lib/sandbox';
+import { isInside, sandboxReads, writeScopeFor } from '../lib/sandbox';
 import { scratchDirectory } from '../lib/scratch';
 import {
 	buildSubagentPolicy,
@@ -3550,7 +3550,7 @@ export class Agent extends Service {
 
 	private async journalEditLocked(state: RunState, path: string, write: () => Promise<void>): Promise<void> {
 		const workspace = state.policy.workingDirectory;
-		const inside = Boolean(workspace) && isInside(workspace, path);
+		const inside = Boolean(workspace) && resolve(workspace) !== resolve(path) && isInside(workspace, path);
 		const rel = inside ? relative(resolve(workspace), resolve(path)).split(sep).join('/') : '';
 		// A subagent's writes belong to the chat that spawned it: the same journal, provenance and
 		// review as the main agent's own writes.
@@ -4206,14 +4206,6 @@ export const agentPlugin = Agent;
 
 export { scratchDirectory } from '../lib/scratch';
 
-/** Whether a path lies inside the workspace; anything outside is not journaled. */
-function isInside(workspace: string, path: string): boolean {
-	const root = resolve(workspace);
-	const target = resolve(path);
-	const rel = relative(root, target);
-	return rel !== '' && !rel.startsWith('..') && !rel.startsWith(sep);
-}
-
 /**
  * Whether deleting `target` provably stays inside the workspace. The parent is resolved, because
  * `rm link/file` follows the link; the target itself is not, because rm unlinks a symlink itself.
@@ -4222,8 +4214,7 @@ function insideRealWorkspace(workspace: string, target: string): boolean {
 	try {
 		const root = realpathSync(workspace);
 		const parent = realpathSync(dirname(target));
-		const rel = relative(root, parent);
-		return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+		return isInside(root, parent);
 	} catch {
 		return false;
 	}

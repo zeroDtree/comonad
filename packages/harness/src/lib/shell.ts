@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
+import { isInside } from './path-scope';
 
 /**
  * A conservative scanner for the POSIX `sh` commands Comonad runs. It answers two questions for the
@@ -697,8 +698,7 @@ export function directoryTargets(command: string, workspace: string): string[] {
 		}
 		for (const operand of operands) {
 			const target = resolve(root, simple.cwd, operand);
-			const rel = relative(root, target);
-			if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+			if (target === root || !isInside(root, target)) {
 				continue;
 			}
 			targets.add(target);
@@ -723,8 +723,7 @@ export function creationTargets(command: string, workspace: string): string[] {
 			return;
 		}
 		const target = resolve(root, cwd, operand);
-		const rel = relative(root, target);
-		if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+		if (target === root || !isInside(root, target)) {
 			return;
 		}
 		targets.add(target);
