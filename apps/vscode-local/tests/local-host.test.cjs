@@ -295,7 +295,7 @@ test('the local host refuses a ninth concurrent stream', async () => {
 	server.dispose();
 });
 
-test('cancelling a complete aborts the in-flight local request', async () => {
+test('cancelling a complete aborts the in-flight local request', { timeout: 3_000 }, async () => {
 	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
 	await settings.load();
 	await settings.save({
@@ -307,6 +307,8 @@ test('cancelling a complete aborts the in-flight local request', async () => {
 		async () => 'sk-local',
 	);
 	let seen;
+	let ready;
+	const started = new Promise((resolve) => { ready = resolve; });
 	const transport = {
 		async send(request) {
 			if (request.url.endsWith('/models')) {
@@ -319,6 +321,7 @@ test('cancelling a complete aborts the in-flight local request', async () => {
 				};
 			}
 			seen = request.signal;
+			ready();
 			await new Promise((resolve, reject) => {
 				request.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
 			});
@@ -340,7 +343,7 @@ test('cancelling a complete aborts the in-flight local request', async () => {
 		requestId: 'complete-1',
 		context: { conversationId: 'c1', turnId: 'c1:0', requestId: 'complete-1' },
 	}));
-	await new Promise((resolve) => setTimeout(resolve, 20));
+	await started;
 	await call('model.cancel', { streamId: 'complete-1' });
 	assert.equal((await pending).error.code, 'aborted');
 	assert.equal(seen?.aborted, true);
@@ -368,4 +371,42 @@ test('settings revision tells a real change from our own write', async () => {
 	await settings.delete('custom');
 	assert.equal(await settings.load(), false);
 	assert.equal(settings.entries().length, 0);
+});
+
+test('the shared runtime resolves VS Code keys once, using only the injected environment', async () => {
+	const base = 'http://127.0.0.1:3425/v1';
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
+	await settings.load();
+	const keys = new LocalKeys(secrets(), (name) => name === 'LOCAL_TEST_KEY' ? 'from-env' : undefined);
+	await keys.promptStore(
+		{ base, providerId: 'custom', label: 'custom', keyEnv: ['LOCAL_TEST_KEY'], preferred: 'keychain' },
+		async () => 'from-secret-storage',
+	);
+	const auth = [];
+	const host = new LocalModelHost(settings, keys, {
+		async send(request) {
+			auth.push(request.headers.authorization);
+			return {
+				status: 200,
+				headers: {},
+				json: async () => ({ data: [{ id: 'example' }] }),
+				text: async () => '{"data":[{"id":"example"}]}',
+				sse: async function* () {},
+			};
+		},
+	});
+	const { server, call } = await connect(host);
+	try {
+		for (const [source, expected] of [[undefined, 'from-secret-storage'], ['env', 'from-env'], ['keychain', 'from-secret-storage']]) {
+			await settings.save({
+				custom: { id: 'custom', provider: 'custom', base, model: 'example', keyEnv: ['LOCAL_TEST_KEY'], keySource: source },
+			});
+			const catalog = await call('model.catalog', { refresh: true });
+			assert.ok(catalog.choices.length > 0);
+			assert.doesNotMatch(JSON.stringify(catalog), /from-env|from-secret-storage/);
+			assert.equal(auth.at(-1), 'Bearer ' + expected);
+		}
+	} finally {
+		server.dispose();
+	}
 });

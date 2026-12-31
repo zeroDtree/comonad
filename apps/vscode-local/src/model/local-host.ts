@@ -15,7 +15,6 @@ export class LocalModelHost extends ModelHost {
 			entries: () => settings.entries(),
 			keys,
 			transport,
-			log: (line) => console.log(`[comonad-local model] ${line}`),
 		});
 	}
 
