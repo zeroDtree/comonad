@@ -12942,6 +12942,11 @@ suite('Images', () => {
 		assert.match(js, /requestedTop = Math\.max\(0, messagesEl\.scrollHeight - messagesEl\.clientHeight\)/);
 		assert.match(js, /Math\.abs\(top - requestedTop\) <= 1/);
 		assert.ok(!js.includes('const grew = height > lastHeight'), 'the stale height/top heuristic is gone');
+		// A click on a message is not a leave-the-end gesture; only the scrollbar gutter unpins.
+		assert.match(js, /event\.clientX >= rect\.left \+ messagesEl\.clientWidth/);
+		assert.ok(!js.includes("messagesEl.addEventListener('pointerdown', () => {\n\t\tpinned = false;"), 'a plain click no longer drops follow');
+		assert.match(js, /function noteUserScroll\(\) \{\s*requestedTop = -1;/);
+		assert.match(js, /if \(event\.key === 'End'\) \{\s*(?:\/\/[^\n]*\s*)*pinned = true;\s*scroll\(true\);/);
 		// The card toggle is a reader action, not a new bottom to follow; it also remembers its state
 		// across a full transcript redraw, where the step object is rebuilt.
 		assert.match(js, /const openToolCards = new Map\(\)/);
@@ -12959,6 +12964,14 @@ suite('Images', () => {
 		// Nested output boxes hand a wheel at their edge back to the transcript.
 		assert.ok(js.includes('function relayWheelAtBoundary'));
 		assert.ok(js.includes("body.querySelectorAll('.tool-command, .tool-args, .tool-out')"));
+		assert.match(js, /event\?\.deltaMode === 1/);
+		assert.match(js, /messagesEl\.scrollTop \+= wheelPixels\(event\)/);
+		assert.match(js, /pinned = distanceToEnd\(\) < 8/);
+		assert.ok(js.includes("root.querySelectorAll('.codeblock pre')"), 'streaming fences relay the wheel too');
+		// An unpinned reader keeps their place when the live markdown is replaced.
+		assert.match(js, /const atEnd = distanceToEnd\(\) < 8;\s*const keepTop = messagesEl\.scrollTop;/);
+		assert.match(js, /if \(!pinned\) \{\s*if \(atEnd\) \{\s*pinned = true;\s*\} else \{\s*messagesEl\.scrollTop = keepTop;/);
+		assert.match(js, /think\.textContent = live\.think;\s*think\.scrollTop = thinkTop;/);
 	});
 
 

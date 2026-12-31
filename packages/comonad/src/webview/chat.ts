@@ -906,6 +906,28 @@ declare global {
 	 */
 	let requestedTop = -1;
 
+	/** How far the transcript is from its newest line. */
+	function distanceToEnd() {
+		return messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+	}
+
+	/** A reader gesture owns the next scroll event; a leftover follow offset must not swallow it. */
+	function noteUserScroll() {
+		requestedTop = -1;
+	}
+
+	/** Wheel deltas arrive in pixels, lines or pages; the transcript always moves in pixels. */
+	function wheelPixels(event?: any) {
+		const dy = Number(event?.deltaY) || 0;
+		if (event?.deltaMode === 1) {
+			return dy * 16;
+		}
+		if (event?.deltaMode === 2) {
+			return dy * messagesEl.clientHeight;
+		}
+		return dy;
+	}
+
 	/** The transcript follows the newest output only while the reader is still at the end. */
 	function scroll(force?: any) {
 		if (force || pinned) {
@@ -934,8 +956,7 @@ declare global {
 		// Any other scroll is either the reader or layout growth moving scrollTop (scroll anchoring).
 		// In both cases the real distance to the end is the truth; the old height/top heuristic
 		// mistook a `<details>` opening for growth at the end and pulled the reader back down.
-		const distance = messagesEl.scrollHeight - top - messagesEl.clientHeight;
-		pinned = distance < 8;
+		pinned = distanceToEnd() < 8;
 		paintJump();
 	});
 
@@ -956,7 +977,8 @@ declare global {
 	messagesEl.addEventListener(
 		'wheel',
 		(event?: any) => {
-			const distance = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+			noteUserScroll();
+			const distance = distanceToEnd();
 			// A downward wheel while already at the end is the reader asking for the newest output,
 			// not leaving it; any upward wheel or a wheel away from the end unpins.
 			if (event.deltaY < 0 || distance >= 8) {
@@ -981,6 +1003,7 @@ declare global {
 			// A finger moving down drags the transcript toward its beginning; that is the reader
 			// leaving the end. Moving up keeps following the newest output.
 			if (y > touchY) {
+				noteUserScroll();
 				pinned = false;
 				paintJump();
 			}
@@ -988,22 +1011,35 @@ declare global {
 		},
 		{ passive: true },
 	);
-	messagesEl.addEventListener('pointerdown', () => {
-		pinned = false;
-		paintJump();
+	messagesEl.addEventListener('pointerdown', (event?: any) => {
+		// The scrollbar sits in the gutter past the content box. A click on a message is not a
+		// request to leave the end: doing that during a stream is what made the reply unreachable
+		// except through Latest.
+		const rect = messagesEl.getBoundingClientRect();
+		if (event.clientX >= rect.left + messagesEl.clientWidth) {
+			noteUserScroll();
+			pinned = false;
+			paintJump();
+		}
 	});
 	messagesEl.addEventListener(
 		'keydown',
 		(event?: any) => {
+			if (event.key === 'End') {
+				// End is the keyboard form of Latest: resume following the newest output.
+				pinned = true;
+				scroll(true);
+				return;
+			}
 			if (
 				event.key === 'PageUp' ||
 				event.key === 'PageDown' ||
 				event.key === 'Home' ||
-				event.key === 'End' ||
 				event.key === 'ArrowUp' ||
 				event.key === 'ArrowDown' ||
 				event.key === ' '
 			) {
+				noteUserScroll();
 				pinned = false;
 				paintJump();
 			}
@@ -1016,24 +1052,37 @@ declare global {
 	 * tool's output and that box has nowhere left to go, continue the gesture in the transcript.
 	 */
 	function relayWheelAtBoundary(el?: any) {
-		if (!el) {
+		if (!el || el._wheelRelay) {
 			return;
 		}
+		el._wheelRelay = true;
 		el.addEventListener(
 			'wheel',
 			(event?: any) => {
-				const atTop = el.scrollTop <= 0 && event.deltaY < 0;
-				const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && event.deltaY > 0;
+				const canScroll = el.scrollHeight > el.clientHeight + 1;
+				const atTop = (!canScroll || el.scrollTop <= 0) && event.deltaY < 0;
+				const atBottom = (!canScroll || el.scrollTop + el.clientHeight >= el.scrollHeight - 1) && event.deltaY > 0;
 				if (!atTop && !atBottom) {
 					return;
 				}
 				event.preventDefault();
-				messagesEl.scrollTop += event.deltaY;
-				pinned = false;
+				noteUserScroll();
+				messagesEl.scrollTop += wheelPixels(event);
+				pinned = distanceToEnd() < 8;
 				paintJump();
 			},
 			{ passive: false },
 		);
+	}
+
+	/** Streaming markdown rebuilds fenced blocks, so each new `pre` needs the same wheel relay. */
+	function relayCodeblocks(root?: any) {
+		if (!root) {
+			return;
+		}
+		for (const pre of root.querySelectorAll('.codeblock pre')) {
+			relayWheelAtBoundary(pre);
+		}
 	}
 
 	/**
@@ -3324,7 +3373,7 @@ declare global {
 				openToolCards.set(step.id, details.open);
 			}
 			// Opening a card is a request to read it, not to follow the stream into the bottom of
-			// the body it just revealed. Pointerdown already unpins; this covers keyboard toggles.
+			// the body it just revealed. Keyboard toggles never go through a pointer gesture.
 			pinned = false;
 			paintJump();
 			if (details.open) {
@@ -3600,6 +3649,7 @@ declare global {
 		const body = document.createElement('div');
 		body.className = 'body md';
 		body.innerHTML = md(step.text || '');
+		relayCodeblocks(body);
 		wrap.appendChild(body);
 		if (step.ms !== undefined || step.at !== undefined) {
 			const timer = document.createElement('span');
@@ -5169,13 +5219,31 @@ declare global {
 		}
 		live.pending = false;
 		if (live.thought) {
-			live.thought._think.textContent = live.think;
+			const think = live.thought._think;
+			const thinkTop = think.scrollTop;
+			think.textContent = live.think;
+			think.scrollTop = thinkTop;
 			paintThoughtTokens(live.thought, true);
 		}
 		if (live.text) {
 			const now = Date.now();
 			if (forceMarkdown || now - lastMarkdownAt >= 50) {
+				// Replacing the live markdown destroys the nodes under the pointer. An unpinned
+				// reader must keep the offset they had, or the next wheel never reaches the end.
+				// A reader who has already reached the end is about to re-pin; growing the reply
+				// first would put them more than 8px behind and the scroll event would leave them
+				// unpinned, which is why Latest used to be the only way back.
+				const atEnd = distanceToEnd() < 8;
+				const keepTop = messagesEl.scrollTop;
 				live.text._body.innerHTML = md(live.text.text);
+				relayCodeblocks(live.text._body);
+				if (!pinned) {
+					if (atEnd) {
+						pinned = true;
+					} else {
+						messagesEl.scrollTop = keepTop;
+					}
+				}
 				lastMarkdownAt = now;
 				clearTimeout(markdownTimer);
 				markdownTimer = 0;

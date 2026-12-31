@@ -107,6 +107,9 @@ A **turn** is one prompt plus every step the agent took for it: thoughts, text a
 order. A live turn and the same turn after a reload use the same renderer, so a refresh never changes
 its shape.
 
+While the transcript is at the bottom, it follows the streaming reply. Scrolling up stops that
+follow; scrolling back to the bottom, pressing **End**, or clicking **Latest** resumes it.
+
 - **Thinking** is folded into a *Thought* line; it reads *Thinking…* while the model is still
   reasoning and settles on a duration.
 - **Tool cards** show the model's one-line description as the title, the utilities the command used
