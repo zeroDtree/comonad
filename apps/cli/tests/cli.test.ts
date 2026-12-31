@@ -16,7 +16,13 @@ interface Message { role: string; content: string }
 interface Call { messages: Message[]; tools: { function: { name: string } }[]; authorization?: string }
 type Handler = (call: Call, res: ServerResponse) => void;
 interface Invocation { stdout: string; stderr: string; code: number | null }
-interface Options { env?: NodeJS.ProcessEnv; stdin?: string; terminal?: boolean; abort?: Promise<unknown> }
+interface Options {
+	env?: NodeJS.ProcessEnv;
+	stdin?: string;
+	terminal?: boolean;
+	abort?: Promise<unknown>;
+	onPrompt?: (close: () => void) => void;
+}
 
 function send(res: ServerResponse, output: string[] | { name: string; args: object }) {
 	res.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -87,6 +93,9 @@ async function fixture(t: TestContext) {
 		let approved = false;
 		child.stdout.setEncoding('utf8').on('data', data => {
 			stdout += data;
+			if (options.onPrompt && stdout.endsWith('> ')) {
+				options.onPrompt(() => child.stdin.write('/exit\n'));
+			}
 			if (options.terminal && stdout.includes('Allow once?') && !approved) {
 				approved = true;
 				child.stdin.write('yes\n');
@@ -115,6 +124,24 @@ function events(result: Invocation, expected = 'ok', code = 0) {
 	return rows;
 }
 
+function queueWork(session: { id: string } & Record<string, unknown>): void {
+	session.taskGraph = {
+		schema: 2, objective: 'inspect', nodes: [{
+			id: 'work', title: 'Inspect', role: 'general-purpose', objective: 'inspect',
+			risk: 'read', status: 'queued', attempts: 1, runId: 'queued',
+			acceptance: [{ id: 'a1', description: 'inspected', check: 'evidence' }],
+		}],
+	};
+	session.runs = { queued: {
+		id: 'queued', status: 'queued', nodeId: 'work', rootSessionId: session.id,
+		kind: 'worker', attempt: 1, resume: 0, seq: 1, createdAt: 1, queuedAt: 1,
+	} };
+	session.inbox = [{
+		id: 'previous:accepted', runId: 'previous', at: 2, nodeId: 'work', title: 'Inspect',
+		role: 'general-purpose', kind: 'accepted', summary: 'unread',
+	}];
+}
+
 function files(root: string) {
 	return readdirSync(root, { recursive: true }).map(String).sort().map(name => {
 		const path = join(root, name);
@@ -135,8 +162,7 @@ test('config, model and session listings are offline and preserve queued work, a
 	assert.equal(first.filter(row => row.type === 'delta').map(row => row.text).join(''), 'hello');
 	const path = join(f.state, 'sessions', id + '.json');
 	const session = JSON.parse(readFileSync(path, 'utf8'));
-	session.runs = { queued: { id: 'queued', status: 'queued', nodeId: 'work', rootSessionId: id } };
-	session.orchestration = { notifications: [{ id: 'unread', message: 'pending', read: false }] };
+	queueWork(session);
 	writeFileSync(path, JSON.stringify(session));
 	for (const folder of ['attachments', 'checkpoints']) {
 		mkdirSync(join(f.state, folder), { recursive: true });
@@ -290,4 +316,41 @@ test('history and revoking trust do not depend on settings, and startup errors e
 	events(await f.run(['run', '--json', 'test']), 'error', 1);
 	events(await f.run(['run', '--json', '--cwd', 'missing', 'test']), 'error', 1);
 	assert.equal(f.calls.length, 1);
+});
+
+test('listing from a second process leaves a live writer, its queue and unread inbox alone', { skip: process.platform === 'win32' }, async t => {
+	const f = await fixture(t);
+	f.configure({ backgroundNotifications: true });
+	const id = events(await f.run(['run', '--json', 'history']))[0].sessionId;
+	const file = join(f.state, 'sessions', id + '.json');
+	const session = JSON.parse(readFileSync(file, 'utf8'));
+	queueWork(session);
+	writeFileSync(file, JSON.stringify(session));
+	for (const folder of ['attachments', 'checkpoints']) {
+		mkdirSync(join(f.state, folder), { recursive: true });
+		writeFileSync(join(f.state, folder, 'asset'), 'kept');
+	}
+	f.calls.length = 0;
+	let ready!: (close: () => void) => void;
+	const prompt = new Promise<() => void>(resolve => { ready = resolve; });
+	const active = f.run(['chat', '--trust', '--session', id], { terminal: true, onPrompt: ready });
+	const close = await Promise.race([prompt, active.then(result => assert.fail(result.stderr + result.stdout))]);
+	try {
+		const before = files(f.library);
+		const list = await f.run(['session', 'list', '--json', '--trust']);
+		assert.equal(JSON.parse(list.stdout)[0].id, id);
+		const other = join(f.root, 'other');
+		mkdirSync(other);
+		assert.deepEqual(JSON.parse((await f.run(['session', 'list', '--json', '--cwd', other])).stdout), []);
+		assert.deepEqual(files(f.library), before);
+		const denied = events(await f.run(['run', '--json', '--session', id, 'writing']), 'error', 1);
+		assert.match(denied.at(-1).text, /busy/);
+		assert.equal(readFileSync(file, 'utf8'), JSON.stringify(session));
+		assert.equal(f.calls.length, 0);
+	} finally {
+		close();
+		assert.equal((await active).code, 0);
+	}
+	assert.equal(f.calls.length, 0);
+	assert.equal((await f.run(['session', 'resume', '--json', id])).code, 0);
 });
