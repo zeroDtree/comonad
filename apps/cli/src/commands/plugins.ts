@@ -30,7 +30,8 @@ export async function plugins(workspace: string, args: string[], json: boolean):
 	if (!source || args.length !== 2 || (action !== 'install' && action !== 'uninstall')) {
 		throw new UsageError('Choose a bundled ID from comonad plugin list and use plugin install ID or plugin uninstall ID.');
 	}
-	const app = await startHarness(new NodeHost({ workspace, trust: false }));
+	const host = new NodeHost({ workspace, trust: false });
+	const app = await startHarness(host);
 	try {
 		const manager = app.ctx.plugins;
 		if (rows.some(row => row.id === id) && manager.installedDirOf(id) !== join(manager.library, id)) {
@@ -43,7 +44,8 @@ export async function plugins(workspace: string, args: string[], json: boolean):
 			}
 			const state = (await manager.install(source.dir, id)).find(item => item.id === id);
 			if (!state?.loaded) {
-				throw new Error('Could not load ' + id + '. Check the CLI plugin configuration.');
+				const problem = state?.error ?? 'Check the CLI plugin configuration.';
+				throw new Error(host.redactor.text('Could not load ' + id + '. ' + problem));
 			}
 		} else {
 			await manager.uninstall(id);

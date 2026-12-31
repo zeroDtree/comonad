@@ -109,8 +109,9 @@ color-coded list; pick a message to read it in full.
 
 ## DeepSeek Harness plugins
 
-The `harness` row redirects `@deepseek-ai/*` imports, so a plugin written for
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) loads as it is:
+The `harness` row supports [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+plugins that register tools or handle tool events. For example, a permission gate can intercept a
+command before execution.
 
 ```json
 { "id": "permission-gate", "name": "./permission-gate.mjs" }
@@ -132,11 +133,11 @@ export function apply(ctx: Context) {
 }
 ```
 
-Comonad implements the tool and policy half of the harness: `ctx.tools.register()` accepts both spec
-shapes, `@deepseek-ai/cordis` is the same context class, and the four waterfalls — `tools/pre-execute`,
-`tools/execute`, `tools/post-execute`, `tools/result` — use the harness payloads and decisions. The
-harness's agent and session internals are not implemented; a missing name resolves to an empty module
-and says so in the log.
+`ctx.tools.register()` accepts both tool formats. The four events `tools/pre-execute`, `tools/execute`,
+`tools/post-execute` and `tools/result` use the Harness payloads and decisions. Comonad shares its
+`cordis` and `schemastery` instances and supplies small helpers for `dsh-brand`, `dsh-tools` and
+`dsh-llm`. These are the only five exact package names redirected under `@deepseek-ai/`.
+Node resolves all other imports normally. Internal agent and session APIs are outside this contract.
 
 ## Hooks
 

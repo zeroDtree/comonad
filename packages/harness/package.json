@@ -5,7 +5,7 @@
 	"description": "Headless Comonad runtime, tool policies and session services.",
 	"license": "AGPL-3.0-only",
 	"engines": {
-		"node": ">=22.15.0"
+		"node": "^22.16.0 || >=24.0.0"
 	},
 	"main": "./dist/index.js",
 	"types": "./dist/index.d.ts",

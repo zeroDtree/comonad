@@ -48,6 +48,9 @@ export class SessionOwnership {
 			mkdirSync(this.dir, { recursive: true, mode: 0o700 });
 			const db = new sqlite.DatabaseSync(join(this.dir, '.ownership.sqlite'), { timeout: 2_000 });
 			try {
+				if (typeof db.isTransaction !== 'boolean') {
+					throw new SessionOwnershipError('Session transactions need Node 22.16+ or Node 24+.');
+				}
 				db.exec(`CREATE TABLE IF NOT EXISTS writers (
 					root TEXT PRIMARY KEY, generation TEXT NOT NULL, pid INTEGER NOT NULL, expires INTEGER NOT NULL
 				)`);

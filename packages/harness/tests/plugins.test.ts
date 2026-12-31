@@ -3,6 +3,7 @@ import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 import type { ToolCall } from '../src/lib/types';
 import { fsTools } from '../src/tools/fs';
 import { Context, Service } from 'cordis';
@@ -627,6 +628,28 @@ suite('Cordis kernel', () => {
 			assert.ok(existsSync(join(workspace, 'mine.js')), 'but the file it loaded is yours and stays');
 		} finally {
 			await kernel.dispose();
+		}
+	});
+
+	test('disposing one DSH row preserves another host and the last disposal unregisters aliases', async () => {
+		const first = await createTestKernel();
+		const second = await createTestKernel();
+		const caller = createRequire(join(second.root, 'caller.cjs'));
+		try {
+			const left = await first.ctx.plugin(harnessCompat);
+			const right = await second.ctx.plugin(harnessCompat);
+			assert.strictEqual(caller('@deepseek-ai/cordis').Service, Service);
+			await left.dispose();
+			assert.ok(harnessAliases().length > 0);
+			assert.ok(harnessAliases().every(row => row.cjs.startsWith(second.root)));
+			assert.strictEqual(caller('@deepseek-ai/dsh-tools').defineTool('test'), 'test');
+			assert.throws(() => caller('@deepseek-ai/unsupported-private-api'), /Cannot find module/);
+			await right.dispose();
+			assert.deepStrictEqual(harnessAliases(), []);
+			assert.throws(() => caller('@deepseek-ai/dsh-brand'), /Cannot find module/);
+		} finally {
+			await first.dispose();
+			await second.dispose();
 		}
 	});
 

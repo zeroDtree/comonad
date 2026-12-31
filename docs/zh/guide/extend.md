@@ -101,8 +101,8 @@ resolver 的完整示例。
 
 ## DeepSeek Harness 插件
 
-`harness` 行重定向 `@deepseek-ai/*` 导入，所以为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-写的插件可以原样加载：
+`harness` 行支持注册工具或处理工具事件的 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+插件。例如，以下插件会在执行前检查命令。
 
 ```json
 { "id": "permission-gate", "name": "./permission-gate.mjs" }
@@ -124,10 +124,11 @@ export function apply(ctx: Context) {
 }
 ```
 
-Comonad 实现了 harness 的工具与策略半边：`ctx.tools.register()` 接受两种 spec，`@deepseek-ai/cordis`
-就是同一个上下文类，四个瀑布 —— `tools/pre-execute`、`tools/execute`、`tools/post-execute`、
-`tools/result` —— 使用 harness 的载荷与决策。harness 的 agent/session 内部未实现；缺失的名字解析为
-空模块，并在日志中点名。
+`ctx.tools.register()` 接受两种工具定义。`tools/pre-execute`、`tools/execute`、`tools/post-execute`
+和 `tools/result` 四个事件沿用 Harness 的参数和决策格式。Comonad 共享自身的 `cordis` 和
+`schemastery` 实例，并为 `dsh-brand`、`dsh-tools` 和 `dsh-llm` 提供部分辅助函数。
+仅重定向 `@deepseek-ai/` 下这五个完整包名，其他导入由 Node 正常解析。
+兼容范围不包括 agent 和 session 的内部接口。
 
 ## Hooks
 
