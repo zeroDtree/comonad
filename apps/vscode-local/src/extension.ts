@@ -4,8 +4,10 @@ import { basename, dirname } from 'node:path';
 import type { ProviderEntry } from '@comonad/model';
 import { LocalKeys } from './model/keys';
 import { LocalModelHost } from './model/local-host';
-import { LocalModelSettings } from './model/settings';
-import { showModelSettings } from './model-panel';
+import { LocalModelSettings, LocalSettingsConflict } from './model/settings';
+import { refreshModelSettings, showModelSettings } from './model-panel';
+import { changeModelKey } from './key-prompt';
+import { endpointLabel } from './model-settings-protocol';
 import { notifyRemoteCatalogChanged, setCatalogNotifyLog } from './notify';
 import { RpcServer } from '@comonad/model-host';
 
@@ -18,6 +20,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	setCatalogNotifyLog((line) => output.appendLine(line));
 	const localSettings = new LocalModelSettings();
 	await localSettings.load();
+	const localKeys = new LocalKeys(context.secrets);
+	const host = new LocalModelHost(localSettings, localKeys);
 	// The file is the contract, not this panel: a hand edit or another window's save must reach the
 	// remote window too. The revision hash is what keeps the watcher from re-notifying our own write.
 	// A watcher that cannot be created must not take activation down with it; the remote still has
@@ -39,8 +43,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			reloadTimer = undefined;
 			void (async () => {
 				if (await localSettings.load()) {
+					host.runtime.invalidateCatalog();
 					notifyRemoteCatalogChanged(localSettings.revision());
 				}
+				refreshModelSettings();
 			})();
 		}, 150);
 	};
@@ -55,8 +61,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 			watcher?.dispose();
 		},
 	});
-	const localKeys = new LocalKeys(context.secrets);
-	const host = new LocalModelHost(localSettings, localKeys);
+	const manageKey = async (action: 'setKey' | 'forgetKey'): Promise<void> => {
+		const entry = await pickProvider(localSettings);
+		if (!entry) {
+			return;
+		}
+		try {
+			if (await changeModelKey(localSettings, host, entry, action)) {
+				host.runtime.invalidateCatalog();
+				notifyRemoteCatalogChanged(localSettings.revision());
+				refreshModelSettings();
+				const result = action === 'setKey' ? 'updated' : 'forgotten';
+				void vscode.window.showInformationMessage(`Comonad Local: key ${result} for ${entry.id}.`);
+			}
+		} catch (error) {
+			void vscode.window.showErrorMessage(error instanceof LocalSettingsConflict
+				? error.message : 'Check the provider URL and local SecretStorage, then try again.');
+		}
+	};
 	server = new RpcServer({
 		host,
 		localVersion: String(context.extension?.packageJSON?.version ?? '0.0.0'),
@@ -64,8 +86,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 	});
 	context.subscriptions.push(
 		vscode.commands.registerCommand('comonad.local.rpc', (request: unknown) => server!.handle(request)),
-		vscode.commands.registerCommand('comonad.local.openModelSettings', () => {
-			showModelSettings(context, localSettings, host);
+		vscode.commands.registerCommand('comonad.local.openModelSettings', (providerId?: unknown) => {
+			showModelSettings(context, localSettings, host, typeof providerId === 'string' ? providerId : undefined);
 		}),
 		vscode.commands.registerCommand('comonad.local.showStatus', () => {
 			const count = localSettings.entries().length;
@@ -73,32 +95,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				`Comonad Local is active. ${count} local provider${count === 1 ? '' : 's'} configured.`,
 			);
 		}),
-		vscode.commands.registerCommand('comonad.local.setModelKey', async () => {
-			const entry = await pickProvider(localSettings);
-			if (!entry) {
-				return;
-			}
-			await host.promptKey(entry.base, entry.id, entry.id, async ({ label }) => {
-				const answer = await vscode.window.showInputBox({
-					title: `Comonad Local: API key for ${label}`,
-					prompt: 'Stored in this machine’s VS Code SecretStorage.',
-					password: true,
-					ignoreFocusOut: true,
-				});
-				return answer;
-			});
-			notifyRemoteCatalogChanged(localSettings.revision());
-			void vscode.window.showInformationMessage(`Comonad Local: key updated for ${entry.id}.`);
-		}),
-		vscode.commands.registerCommand('comonad.local.forgetModelKey', async () => {
-			const entry = await pickProvider(localSettings);
-			if (!entry) {
-				return;
-			}
-			await host.forgetKey(entry.base, entry.id);
-			notifyRemoteCatalogChanged(localSettings.revision());
-			void vscode.window.showInformationMessage(`Comonad Local: key forgotten for ${entry.id}.`);
-		}),
+		vscode.commands.registerCommand('comonad.local.setModelKey', () => manageKey('setKey')),
+		vscode.commands.registerCommand('comonad.local.forgetModelKey', () => manageKey('forgetKey')),
 	);
 	status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 40);
 	status.name = 'Comonad Local';
@@ -117,7 +115,7 @@ async function pickProvider(settings: LocalModelSettings): Promise<ProviderEntry
 		return undefined;
 	}
 	const picked = await vscode.window.showQuickPick(
-		entries.map((entry) => ({ label: entry.id, description: `${entry.base} · ${entry.model ?? ''}`, entry })),
+		entries.map((entry) => ({ label: entry.id, description: `${endpointLabel(entry.base)} · ${entry.model ?? ''}`, entry })),
 		{ title: 'Comonad Local provider', ignoreFocusOut: true },
 	);
 	return picked?.entry;

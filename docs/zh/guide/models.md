@@ -1,26 +1,33 @@
 # 模型
 
-Comonad 默认不配置任何 provider。
-第一次聊天前，在 **Settings → Models** 添加一个。
-预设只填入 base URL 和默认密钥来源；添加之后才会产生 provider 条目。
-
-workspace 扩展负责 **远程** provider。
-**Comonad Local Model Host** 负责显示 VS Code 窗口的那台电脑上的 **本地** provider。
-模型菜单会合并两边的目录。
+Comonad 初始没有配置任何 provider。**工作区扩展**在打开工作区的宿主上运行远程模型，
+**Comonad Local** 在显示 VS Code 窗口的电脑上运行本地模型。聊天菜单会合并两边的模型目录。
 
 ## 添加 provider
 
-1. 打开 **Settings → Models**。
-2. 添加一个预设，或添加基于 OpenAI Chat Completions、Anthropic Messages 或 Gemini 的自定义端点。
-3. 点击 provider 行，编辑 base URL、默认模型、wire 和密钥。原始 JSON 留在 Advanced。
-4. 保存 API key，或让 `keyEnv` 指向环境变量。
-5. 用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天。
+1. 打开 **Settings → Models**，选择 **User** 或受信任的 **Workspace**，点 **Add provider…**。
+   聊天中的 **Configure model**、**Model → Configure a provider…** 和命令
+   **Comonad: Configure Model Provider** 也会打开同一个向导。
+2. 选择在哪里发起模型请求。选 **Comonad Local** 会打开[本地设置](#本地桥接)。
+   选工作区宿主时，先核对标题里的保存范围，再选预设或兼容 OpenAI Chat Completions、Anthropic Messages 或 Gemini 的自定义端点。
+3. 核对 provider ID 和 base URL。可在密码框输入密钥、使用已配置的环境变量，或稍后再补密钥。
+   选择 provider 的 **Default model**。如果获取列表失败，可手填模型 ID。
+   只指定 provider ID 时会用它的默认模型，仍可选择其他模型。
+4. 确认模型用在哪些聊天。**Save provider only** 保留当前选择，`auto` 仍可能选中新 provider。
+   若有 **Use only in this chat**，可只改当前聊天的模型。
+   **Set as the User default** 或 **Set as the Workspace default** 会影响继承该默认值的聊天。
+   provider 本身保存在向导所示的文件中。
+5. 用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开聊天，核对选择后发送提示词。
+   成功获取模型列表不代表聊天请求已经成功。
 
-远程 provider 也可以用 **Comonad: Configure Model Provider** 添加。
-本地 provider 用 **Comonad Local: Open Model Settings** 添加。
+## 编辑 provider 或密钥
 
-provider 的 **Default model** 只在选中该 provider 且没有显式模型时使用。
-它不会隐藏该 provider 的其他模型。
+在 **Settings → Models** 打开 provider 行，核对宿主、作用域和端点后再点 **Set key** 或 **Forget key**。
+如果改过 URL，先保存或放弃修改。取消密码输入或留空会保留原密钥。
+确认 **Forget key** 会影响同一作用域下共用该端点的 provider。其他来源的密钥仍可能生效。
+
+**Refresh** 刷新模型列表。**Advanced · Provider JSON and status** 显示当前层的 JSON 及实际生效的 provider 状态。
+若要给摘要等后台任务单独指定模型，依次选 provider 和模型，再点 **Save routing**。未设置的路由沿用聊天模型。
 
 ## 预设
 
@@ -45,7 +52,7 @@ provider 的 **Default model** 只在选中该 provider 且没有显式模型时
 - Qwen 也支持 workspace 地区 base。
 - OpenRouter 的模型 ID 含 `/`，也可能含 `:` 后缀。
 - GLM-5.3 与 GLM-5.4 始终思考。`/models` 不可用时使用内置 catalog。
-- OpenAI 与 Anthropic 没有默认 `keyEnv`；setup 流程保存密钥。
+- OpenAI 与 Anthropic 没有默认 `keyEnv`。可在向导中填写环境变量名，或将密钥保存在 VS Code。
 
 provider 相关设置键见[设置](/zh/reference/settings#模型)。
 
@@ -72,7 +79,7 @@ provider 条目上的 `"wire"` 可为自定义网关钉死一条 wire。
 | `local/<provider>[:<model>]` | 你的电脑，经 Comonad Local Model Host |
 | `remote/<provider>[:<model>]` | workspace 宿主 |
 | 裸 `provider[:model]` | 远程宿主 |
-| `auto` | 先选 key-ready 的本地 provider，再选 key-ready 的远程 provider |
+| `auto` | 优先选择密钥可用的本地模型，其次为本地列表首项。没有本地模型时使用工作区宿主 |
 
 没有 provider 时，`auto` 不可运行。
 
@@ -88,9 +95,13 @@ provider 条目上的 `"wire"` 可为自定义网关钉死一条 wire。
 
 ## 本地桥接
 
-本地桥接是一份 lease。
-使用会刷新它。
-空闲窗口、笔记本休眠或本地 extension host 重启之后，下一次模型调用会重连。
+在 **Settings → Models → Local providers** 中点一行即可编辑对应的本地 provider，
+也可运行 **Comonad Local: Open Model Settings**。多个环境变量名按优先顺序填写，用逗号分隔。
+点 **List models** 获取建议，用 `↑`、`↓` 和 `Enter` 选择，也可手填 ID。
+关闭本地设置标签页前请保存。保存失败时草稿会保留，按提示修正后重试即可。
+
+已选的本地模型仍由本机处理。未安装 Comonad Local 或版本不兼容时，聊天会提供 **Find extension** 或
+**Check for updates**。电脑休眠或宿主重启后，下一次模型调用会尝试重连。
 
 如果 Models 页报告断开：
 

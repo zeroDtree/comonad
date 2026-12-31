@@ -34,9 +34,10 @@ statistics is left off the line rather than shown as `0 (0%)`.
 
 ## The context card
 
-The ring at the bottom-right of the input box, left of **Generate**, is the context share: an arc that
-fills with the share of the window the last request used. Hovering it shows a tip such as
-`Show context usage · 12% · 119K / 1M`; clicking it opens the **Context usage** card above the composer.
+The ring beside the send controls shows how much of the window the last request used.
+Select it to open **Context usage**. In an active chat, **Adjust compaction…** jumps to
+**Settings → Session → Agent → Summarize headroom**. Use **Keep after summarizing** below it
+to change how much recent history that chat retains. Press `Esc` in the card to return to the ring.
 
 The card's rows use the Prompts tab's block names — Identity, Tools, Work modes, Instructions, Memory, Skills,
 Orchestration — plus Runtime (the per-turn state snapshots the history carries), Tool definitions, MCP
@@ -111,11 +112,10 @@ the recent tail; the summary is always included, so it cannot be filtered away:
 The **Display** setting (Settings → UI → Display) only changes what you see; Context changes what
 the model receives.
 
-**Settings → Prompts → Messages** shows the assembled message sequence for the active chat as a
-color-coded list: the system prompt, any compressed summary, runtime snapshots and the model-visible
-history in send order. Pick a message to read its full prompt. It is a preview before automatic
-compaction and tool-output trimming, so a request at the window limit may be shortened when it is
-sent.
+**Settings → Prompts → Preview this chat** shows the messages assembled from saved settings
+in send order. Pick one to inspect its text. Attachments show metadata only. Saving a template
+refreshes this read-only preview. Use **Refresh** to update it after the chat changes.
+Automatic compaction and tool-output trimming can shorten the final request.
 
 ## References and attachments
 

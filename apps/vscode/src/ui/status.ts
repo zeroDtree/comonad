@@ -3,6 +3,7 @@ import {
 	APPROVAL_LABELS,
 	APPROVAL_RESPONSE_LABELS,
 	type Config,
+	defaultWriteScope,
 	MODE_LABELS,
 	PRESET_LABELS,
 	presetPolicy,
@@ -38,10 +39,52 @@ export function controls(ctx: Context): void {
 	registerCommand(ctx, 'comonad.pickApprovalResponse', () => pickApprovalResponse(ctx));
 	registerCommand(ctx, 'comonad.pickSandboxMode', () => pickSandboxMode(ctx));
 	registerCommand(ctx, 'comonad.toggleNetwork', async () => {
-		await ctx.settings.applyPolicy({ network: !ctx.settings.get().network });
+		const network = !ctx.settings.get().network;
+		const picker = policyPicker(ctx, 'Network access', ['network']);
+		const picked = await vscode.window.showQuickPick(
+			[{ label: network ? 'Turn on network access' : 'Turn off network access' }],
+			picker.options,
+		);
+		if (picked) {
+			await picker.apply({ network });
+		}
 	});
 }
-controls.inject = ['settings'];
+controls.inject = ['settings', 'host'];
+
+type PolicyPatch = Parameters<Context['settings']['applyPolicy']>[0];
+
+/** Palette commands change inherited defaults. A preset can span both files. */
+function policyPicker(ctx: Context, label: string, keys: (keyof PolicyPatch)[]) {
+	const directory = ctx.settings.workspace();
+	const current = ctx.settings.get();
+	const { workspace } = ctx.host.layers();
+	const targets = keys.map(key => defaultWriteScope(key, workspace));
+	const mixed = new Set(targets).size > 1;
+	const destination = mixed ? 'User and Workspace' : targets[0] === 'workspace' ? 'Workspace' : 'User';
+	const owners = (scope: string) => keys
+		.filter((_, i) => targets[i] === scope)
+		.map(key => key === 'approvalResponse' ? 'approval response' : key === 'sandboxMode' ? 'sandbox' : key)
+		.join(', ');
+	return {
+		options: {
+			title: `Comonad · ${label} · ${destination} defaults`,
+			placeHolder: mixed
+				? `User: ${owners('user')} · Workspace: ${owners('workspace')} · Chat overrides are kept.`
+				: 'Applies next turn to chats that inherit this setting. Chat overrides are kept.',
+			ignoreFocusOut: true,
+		},
+		async apply(patch: PolicyPatch) {
+			const now = ctx.settings.get();
+			const latest = ctx.host.layers().workspace;
+			if (keys.some((key, i) => targets[i] !== defaultWriteScope(key, latest) || current[key] !== now[key]) ||
+				(targets.includes('workspace') && (!ctx.settings.trusted() || directory !== ctx.settings.workspace()))) {
+				throw new Error('The defaults changed while the picker was open. Reopen it to review the new settings.');
+			}
+			await ctx.settings.applyPolicy(patch, mixed ? undefined : targets[0]);
+		},
+	};
+}
 
 export async function pickPreset(ctx: Context): Promise<void> {
 	const current = ctx.settings.get();
@@ -53,12 +96,13 @@ export async function pickPreset(ctx: Context): Promise<void> {
 			detail: label.split(' — ')[1] ?? '',
 			name,
 		}));
-	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad preset', ignoreFocusOut: true });
+	const picker = policyPicker(ctx, 'Preset', ['mode', 'approval', 'approvalResponse', 'network', 'sandboxMode']);
+	const picked = await vscode.window.showQuickPick(items, picker.options);
 	if (!picked) {
 		return;
 	}
 	const policy = presetPolicy(picked.name);
-	await ctx.settings.applyPolicy({
+	await picker.apply({
 		mode: policy.workMode,
 		approval: policy.approval,
 		approvalResponse: policy.approvalResponse,
@@ -74,9 +118,10 @@ export async function pickMode(ctx: Context): Promise<void> {
 		detail: label.split(' — ')[1] ?? '',
 		name,
 	}));
-	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad work mode', ignoreFocusOut: true });
+	const picker = policyPicker(ctx, 'Work mode', ['mode']);
+	const picked = await vscode.window.showQuickPick(items, picker.options);
 	if (picked) {
-		await ctx.settings.applyPolicy({ mode: picked.name });
+		await picker.apply({ mode: picked.name });
 	}
 }
 
@@ -87,9 +132,10 @@ export async function pickApproval(ctx: Context): Promise<void> {
 		detail: label.split(' — ')[1] ?? '',
 		name,
 	}));
-	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad tool approval policy', ignoreFocusOut: true });
+	const picker = policyPicker(ctx, 'Tool approval policy', ['approval']);
+	const picked = await vscode.window.showQuickPick(items, picker.options);
 	if (picked) {
-		await ctx.settings.applyPolicy({ approval: picked.name });
+		await picker.apply({ approval: picked.name });
 	}
 }
 
@@ -100,9 +146,10 @@ export async function pickApprovalResponse(ctx: Context): Promise<void> {
 		detail: label.split(' — ')[1] ?? '',
 		name,
 	}));
-	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad approval response policy', ignoreFocusOut: true });
+	const picker = policyPicker(ctx, 'Approval response policy', ['approvalResponse']);
+	const picked = await vscode.window.showQuickPick(items, picker.options);
 	if (picked) {
-		await ctx.settings.applyPolicy({ approvalResponse: picked.name });
+		await picker.apply({ approvalResponse: picked.name });
 	}
 }
 
@@ -118,8 +165,9 @@ export async function pickSandboxMode(ctx: Context): Promise<void> {
 			unavailable,
 		};
 	});
-	const picked = await vscode.window.showQuickPick(items, { title: 'Comonad sandbox mode', ignoreFocusOut: true });
+	const picker = policyPicker(ctx, 'Sandbox mode', ['sandboxMode']);
+	const picked = await vscode.window.showQuickPick(items, picker.options);
 	if (picked && !picked.unavailable) {
-		await ctx.settings.applyPolicy({ sandboxMode: picked.name });
+		await picker.apply({ sandboxMode: picked.name });
 	}
 }

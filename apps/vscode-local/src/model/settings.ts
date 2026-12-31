@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { MODEL_DEFINITIONS, providerLabel } from '@comonad/model-host';
 import type { AuthScheme, ProviderEntry } from '@comonad/model';
 
@@ -24,6 +25,7 @@ export interface LocalProviderDraft {
 	headers?: Record<string, string>;
 	options?: Record<string, unknown>;
 	retry?: Record<string, unknown>;
+	timeouts?: ProviderEntry['timeouts'];
 	fallback?: string[];
 	models?: Record<string, unknown>;
 	modelRules?: { prefix?: string; skip?: string };
@@ -38,6 +40,12 @@ export interface ProviderValidation {
 	errors: string[];
 }
 
+export class LocalSettingsConflict extends Error {
+	constructor() {
+		super('This provider changed on disk. Reload before editing it again.');
+	}
+}
+
 function object(value: unknown): Record<string, unknown> | undefined {
 	return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -47,13 +55,8 @@ function stringMap(value: unknown): Record<string, string> | undefined {
 	if (!source) {
 		return undefined;
 	}
-	const out: Record<string, string> = {};
-	for (const [key, row] of Object.entries(source)) {
-		if (typeof row === 'string') {
-			out[key] = row;
-		}
-	}
-	return Object.keys(out).length ? out : undefined;
+	return Object.values(source).every(row => typeof row === 'string')
+		? source as Record<string, string> : undefined;
 }
 
 function sanitizeProvider(id: string, raw: unknown): ProviderEntry | undefined {
@@ -84,7 +87,7 @@ function sanitizeProvider(id: string, raw: unknown): ProviderEntry | undefined {
 			entry[field] = value[field] as string;
 		}
 	}
-	for (const field of ['auth', 'headers', 'options', 'retry', 'models', 'modelRules', 'fallback'] as const) {
+	for (const field of ['auth', 'headers', 'options', 'retry', 'timeouts', 'models', 'modelRules', 'fallback'] as const) {
 		if (value[field] !== undefined) {
 			(entry as unknown as Record<string, unknown>)[field] = value[field];
 		}
@@ -99,6 +102,7 @@ export class LocalModelSettings {
 	/** A hash of the last loaded provider set; the watcher and a save collapse into one notify. */
 	private revisionValue = '';
 	private pending: Promise<void> = Promise.resolve();
+	private unreadable = false;
 
 	constructor(path = join(process.env.COMONAD_HOME?.trim() || homedir(), '.comonad-local', 'settings.json')) {
 		this.path = path;
@@ -135,8 +139,13 @@ export class LocalModelSettings {
 		return this.serialize(async () => {
 			// Keep activation and watcher reloads available while a user repairs the file.
 			const doc = await this.document().catch(() => undefined);
+			this.unreadable = !doc;
 			return this.apply(object(doc?.providers) ?? {});
 		});
+	}
+
+	get loadFailed(): boolean {
+		return this.unreadable;
 	}
 
 	private apply(raw: Record<string, unknown>): boolean {
@@ -175,7 +184,18 @@ export class LocalModelSettings {
 	}
 
 	provider(id: string): ProviderEntry | undefined {
-		return this.rawValue[id];
+		return Object.hasOwn(this.rawValue, id) ? this.rawValue[id] : undefined;
+	}
+
+	/** Re-read immediately before a native key operation, including after an open prompt. */
+	assertEndpoint(entry: ProviderEntry): Promise<void> {
+		return this.serialize(async () => {
+			const providers = object((await this.document()).providers) ?? {};
+			const matches = Object.keys(providers).filter(key => key.trim().toLowerCase() === entry.id);
+			if (matches.length !== 1 || sanitizeProvider(entry.id, providers[matches[0]])?.base !== entry.base) {
+				throw new LocalSettingsConflict();
+			}
+		});
 	}
 
 	async save(providers: Record<string, ProviderEntry>): Promise<void> {
@@ -190,27 +210,40 @@ export class LocalModelSettings {
 		await this.write(() => clean);
 	}
 
-	async saveOne(entry: ProviderEntry): Promise<void> {
+	/** For panel edits, null requires a new row and a snapshot requires an unchanged row. */
+	async saveOne(entry: ProviderEntry, expected?: ProviderEntry | null): Promise<void> {
 		const validation = this.validate({ ...entry, id: entry.id });
 		if (!validation.entry) {
 			throw new Error(validation.errors.join('; '));
 		}
-		await this.replaceRow(validation.entry.id, validation.entry);
+		await this.replaceRow(validation.entry.id, validation.entry, expected);
 	}
 
-	delete(id: string): Promise<void> {
-		return this.replaceRow(id.trim().toLowerCase());
+	delete(id: string, expected?: ProviderEntry): Promise<void> {
+		return this.replaceRow(id.trim().toLowerCase(), undefined, expected);
 	}
 
-	private replaceRow(id: string, entry?: ProviderEntry): Promise<void> {
+	private replaceRow(id: string, entry?: ProviderEntry, expected?: ProviderEntry | null): Promise<void> {
 		return this.write(providers => {
-			for (const key of Object.keys(providers)) {
-				if (key.trim().toLowerCase() === id) {
-					delete providers[key];
+			const matches = Object.keys(providers).filter(key => key.trim().toLowerCase() === id);
+			const previous = matches.length ? object(providers[matches[0]]) : undefined;
+			const current = sanitizeProvider(id, previous);
+			if (expected !== undefined) {
+				if (expected === null ? matches.length > 0 : matches.length !== 1 || !isDeepStrictEqual(current, expected)) {
+					throw new LocalSettingsConflict();
 				}
 			}
+			for (const key of matches) {
+				delete providers[key];
+			}
 			if (entry) {
-				providers[id] = entry;
+				// Keep future/hand-written fields that this editor does not own.
+				const extra = { ...previous };
+				for (const key of Object.keys(current ?? {})) {
+					delete extra[key];
+				}
+				delete extra.origin;
+				providers[id] = { ...extra, ...entry };
 			}
 			return providers;
 		});
@@ -242,23 +275,27 @@ export class LocalModelSettings {
 		const definitionId = typeof value.provider === 'string' ? value.provider : id;
 		const definition = DEFINITIONS.get(definitionId);
 		if (!definition) {
-			errors.push(`unknown provider definition "${definitionId}"`);
+			errors.push('provider definition is unknown');
 		}
 		if (typeof value.wire === 'string' && value.wire && !WIRES.has(value.wire)) {
-			errors.push(`unknown wire "${value.wire}"`);
+			errors.push('wire protocol is unknown');
 		} else if (typeof value.wire === 'string' && value.wire && definition && !definition.wires[value.wire]) {
-			errors.push(`provider "${definitionId}" declares no wire "${value.wire}"`);
+			errors.push('wire protocol is unavailable for this provider');
 		}
 		let keyEnv: string | string[] | null | undefined;
 		if (value.keyEnv === null || value.keyEnv === undefined) {
 			keyEnv = value.keyEnv as null | undefined;
 		} else if (typeof value.keyEnv === 'string') {
-			keyEnv = value.keyEnv.trim() || null;
+			const names = value.keyEnv.split(',').map(name => name.trim()).filter(Boolean);
+			keyEnv = names.length > 1 ? names : names[0] || null;
 		} else if (Array.isArray(value.keyEnv) && value.keyEnv.every((name) => typeof name === 'string')) {
 			const names = value.keyEnv.map((name) => name.trim()).filter(Boolean);
-			keyEnv = names.length ? names : null;
+			keyEnv = names;
 		} else {
 			errors.push('keyEnv must be a string, an array of strings, or null');
+		}
+		if (keyEnv && (Array.isArray(keyEnv) ? keyEnv : [keyEnv]).some(name => /[\s=,\0]/.test(name))) {
+			errors.push('keyEnv accepts variable names only. Separate names with commas.');
 		}
 		if (value.keySource !== undefined && value.keySource !== 'keychain' && value.keySource !== 'env') {
 			errors.push('keySource must be keychain or env');
@@ -272,21 +309,31 @@ export class LocalModelSettings {
 		if (value.headers !== undefined && !headers) {
 			errors.push('headers must be an object of string values');
 		}
-		const jsonFields = ['options', 'retry', 'models'] as const;
+		const jsonFields = ['options', 'retry', 'timeouts', 'models'] as const;
 		for (const field of jsonFields) {
 			if (value[field] !== undefined && !object(value[field])) {
 				errors.push(`${field} must be an object`);
 			}
 		}
+		const timeouts = object(value.timeouts);
+		for (const field of ['connectMs', 'idleMs', 'progressMs']) {
+			const ms = timeouts?.[field];
+			if (ms !== undefined && (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)) {
+				errors.push(`timeouts.${field} must be a non-negative number in milliseconds`);
+			}
+		}
 		const fallback = Array.isArray(value.fallback)
 			? value.fallback.filter((item): item is string => typeof item === 'string').map((item) => item.replace(/^local\//, ''))
 			: undefined;
-		if (value.fallback !== undefined && !Array.isArray(value.fallback)) {
+		if (value.fallback !== undefined && (!Array.isArray(value.fallback) || fallback?.length !== value.fallback.length)) {
 			errors.push('fallback must be an array of provider ids');
 		}
 		const modelRules = object(value.modelRules);
 		if (value.modelRules !== undefined && !modelRules) {
 			errors.push('modelRules must be an object');
+		}
+		if (modelRules?.prefix !== undefined && typeof modelRules.prefix !== 'string') {
+			errors.push('modelRules.prefix must be a string');
 		}
 		if (modelRules?.skip !== undefined) {
 			if (typeof modelRules.skip !== 'string') {
@@ -323,9 +370,10 @@ export class LocalModelSettings {
 			...(headers ? { headers } : {}),
 			...(object(value.options) ? { options: value.options as never } : {}),
 			...(object(value.retry) ? { retry: value.retry as never } : {}),
-			...(fallback?.length ? { fallback } : {}),
+			...(object(value.timeouts) ? { timeouts: value.timeouts as ProviderEntry['timeouts'] } : {}),
+			...(fallback ? { fallback } : {}),
 			...(object(value.models) ? { models: value.models as never } : {}),
-			...(modelRules ? { modelRules: { ...(typeof modelRules.prefix === 'string' ? { prefix: modelRules.prefix } : {}), ...(typeof modelRules.skip === 'string' ? { skip: modelRules.skip } : {}) } } : {}),
+			...(modelRules ? { modelRules: modelRules as ProviderEntry['modelRules'] } : {}),
 			...(auth ? { auth: auth as never } : {}),
 		};
 		return { entry, errors: [] };
@@ -352,6 +400,7 @@ export class LocalModelSettings {
 			} finally {
 				await rm(temp, { force: true });
 			}
+			this.unreadable = false;
 			this.apply(providers);
 		});
 	}

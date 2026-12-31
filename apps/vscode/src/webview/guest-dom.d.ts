@@ -15,7 +15,7 @@ interface Element {
 	type: string;
 	tabIndex: number;
 	inert: boolean;
-	focus(): void;
+	focus(options?: FocusOptions): void;
 	click(): void;
 }
 

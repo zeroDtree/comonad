@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { providerSecretKey, type KeyProvider } from '@comonad/model';
+import type { LocalKeyStatus } from '../model-settings-protocol';
+export type { LocalKeyStatus } from '../model-settings-protocol';
 
 export interface SecretStorageLike {
 	get(key: string): PromiseLike<string | undefined>;
 	store(key: string, value: string): PromiseLike<void>;
 	delete(key: string): PromiseLike<void>;
-}
-
-export interface LocalKeyStatus {
-	stored: boolean;
-	source: 'stored' | 'env' | 'none';
-	envName?: string;
-	preferred: 'keychain' | 'env';
 }
 
 export type LocalKeyPrompt = (input: { providerId: string; label: string }) => Promise<string | undefined>;
@@ -34,7 +29,7 @@ export class LocalKeys implements KeyProvider {
 	}
 
 	async status(base: string, keyEnv: readonly string[], preferred: 'keychain' | 'env'): Promise<LocalKeyStatus> {
-		const stored = Boolean(await this.secrets.get(providerSecretKey(base)));
+		const stored = Boolean((await this.secrets.get(providerSecretKey(base)))?.trim());
 		const env = this.envValue(keyEnv);
 		const fromEnv = Boolean(env.value);
 		const useEnv = preferred === 'env';
@@ -59,14 +54,9 @@ export class LocalKeys implements KeyProvider {
 		preferred: 'keychain' | 'env';
 	}, prompt: LocalKeyPrompt): Promise<LocalKeyStatus> {
 		const value = await prompt({ providerId: input.providerId, label: input.label });
-		if (value === undefined) {
-			return this.status(input.base, input.keyEnv, input.preferred);
-		}
-		const id = providerSecretKey(input.base);
-		if (value) {
-			await this.secrets.store(id, value);
-		} else {
-			await this.secrets.delete(id);
+		// A cancelled or empty prompt must never turn into a destructive operation.
+		if (value?.trim()) {
+			await this.secrets.store(providerSecretKey(input.base), value.trim());
 		}
 		return this.status(input.base, input.keyEnv, input.preferred);
 	}

@@ -4,18 +4,22 @@
  * Payload fields stay open where the host already treats them as records.
  */
 
+/** A blank workspace is a real target too. Never silently retarget a delayed message. */
+type ChatTarget = { sessionId: string | null };
+type PromptTarget = ChatTarget & { requestId: string };
+
 export type ChatGuestMessage =
 	| { type: 'ready' }
 	| { type: 'resync' }
 	| { type: 'quiet-dismiss'; sessionId?: string; id?: string }
 	| { type: 'focusState'; focused?: boolean }
-	| { type: 'send'; text?: string; references?: unknown; referenceSpans?: unknown; attachments?: unknown }
+	| (PromptTarget & { type: 'send'; text?: string; references?: unknown; referenceSpans?: unknown; attachments?: unknown })
 	| { type: 'attachment'; id?: string }
 	| { type: 'stop'; sessionId?: string }
 	| { type: 'stopTasks'; tasks?: unknown; sessionId?: string; all?: boolean }
 	| { type: 'resumeTask'; id?: string; sessionId?: string }
-	| { type: 'approve'; id?: string; decision?: string }
-	| { type: 'answer'; id?: string; answers?: unknown; manual?: unknown }
+	| { type: 'approve'; id?: string; decision?: string; sessionId: string }
+	| { type: 'answer'; id?: string; answers?: unknown; manual?: unknown; sessionId: string }
 	| { type: 'newSession' }
 	| { type: 'resetTodos'; sessionId?: string }
 	| { type: 'switchSession'; id?: string }
@@ -23,6 +27,8 @@ export type ChatGuestMessage =
 	| { type: 'deleteSession'; id?: string }
 	| { type: 'forkSession'; id?: string }
 	| { type: 'reconnectLocal' }
+	| { type: 'openLocalModels'; id?: string }
+	| { type: 'showLocalExtension' }
 	| { type: 'setHistoryScope'; scope?: string }
 	| { type: 'openSubagent'; id?: string }
 	| { type: 'closeSubagent' }
@@ -32,31 +38,39 @@ export type ChatGuestMessage =
 	| { type: 'loadOlder'; before?: number; sessionId?: string }
 	| { type: 'rebuildSummary'; sessionId?: string }
 	| { type: 'mentionQuery'; id?: string; kind?: string; query?: string }
-	| { type: 'openSettings' }
-	| { type: 'configureModel' }
-	| { type: 'resume' }
+	| { type: 'openSettings'; scope?: 'user' | 'workspace' | 'session'; sessionId?: string | null; tab?: string; field?: string; providerId?: string }
+	| { type: 'configureModel'; sessionId?: string | null }
+	| { type: 'resume'; sessionId: string; pauseId: string }
 	| { type: 'openUrl'; url?: string }
 	| { type: 'openReference'; reference?: unknown; path?: string; kind?: string; start?: number; end?: number; sessionId?: string }
 	| { type: 'openPastedText'; id?: string; sessionId?: string; turn?: number; index?: number }
 	| { type: 'copy'; text?: string }
-	| { type: 'fork'; turn?: number }
-	| { type: 'regenerate'; turn?: number }
-	| { type: 'editPrompt'; turn?: number; text?: string; restoreFiles?: boolean; references?: unknown; referenceSpans?: unknown }
+	| (ChatTarget & { type: 'fork'; turn?: number })
+	| (ChatTarget & { type: 'regenerate'; turn?: number })
+	| (ChatTarget & { type: 'editPrompt'; turn?: number; text?: string; restoreFiles?: boolean; references?: unknown; referenceSpans?: unknown })
 	| { type: 'deleteMessages'; sessionId?: string; turn?: number }
-	| { type: 'generate'; trigger?: string; text?: string }
-	| { type: 'setSwipe'; turn?: number; index?: number }
-	| { type: 'setMode'; mode?: string }
+	| (PromptTarget & { type: 'generate'; trigger?: string; text?: string })
+	| (ChatTarget & { type: 'setSwipe'; turn?: number; index?: number })
+	| (ChatTarget & { type: 'setMode'; mode?: string })
 	| { type: 'previewPlan'; name?: string; relative?: string; sessionId?: string; model?: string; mode?: string }
 	| { type: 'buildPlan'; name?: string; relative?: string; sessionId?: string; model?: string; mode?: string }
-	| { type: 'setApproval'; approval?: string }
-	| { type: 'setSandboxMode'; sandboxMode?: string }
-	| { type: 'setReasoningEffort'; effort?: string }
-	| { type: 'setContextWindow'; window?: number }
-	| { type: 'setModel'; model?: string }
-	| { type: 'review' }
-	| { type: 'keepAll' }
-	| { type: 'undoAll' }
-	| { type: 'openFile'; path?: string };
+	| (ChatTarget & { type: 'setApproval'; approval?: string })
+	| (ChatTarget & { type: 'setSandboxMode'; sandboxMode?: string })
+	| (ChatTarget & { type: 'setReasoningEffort'; effort?: string })
+	| (ChatTarget & { type: 'setContextWindow'; window?: number })
+	| (ChatTarget & { type: 'setModel'; model?: string })
+	| (ChatTarget & { type: 'review' })
+	| (ChatTarget & { type: 'keepAll' })
+	| (ChatTarget & { type: 'undoAll' })
+	| (ChatTarget & { type: 'openFile'; path?: string });
+
+export interface ModelSetup {
+	action: 'configure' | 'switch' | 'local-key' | 'remote-key' | 'reconnect' | 'wait' | 'extension' | 'settings';
+	hint: string;
+	label: string;
+	providerId?: string;
+	scope?: 'workspace' | 'user';
+}
 
 export type ChatHostMessage = {
 	type: string;

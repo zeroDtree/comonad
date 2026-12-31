@@ -342,6 +342,8 @@ export type ApprovalDecision = 'allow' | 'always' | 'deny';
 export interface ApprovalRequest {
 	calls: ToolCall[];
 	reason: string;
+	/** Only offered by gates that can save this exact rule. Call numbers are one-based. */
+	remember?: { rule: string; callNumbers: number[] };
 	/** The turn's cancellation: an aborted request resolves deny. */
 	signal: AbortSignal;
 	/** The chat that owns the request; a surface shows the card only for that chat. */

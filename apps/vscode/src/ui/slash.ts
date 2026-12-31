@@ -14,10 +14,56 @@ import {
 	SANDBOX_LABELS,
 	sandboxStatus,
 	userSkills,
+	workspaceFirstScope,
 } from '@comonad/harness/host';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 import { isPriced } from '@comonad/model';
+
+const resuming = new WeakSet<object>();
+
+/** Both the palette and /resume must bind a retry to exactly the pause being confirmed. */
+export async function resumeActiveTurn(ctx: Context): Promise<string | undefined> {
+	const session = ctx.sessions.active();
+	if (!session) {
+		return 'No active session.';
+	}
+	const { cursor, id } = session;
+	const pause = ctx.agent.pausedTurn(session);
+	if (!cursor || !pause) {
+		return 'This chat has no suspended turn.';
+	}
+	if (ctx.agent.isRunning(id) || resuming.has(cursor)) {
+		return 'This turn is already being resumed.';
+	}
+	resuming.add(cursor);
+	try {
+		if (pause.kind === 'model' && pause.outcome === 'unknown') {
+			const title = session.title.length > 42 ? session.title.slice(0, 42) + '…' : session.title;
+			const choice = await vscode.window.showWarningMessage(
+				`Retry the request in “${title}”?`,
+				{ modal: true, detail: 'The outcome is unknown. The model may have received the original request. Retrying could send it twice.' },
+				'Retry request',
+			);
+			const current = ctx.sessions.active();
+			if (current?.id !== id) {
+				return;
+			}
+			const latest = ctx.agent.pausedTurn(current);
+			if (current.cursor !== cursor || latest?.kind !== 'model' || latest.outcome !== 'unknown' || ctx.agent.isRunning(id)) {
+				return 'The suspended turn changed. Review it before retrying.';
+			}
+			if (choice !== 'Retry request') {
+				return 'Retry cancelled. The turn is still paused.';
+			}
+		}
+		// Tool approvals keep their own gate in agent.resume. Never relay an old answer to a new chat.
+		const result = await ctx.agent.resume(id);
+		return ctx.sessions.active()?.id === id ? result.text : undefined;
+	} finally {
+		resuming.delete(cursor);
+	}
+}
 
 /** Built-in slash commands, available from every chat surface. */
 
@@ -36,7 +82,8 @@ const HELP = [
 	'| `/permissions` | show mode capabilities and permission rules |',
 	'| `/audit [call_id]` | show a tool call\'s decision trace, or the recent terminals |',
 	'| `/skills [name]` | browse the skills you can run, or show one; a message runs one as `$name <task>` |',
-	'| `/model` | switch the active model |',
+	'| `/model` | choose the next model for this chat |',
+	'| `/model default` | change the default for chats that inherit it |',
 	'| `/init` | create a COMONAD.md project instruction file |',
 	'| `/export` | export this session as markdown |',
 	'| `/resume` | resume a suspended turn |',
@@ -101,16 +148,13 @@ export function slashCommands(ctx: Context): void {
 	register('compress', 'Summarize the conversation to free up context', summarize, '[notes] [--rebuild]');
 	register('compact', 'Summarize the conversation to free up context', summarize, '[notes] [--rebuild]');
 
-	register('clear', 'Start a fresh session', (_args, surface) => {
-		ctx.sessions.create(ctx.agent.policyFor());
+	const startFresh: CommandSpec['run'] = (_args, surface) => {
+		const created = ctx.sessions.create(ctx.agent.policyFor());
 		surface.markdown('Started a new session.');
-		return { done: true };
-	});
-	register('new', 'Start a fresh session', (_args, surface) => {
-		ctx.sessions.create(ctx.agent.policyFor());
-		surface.markdown('Started a new session.');
-		return { done: true };
-	});
+		return { done: true, createdSessionId: created.id };
+	};
+	register('clear', 'Start a fresh session', startFresh);
+	register('new', 'Start a fresh session', startFresh);
 
 	register('fork', 'Fork this session', (_args, surface) => {
 		const source = ctx.sessions.active();
@@ -120,7 +164,7 @@ export function slashCommands(ctx: Context): void {
 		}
 		const forked = ctx.sessions.fork(source.id);
 		surface.markdown(`Forked into **${forked.title}** — the conversation continues in a new session.`);
-		return { done: true };
+		return { done: true, createdSessionId: forked.id };
 	});
 
 	register('context', 'Show the token budget breakdown', (_args, surface) => {
@@ -229,18 +273,21 @@ export function slashCommands(ctx: Context): void {
 	);
 
 	register('permissions', 'Show capabilities and permission rules', (_args, surface) => {
-		const config = ctx.settings.get();
+		const session = ctx.sessions.active();
+		const config = ctx.settings.get(session);
+		const policy = ctx.agent.policyFor(session);
 		surface.markdown(
 			[
-				`**Mode:** ${MODE_LABELS[config.mode] ?? config.mode}`,
-				`Capabilities: ${[...MODE_CAPS[config.mode]].join(', ') || 'none'}`,
-				`**Tool approval:** ${config.approval} — ${APPROVAL_LABELS[config.approval]}`,
-				`**Dangerous commands:** ${config.dangerousCommands} — ${DANGER_LABELS[config.dangerousCommands]}`,
-				`**Approval response:** ${config.approvalResponse} — ${APPROVAL_RESPONSE_LABELS[config.approvalResponse]}`,
-				`**Network access:** ${config.network ? 'on' : 'off'}`,
-				`**Sandbox mode:** ${SANDBOX_LABELS[config.sandboxMode]} (\`${config.sandboxMode}\`)`,
+				session ? '**This chat · next turn**' : '**New chat defaults**',
+				`**Mode:** ${MODE_LABELS[policy.workMode] ?? policy.workMode}`,
+				`Capabilities: ${(policy.capabilities ?? [...MODE_CAPS[policy.workMode]]).join(', ') || 'none'}`,
+				`**Tool approval:** ${policy.approval} — ${APPROVAL_LABELS[policy.approval]}`,
+				`**Dangerous commands:** ${policy.dangerousCommands} — ${DANGER_LABELS[policy.dangerousCommands]}`,
+				`**Approval response:** ${policy.approvalResponse} — ${APPROVAL_RESPONSE_LABELS[policy.approvalResponse]}`,
+				`**Network access:** ${policy.network ? 'on' : 'off'}`,
+				`**Sandbox mode:** ${SANDBOX_LABELS[policy.sandboxMode]} (\`${policy.sandboxMode}\`)`,
 				'',
-				'Permission rules (settings `comonad.permissions`):',
+				'Effective permission rules',
 				`- allow: ${config.permissions.allow.join(', ') || '(none)'}`,
 				`- ask: ${config.permissions.ask.join(', ') || '(none)'}`,
 				`- deny: ${config.permissions.deny.join(', ') || '(none)'}`,
@@ -249,11 +296,27 @@ export function slashCommands(ctx: Context): void {
 		return { done: true };
 	});
 
-	register('model', 'Switch the active model', async (_args, surface) => {
-		await vscode.commands.executeCommand('comonad.pickModel');
-		surface.markdown(`Model: **${ctx.model.describe(ctx.settings.get().model)}**`);
+	register('model', 'Choose the next model for this chat', async (args, surface) => {
+		const sessionId = ctx.sessions.active()?.id ?? null;
+		const defaults = args.trim().toLowerCase() === 'default';
+		const scope = defaults ? workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()) : 'session';
+		const changed = await vscode.commands.executeCommand<boolean>('comonad.pickModel', scope, sessionId);
+		const active = ctx.sessions.active();
+		if ((active?.id ?? null) !== sessionId && (sessionId !== null || !changed || defaults)) {
+			return { done: true };
+		}
+		const selected = ctx.settings.get(active).model;
+		const lines = [`This chat · Next turn · **${ctx.model.describe(selected)}**`];
+		const inherited = ctx.settings.get().model;
+		if (defaults || inherited !== selected) {
+			lines.push(`Default · **${ctx.model.describe(inherited)}**`);
+		}
+		if (!changed) {
+			lines.unshift('Model selection unchanged.');
+		}
+		surface.markdown(lines.join('\n\n'));
 		return { done: true };
-	});
+	}, '[default]');
 
 	register('init', 'Create a COMONAD.md project file', async (_args, surface) => {
 		const folder = vscode.workspace.workspaceFolders?.[0];
@@ -278,14 +341,9 @@ export function slashCommands(ctx: Context): void {
 		return { done: true };
 	});
 
-	register('resume', 'Resume a suspended turn', async () => {
-		const session = ctx.sessions.active();
-		if (!session) {
-			return { done: true, result: 'No active session.' };
-		}
-		const result = await ctx.agent.resume(session.id);
-		return { done: true, result: result.text };
-	});
+	register('resume', 'Resume a suspended turn', async () => ({
+		done: true, result: await resumeActiveTurn(ctx),
+	}));
 
 	// The generation types the composer offers. Each one is a real generation: the type decides how
 	// the text is written down.
@@ -400,25 +458,28 @@ function bridgeLabel(ctx: Context): string {
 }
 
 async function statusText(ctx: Context): Promise<string> {
-	const config = ctx.settings.get();
 	const session = ctx.sessions.active();
-	const visible = ctx.tools.visible(ctx.agent.policyFor());
+	const config = ctx.settings.get(session);
+	const policy = ctx.agent.policyFor(session);
+	const visible = ctx.tools.visible(policy);
 	const remote = ctx.host.remoteName();
 	const sandbox = ctx.host.sandboxKind();
+	const inherited = ctx.settings.get().model;
 	const lines = [
-		'**Comonad status**',
+		session ? '**Comonad status · this chat · next turn**' : '**Comonad status · new chat defaults**',
 		'',
-		`- Model: ${ctx.model.describe(config.model)}`,
-		`- Mode: ${config.mode} · tool approval: ${config.approval} · dangerous commands: ${config.dangerousCommands} · approval response: ${config.approvalResponse} · network: ${config.network ? 'on' : 'off'}`,
-		`- Host: ${remote ? `remote (${remote})` : 'local'} · ${sandboxStatus(config.sandboxMode, sandbox)}`,
+		`- Model: ${ctx.model.describe(policy.model)}`,
+		...(policy.model !== inherited ? [`- Default model: ${ctx.model.describe(inherited)}`] : []),
+		`- Mode: ${policy.workMode} · tool approval: ${policy.approval} · dangerous commands: ${policy.dangerousCommands} · approval response: ${policy.approvalResponse} · network: ${policy.network ? 'on' : 'off'}`,
+		`- Workspace host: ${remote ? `remote (${remote})` : 'local'} · ${sandboxStatus(policy.sandboxMode, sandbox)}`,
 		`- Local model host: ${bridgeLabel(ctx)}`,
-		`- Workspace: ${config.workingDirectory || '(none)'}`,
-		`- Tools available now: ${visible.length}`,
+		`- Workspace: ${policy.workingDirectory || '(none)'}`,
+		`- Tools available next turn: ${visible.length}`,
 		`- Today: ${formatUsage(ctx.usage.today())}`,
 	];
 	if (sandbox === 'none') {
 		lines.push(
-			config.network
+			policy.network
 				? '- No OS sandbox: only No sandbox can be used; writable shell commands run unconfined.'
 				: '- No OS sandbox: only No sandbox can be used; shell commands are refused until network access is on.',
 		);
@@ -433,8 +494,13 @@ async function statusText(ctx: Context): Promise<string> {
 	}
 	if (session) {
 		lines.push(`- Session: ${session.title} (${session.id.slice(0, 8)}…) · ${session.turnIndex} turns · ${session.transcript.length} messages`);
-		if (session.cursor) {
-			lines.push('- ⏸ Suspended tool call pending: run `/resume`.');
+		const pause = !ctx.agent.isRunning(session.id) && ctx.agent.pausedTurn(session);
+		if (pause && pause.kind === 'model') {
+			lines.push(pause.outcome === 'unknown'
+				? '- The model may have received the request. `/resume` asks before retrying.'
+				: '- The model request was not sent. Run `/resume` to retry.');
+		} else if (pause) {
+			lines.push('- A tool call is awaiting approval. Run `/resume` to review it.');
 		}
 	}
 	return lines.join('\n');

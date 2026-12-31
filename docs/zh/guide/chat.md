@@ -3,7 +3,10 @@
 Comonad 自带聊天。用 **Comonad: Open Chat**（`Cmd+Alt+C` / `Ctrl+Alt+C`）打开，它位于右侧的
 Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里通过 `@comonad` 使用。
 
-没有可运行的 provider 时，空聊天会提供 **Add provider**。在配置好带密钥的 provider 之前，模型回合会被拒绝；`/help` 这类 slash 命令仍可运行。
+模型暂时不可用时，聊天会给出相应的操作。首次使用可点 **Configure model**。
+缺密钥时，**Set key** 或 **Set local key** 会打开对应的 provider。
+本机断连后可点 **Reconnect**，原选择会保留。模型不可用时，可点 **Switch model** 换一个。
+期间仍可运行 `/help`。修复后请检查草稿，再点 **Send** 发送。
 
 ## 会话
 
@@ -17,10 +20,16 @@ Secondary Side Bar。同样的会话也可以在 VS Code 内置聊天视图里�
 - **Recent chats** 的每一行也提供 **Rename**、**Fork** 和 **Delete**。
 - Fork 的标题带编号（`Title (fork 1)`…），并使用新的检查点身份。
 
+**Recent chats** 会给其他有未发送内容的聊天标上 **Draft**。
+切换聊天再回来，输入框会恢复原文、选区、引用和附件。侧栏与独立聊天窗口各自保留草稿。
+如果发送被拒绝时你已写了新内容，点 **Restore unsent draft** 可以在两个版本间切换。
+草稿只保留在当前视图里，关闭或重载之前请另存重要内容。
+
 ## 输入区
 
 输入提示词、slash 命令，或输入 `@` 打开引用选择器。在提示词开头输入 `/` 会打开命令选择器——与 `@`
-选择器共用同一套列表、按键和过滤，并显示每条命令的说明与参数提示。`Enter` 发送，`Shift+Enter` 换行。
+选择器共用同一套列表、按键和过滤，并显示每条命令的说明与参数提示。选择器关闭时，`Enter` 发送，`Shift+Enter` 换行。
+等待引用搜索结果时按 `Enter` 不会执行操作。结果出现后，用 `↑` 和 `↓` 移动，`Enter` 选中，`Esc` 返回输入框。
 
 选中的项会作为 **pill** 写入提示词本身：你输入的 `@query` 会变成该位置上的记号，引用因此留在谈论它的句子里。
 pill 是一个整体——Backspace 或 Delete 会整颗删除，光标不会落进它里面，复制得到的是记号。撤销会把删掉的 pill 连同周围文字一起恢复。
@@ -30,27 +39,22 @@ pill 是一个整体——Backspace 或 Delete 会整颗删除，光标不会落
 删除标签即丢弃该段文本。消息发送后，它的 **Pasted text** 标签会在只读标签页中打开完整内容。
 粘贴从来不是一次 pick：文本保持为文本，其中的 `@` 也一样，不会变成 pill。更短的粘贴仍以内联文本出现。
 
-模型 pill 打开一个菜单，包含三个控件：
+模型菜单里的选择只影响当前聊天。点 **Manage defaults…** 可打开 **Settings → Models**。
 
 | 控件 | 作用 |
 | --- | --- |
-| **Reasoning** | 思考强度：Auto、Off，以及模型目录条目自己声明的档位 |
-| **Context window** | Auto 就是模型自己的窗口；固定档位为这个聊天覆盖它 |
-| **Model** | 新一轮使用的模型；本地与远程目录合并展示 |
+| **Reasoning** | Auto 跟随 provider 默认值。支持关闭或调整强度的模型会显示 Off 或可选档位 |
+| **Context window** | Auto 使用模型自身窗口，固定数值会覆盖当前聊天的窗口 |
+| **Model** | 选择下一轮模型。可按名称、模型 ID、provider 或宿主搜索 |
 
-模型行按 **Local** / **Remote** 分组，每行带 `local`/`remote` badge；provider 的
-**Default model** 带 `default` badge。保存和运行的仍是模型 ID。搜索框按展示名、模型 ID、
-provider 和 scope 过滤，所以输入 `local` 能找到本地模型。没有配置 provider 时，菜单只显示
-setup 行——远程 provider 用 **Comonad: Configure Model Provider**，本地 provider 用
-**Comonad Local: Open Model Settings**。从这里打开远程 setup 行会把 provider 和 model 写入
-工作区文件（受信任时），与输入区其他选择一致。
+模型按 **Local** 或 **Remote** 及 provider 分组。要添加 provider，在 **Model** 列表末尾点
+**Configure a provider…**。[配置向导](/zh/guide/models#添加-provider)把请求宿主、provider 配置和当前聊天的模型选择分开处理。
 
 provider 的本地/远程 **Default model** 只在该 provider 没有显式模型时使用，不会限制它的其他模型。
 
-**Max** 会请求该模型目录条目所接受的最深层级。档位和档位名都来自那条条目，而不是一张固定表：
-`minimal`、`xhigh` 都是真实档位；模型没有声明档位时只提供 **Auto**（以及在可关闭时提供 **Off**），
-模型达不到的选择会被裁到它支持的最近一档——菜单随后显示为 `Max → High`。带签名的 thinking 块会在
-下一次请求里原样回放，所以工具循环不会丢掉已经付过费的推理。
+菜单会区分“没有可选档位”和“尚不确定是否支持调整强度”。
+若偏好超出模型支持的范围，会同时显示保存的偏好和实际使用的档位，如 `Max → High`。
+切换模型时仍保留原偏好。带签名的推理块会随下一次请求回放，工具循环可继续使用已有推理。
 
 **Context window** 提供模型声明的窗口以及它以下的固定档位；窗口不是整数的模型会得到自己的一行
 （`200K`）。选得比声明大时保留选择——那是刻意的覆盖——但菜单会写 `256K — above the model's 128K`。
@@ -64,14 +68,14 @@ provider 的本地/远程 **Default model** 只在该 provider 没有显式模�
 | **Tool approval** | 没有规则匹配时如何处理调用 |
 | **Sandbox** | OS 强制的读写范围（Sandbox mode） |
 
-聊天输入区的每个选择都会保存到当前聊天的 **Session** 层，而不是设置文件。Model、Reasoning、
-Context window 菜单、Mode、Tool approval、Sandbox 胶囊以及计划卡片的 **Build** 都遵循这一规则。
-新聊天从当前 User/Workspace 值开始；Fork 会复制源聊天的 Session 值。要清除当前聊天的所有覆盖，
-使用 **Settings → Scope → Session → Reset chat**。
+输入区控件和计划卡片的 **Build** 都写入当前聊天的 **Session**。
+新聊天继承 User 和 Workspace 的默认值，Fork 则复制源聊天的覆盖。
+打开 **Settings → Session → Compare values** 查看下一轮的实际值。
+**Inherit** 恢复单项继承，**Clear this chat’s settings overrides…** 清除当前聊天的所有设置覆盖，保留消息和文件。
 
-**Context** 在 **Agent** 中配置：在 Session scope 下修改只影响当前聊天；在 User/Workspace 下修改
-会影响新聊天的默认值。**Display** 在 **UI**，**Network** 在 **Policies**（或使用
-**Comonad: Toggle Network** 命令）。
+只修改当前聊天时，选 **Session**，再到 **Agent** 改 **Context**，或到 **Policies** 改 **Network**。
+**UI** 下的 **Display** 属于共享设置。命令面板里的 **Comonad: Toggle Network** 修改选择器所示文件中的默认值。
+详见[设置](/zh/reference/settings)。
 
 **Tool cards** 就是 `toolCard` 设置。在 Comonad 的 **Settings** 面板改，或改
 `~/.comonad/settings.json` 与 `<workspace>/.comonad/settings.json`。三档：
@@ -82,24 +86,29 @@ Context window 菜单、Mode、Tool approval、Sandbox 胶囊以及计划卡片�
 | `preview` | 收起，显示前 5 行输出 |
 | `open` | 展开，显示命令与完整输出 |
 
-切换模式会重绘转录并重置单卡的手动展开状态；单击仍可单独切换一张卡。
-**Auto-collapse thinking & tool calls**（设置 → UI）让回复完成后自动收起过程；回合页脚的
-**Hide process** 则只收起当前回合，收起后正文上方会出现 **› Process** 锚点。
+回复完成后，正文上方的 **Process** 行会在有数据时显示工具数量和耗时。
+点它可收起或展开这轮的思考与成功调用。失败、被拒绝的调用和计划卡仍然可见。
+点齿轮打开 **Settings → UI**，其中的 **Auto-collapse thinking & tool calls** 决定 Rendered 视图下回复完成后是否默认折叠。
 
 ## 转录
 
 一个 **turn** 是一条提示词加上 agent 为它做的所有步骤：思考、文本和工具调用，按顺序排列。流式
 回合和重载后的同一回合使用同一个渲染器，所以刷新不会改变它的形状。
 
-转录贴在底部时会跟随正在输出的回复。向上滚动会停止跟随；再滚回底部、按 **End**，或点击 **Latest**，都会恢复跟随。
+滚到转录底部时，视图会跟随正在输出的回复。向上滚动会停止跟随，再滚回底部、按 **End** 或点 **Latest** 可恢复。
+切回聊天时，当前视图会尝试恢复原先读到的回合。该回合在更早的分页时，点 **Load older messages to resume reading** 逐页加载。
+若待审批项或问题在视野外，**Latest** 会换成待处理数量，点它即可定位并聚焦卡片。
+回答问题时切换聊天，当前视图会暂存已勾选的选项和输入的文字，直到问题被回答或撤回。切回来不会自动作答或批准操作。
+[审批](/zh/guide/safety#_5-审批响应策略)对卡片列出的全部调用生效。
+
+**Review calls** 重新打开中断的审批。**Retry request** 重试暂停的模型请求。
+如果结果未知，服务端可能已收到原请求。如有 **Reason**，确认前可展开查看。
 
 - **Thinking** 折叠为一行 *Thought*；模型仍在推理时显示 *Thinking…*，结束后显示耗时。
 - **工具卡** 以模型写的一句话描述为标题，后面是命令使用的工具（`ls, echo, find, sort`）、耗时，
-  以及输出预览或完整命令与输出。悬停 `…` 菜单可复制命令/参数或输出。失败调用使用错误色描边。
+  以及调用结果。通过 **…** 可复制参数或输出。
 - **步骤计时** 运行时实时增长，结束后落在扩展测量的时长上。
-- **回合页脚** 显示 *Worked for 12s · 3 tools* 或 *Working…* / *Stopped*，以及复制、fork 和重新生成操作。
-  已完成且包含思考或工具调用的回合还提供 **Hide process**；页脚的 **Show process** 或正文上方的
-  **› Process** 锚点都能重新展开。**设置 → UI → Auto-collapse thinking & tool calls** 可让回复完成后默认收起。
+- **回合页脚** 显示 *Worked for 12s · 3 tools*、*Working…* 或 *Stopped*，以及复制、fork 和重新生成操作。
 - **Task Graph** 在聊天有任务图时显示为模型选择器旁的胶囊。点击打开任务图：每个任务一张卡片，
   worker/verifier 子会话是 chip，并提供 **Stop** / **Stop all** / **Resume**。
   用户 Stop 是中断：转录与已写文件保留。见[编排](/zh/guide/orchestration)。

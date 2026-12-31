@@ -1,26 +1,39 @@
 # Models
 
-Comonad ships with no provider configured.
-Add one in **Settings → Models** before the first chat.
-A preset fills the base URL and the default key source; it does not create a provider until you add it.
-
-The workspace extension owns **remote** providers.
-**Comonad Local Model Host** owns **local** providers on the machine that shows the VS Code window.
-The model menu merges both catalogues.
+Comonad starts with no configured providers. The **workspace extension** runs remote models
+where the workspace is open. **Comonad Local** runs local models on the computer displaying
+VS Code. The chat menu combines both catalogs.
 
 ## Add a provider
 
-1. Open **Settings → Models**.
-2. Add a preset, or a custom endpoint on OpenAI Chat Completions, Anthropic Messages or Gemini.
-3. Click the provider row to edit its base URL, default model, wire and key. Raw JSON stays under Advanced.
-4. Save the API key, or point `keyEnv` at an environment variable.
-5. Open the chat with **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`).
+1. Open **Settings → Models**, choose **User** or a trusted **Workspace**, then click **Add provider…**.
+   From chat, **Configure model** or **Model → Configure a provider…** starts the same wizard.
+   You can also run **Comonad: Configure Model Provider**.
+2. Choose where requests should run. **Comonad Local** opens [local settings](#local-bridge).
+   For the workspace host, check the save scope in the title and pick a preset or a custom
+   OpenAI Chat Completions, Anthropic Messages or Gemini endpoint.
+3. Check the provider ID and base URL. Enter a key in the password prompt, use a configured
+   environment variable or leave the key for later. Choose the provider's **Default model**.
+   If listing fails, enter its model ID manually. The default applies when you select just the
+   provider ID. Other models remain available.
+4. Confirm how to use the model. **Save provider only** keeps the selected model, though
+   `auto` may pick the new provider. **Use only in this chat**, when offered, sets a chat
+   override. **Set as the User default** or **Set as the Workspace default** changes the default
+   for chats inheriting that setting. The provider itself goes in the file named in the wizard.
+5. Open **Comonad: Open Chat** (`Cmd+Alt+C` / `Ctrl+Alt+C`). Check the selection and send a prompt.
+   Fetching a catalog alone does not test a chat request.
 
-Remote providers are also added with **Comonad: Configure Model Provider**.
-Local providers are added with **Comonad Local: Open Model Settings**.
+## Edit a provider or key
 
-A provider's **Default model** is used when that provider is selected without an explicit model.
-It does not hide the provider's other models.
+Open a provider row in **Settings → Models**. Check the host, scope and endpoint before using
+**Set key** or **Forget key**. Save or discard any URL change first. Canceling the password
+prompt or leaving it empty keeps the previous key. Confirming **Forget key** affects providers
+sharing that endpoint and scope. A key from another source may still be available.
+
+Use **Refresh** to update the model list. **Advanced · Provider JSON and status** shows the
+selected layer's JSON and the status of effective providers. For background work such as
+summarization, select the provider and model for that route, then click **Save routing**.
+An unset route follows the chat model.
 
 ## Presets
 
@@ -45,7 +58,7 @@ Notes that the table does not carry:
 - Qwen also accepts a workspace-specific regional base.
 - OpenRouter model ids contain slashes and may contain `:` suffixes.
 - GLM-5.3 and GLM-5.4 always think. When `/models` cannot answer, the built-in catalog is used.
-- OpenAI and Anthropic have no default `keyEnv`; the setup flow stores the key.
+- OpenAI and Anthropic have no default `keyEnv`. In the wizard, enter your own variable names or save a key in VS Code.
 
 Settings keys for providers are listed in [Settings](/reference/settings#model).
 
@@ -72,7 +85,7 @@ See [Settings](/reference/settings#where-a-model-s-facts-come-from).
 | `local/<provider>[:<model>]` | Your computer, through Comonad Local Model Host |
 | `remote/<provider>[:<model>]` | The workspace host |
 | a bare `provider[:model]` | The remote host |
-| `auto` | A key-ready local provider first, then a key-ready remote provider |
+| `auto` | Prefers a local model with a key, then the first local model. With no local models it uses the workspace host |
 
 With no providers, `auto` is not runnable.
 
@@ -88,9 +101,15 @@ See [Remote and containers](/guide/remote).
 
 ## Local bridge
 
-The local bridge is a lease.
-Use refreshes it.
-The next model call reconnects after idle windows, laptop sleep, or a local extension-host restart.
+Choose a local row under **Settings → Models → Local providers** to edit it, or run
+**Comonad Local: Open Model Settings**. Enter environment variable names in priority order,
+separated by commas. **List models** fetches suggestions. Press `↑` or `↓` and `Enter` to choose
+one, or enter an ID manually. Save before closing the local tab. If a save fails, correct the
+highlighted fields and retry with the draft still open.
+
+A local selection stays local. If Comonad Local is missing or incompatible, chat offers
+**Find extension** or **Check for updates**. After sleep or a host restart, the next model
+call attempts to reconnect.
 
 If the Models page reports a disconnect:
 

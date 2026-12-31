@@ -10,108 +10,134 @@
 <body>
 	<header class="topbar">
 		<div>
-			<h1>Comonad Local: Model Settings</h1>
-			<p class="hint">Providers and keys on this machine only. Remote Comonad sees only <code>local/…</code> model refs.</p>
+			<h1>Local model settings</h1>
+			<p class="hint">Requests run on this machine. Remote chats refer to models by <code>local/provider:model</code>.</p>
 		</div>
-		<button id="add" class="primary">Add provider</button>
+		<button id="add" class="primary" type="button" disabled>Add provider</button>
 	</header>
 	<div class="layout">
-		<aside class="sidebar">
+		<aside class="sidebar" aria-label="Provider navigation">
 			<div class="list-head">Providers <span id="count" class="count">0</span></div>
+			<input type="search" id="filter" aria-label="Filter local providers" placeholder="Filter providers" spellcheck="false" hidden>
 			<div id="provider-list" class="provider-list" role="listbox" aria-label="Local providers"></div>
+			<p class="hint" id="no-match" role="status" hidden>No matching providers.</p>
 			<div id="empty" class="empty" hidden>
 				<p class="empty-title">No local providers</p>
-				<p class="hint">Add a provider to use a model on this computer from a remote Comonad window.</p>
+				<p class="hint">Add an endpoint, then choose a model for remote chats.</p>
 				<button id="empty-add" class="primary" type="button">Add provider</button>
 			</div>
 		</aside>
-		<main id="editor" class="editor" hidden>
-			<div class="editor-head">
-				<div class="editor-title">
-					<h2 id="editor-title">Edit provider</h2>
-					<span id="dirty" class="dirty" hidden>Unsaved changes</span>
-				</div>
-				<div class="editor-actions">
-					<button id="save" class="primary" type="submit" form="form">Save</button>
-					<button id="reload" class="secondary" type="button">Reload</button>
-					<button id="delete" class="danger" type="button">Delete</button>
-				</div>
+		<main>
+			<div id="notice" class="errors" role="alert" tabindex="-1" hidden></div>
+			<div id="loading" role="status">Loading local providers…</div>
+			<div id="no-selection" hidden>
+				<p class="hint">Choose a local provider or add one to get started.</p>
+				<button type="button" id="retry-load">Reload providers</button>
 			</div>
-			<div id="form-errors" class="errors" hidden></div>
-			<form id="form" autocomplete="off">
-				<section class="card">
-					<h3>Provider</h3>
-					<div class="grid two">
-						<label>Provider ID
-							<input id="id" name="id" class="control" spellcheck="false" placeholder="custom">
-						</label>
-						<label>Definition / preset
-							<select id="preset" name="preset" class="control"></select>
-						</label>
+			<div id="editor" class="editor" hidden>
+				<div class="editor-head">
+					<div class="editor-title">
+						<h2 id="editor-title" tabindex="-1">Edit provider</h2>
+						<span id="dirty" class="dirty" hidden>Unsaved changes</span>
+						<span id="save-status" class="hint" role="status"></span>
 					</div>
-					<label>Base URL
-						<input id="base" name="base" class="control" spellcheck="false" placeholder="http://127.0.0.1:3425/v1">
-					</label>
-					<div class="grid two">
-						<label>Protocol
-							<select id="wire" name="wire" class="control"></select>
+					<div class="editor-actions">
+						<button id="save" class="primary" type="submit" form="form" disabled>Save</button>
+						<button id="reload" type="button">Reload</button>
+						<button id="delete" class="danger" type="button">Delete</button>
+					</div>
+				</div>
+				<div id="form-errors" class="errors" role="alert" tabindex="-1" hidden></div>
+				<p id="stale" role="status" class="warning" hidden>This provider changed on disk. Your edits are still here. Reload to see the saved version.</p>
+				<form id="form" autocomplete="off" novalidate>
+					<section class="card" aria-labelledby="provider-title">
+						<h3 id="provider-title">Provider</h3>
+						<div class="grid">
+							<label>Provider ID
+								<input id="id" name="id" class="control" spellcheck="false" placeholder="custom" required>
+							</label>
+							<label>Definition / preset
+								<select id="preset" name="preset" class="control"></select>
+							</label>
+						</div>
+						<label>Base URL
+							<input id="base" name="base" class="control" spellcheck="false" placeholder="http://127.0.0.1:3425/v1" required>
 						</label>
-						<label>Default model
-							<div class="combo" id="model-combo">
-								<input id="model" name="model" class="control" spellcheck="false" placeholder="qwen3" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false">
-								<div id="model-menu" class="combo-menu" role="listbox" hidden></div>
+						<div class="grid">
+							<label>Protocol
+								<select id="wire" name="wire" class="control"></select>
+							</label>
+							<div class="field">
+								<label for="model">Default model</label>
+								<div class="combo" id="model-combo">
+									<input id="model" name="model" class="control" spellcheck="false" placeholder="Type a model ID" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="model-menu" aria-describedby="model-help model-count">
+									<div id="model-menu" class="combo-menu" role="listbox" aria-label="Available models" hidden></div>
+								</div>
 							</div>
-						</label>
-					</div>
-					<p class="hint">Used when this provider is selected without an explicit model. Other models remain selectable.</p>
-					<div class="row">
-						<button id="probe" class="secondary" type="button">List models</button>
-						<span id="model-count" class="hint">No probe yet</span>
-					</div>
-				</section>
+						</div>
+						<p class="hint" id="model-help">Used when a chat selects this provider without a model ID. Other models stay available.</p>
+						<div class="row">
+							<button id="probe" type="button">List models</button>
+							<span id="model-count" class="hint" role="status"></span>
+						</div>
+					</section>
 
-				<section class="card">
-					<h3>Authentication</h3>
-					<div class="grid two">
-						<label>Key source
-							<select id="key-source" name="keySource" class="control">
-								<option value="keychain">Keychain</option>
-								<option value="env">Environment variable</option>
-							</select>
-						</label>
-						<label>Key status
-							<span id="key-status" class="chip">checking…</span>
-						</label>
-					</div>
-					<label>Environment variable names
-						<input id="key-env" name="keyEnv" class="control" spellcheck="false" placeholder="OPENAI_API_KEY, CUSTOM_API_KEY">
-					</label>
-					<div class="row">
-						<button id="set-key" class="secondary" type="button">Set key</button>
-						<button id="forget-key" class="secondary" type="button">Forget key</button>
-					</div>
-					<p class="hint">Keys are stored in this extension's SecretStorage; they are never written to settings or sent to remote Comonad.</p>
-				</section>
+					<section id="auth-card" class="card" aria-labelledby="authentication">
+						<div class="row">
+							<h3 id="authentication" tabindex="-1">Authentication</h3>
+							<span id="key-status" role="status" class="chip">Checking key…</span>
+						</div>
+						<p id="key-endpoint"></p>
+						<div class="row">
+							<button id="set-key" type="button" aria-describedby="key-endpoint key-help">Set key</button>
+							<button id="forget-key" type="button" aria-describedby="key-endpoint key-help">Forget key</button>
+							<button id="revert-base" type="button" hidden>Revert URL</button>
+						</div>
+						<p class="hint" id="key-help">Stored keys stay in VS Code SecretStorage on this machine.</p>
+						<p id="key-action" role="status" hidden></p>
+						<div class="grid">
+							<label>Preferred key source
+								<select id="key-source" name="keySource" class="control">
+									<option value="keychain">Stored key</option>
+									<option value="env">Environment variable</option>
+								</select>
+							</label>
+							<label>Environment variable names
+								<input id="key-env" name="keyEnv" class="control" spellcheck="false" placeholder="FIRST_KEY, SECOND_KEY" aria-describedby="key-env-help">
+							</label>
+						</div>
+						<p class="hint" id="key-env-help">Enter names only, separated by commas. Names are checked in order. If the preferred source is empty, the other source is used.</p>
+					</section>
 
-				<details class="card advanced">
-					<summary>Advanced fields</summary>
-					<div class="grid two">
-						<label>Chat path <input id="chat-path" class="control" spellcheck="false" placeholder="/chat/completions"></label>
-						<label>Models path <input id="models-path" class="control" spellcheck="false" placeholder="/models"></label>
-					</div>
-					<label>Headers <textarea id="headers" class="json" spellcheck="false" placeholder='{}'></textarea></label>
-					<label>Options <textarea id="options" class="json" spellcheck="false" placeholder='{}'></textarea></label>
-					<label>Retry <textarea id="retry" class="json" spellcheck="false" placeholder='{}'></textarea></label>
-					<label>Fallback provider IDs <textarea id="fallback" class="json" spellcheck="false" placeholder='[]'></textarea></label>
-					<label>Model overrides <textarea id="models" class="json" spellcheck="false" placeholder='{}'></textarea></label>
-					<label>Model rules <textarea id="model-rules" class="json" spellcheck="false" placeholder='{}'></textarea></label>
-					<label>Auth scheme <textarea id="auth" class="json" spellcheck="false" placeholder='{}'></textarea></label>
-				</details>
-
-			</form>
+					<details id="advanced" class="card advanced">
+						<summary>Advanced fields</summary>
+						<p class="hint">Use JSON for the fields below the paths. These values are saved in plain text. Store credentials using Set key.</p>
+						<div class="grid">
+							<label>Chat path <input id="chat-path" class="control" spellcheck="false" placeholder="/chat/completions"></label>
+							<label>Models path <input id="models-path" class="control" spellcheck="false" placeholder="/models"></label>
+						</div>
+						<label>Headers <textarea id="headers" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+						<label>Options <textarea id="options" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+						<label>Retry <textarea id="retry" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+						<label>Timeouts (ms) <textarea id="timeouts" class="json" spellcheck="false" placeholder='{"connectMs": 60000, "idleMs": 120000, "progressMs": 180000}'></textarea></label>
+						<label>Fallback provider IDs <textarea id="fallback" class="json" spellcheck="false" placeholder='[]'></textarea></label>
+						<label>Model overrides <textarea id="models" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+						<label>Model rules <textarea id="model-rules" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+						<label>Auth scheme <textarea id="auth" class="json" spellcheck="false" placeholder='{}'></textarea></label>
+					</details>
+				</form>
+			</div>
 		</main>
 	</div>
-	<div id="toast" class="toast" hidden></div>
+	<dialog id="leave" aria-labelledby="leave-title" aria-describedby="leave-detail">
+		<h2 id="leave-title">Save changes before leaving?</h2>
+		<p id="leave-detail"></p>
+		<div class="row">
+			<button id="save-leave" type="button" class="primary">Save and continue</button>
+			<button id="discard" type="button">Discard changes</button>
+			<button id="stay" type="button" autofocus>Keep editing</button>
+		</div>
+	</dialog>
 	<script nonce="{{nonce}}" src="{{script}}"></script>
 </body>
 </html>

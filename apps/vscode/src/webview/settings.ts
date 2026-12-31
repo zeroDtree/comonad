@@ -2,7 +2,9 @@
 /**
  * Comonad settings webview. Tabs over Comonad settings, saved to the scope the selector names.
  */
+import { clearFieldError, clearFormErrors, FieldError, readJson, showFieldError } from './settings-validation';
 import type { SettingsGuestMessage, SettingsHostMessage } from '../shared/settings-protocol';
+import { effortLabel, effortOptions, effortValue } from '../shared/reasoning-options';
 
 declare function acquireVsCodeApi(): {
 	postMessage(message: SettingsGuestMessage): void;
@@ -15,7 +17,6 @@ declare function acquireVsCodeApi(): {
 
 	const vscode = acquireVsCodeApi();
 	const $ = (id: string): any => document.getElementById(id);
-	const post = (message: SettingsGuestMessage): void => vscode.postMessage(message);
 
 	let state: any = null;
 	// The Models tab's probe rows: kept beside state so a wholesale state push never wipes them.
@@ -37,6 +38,7 @@ declare function acquireVsCodeApi(): {
 	let activeTab = migrateTab(remembered.tab);
 	let inspectPromptsData: any = null;
 	let inspectPromptsLoading = false;
+	let inspectPromptsRequest = 0;
 	let inspectMessageDialog: any = null;
 	let inspectMessageDialogOpener: any = null;
 	let dirs = { path: '', parent: '', entries: [], error: '' };
@@ -60,30 +62,296 @@ declare function acquireVsCodeApi(): {
 		node.dataset.tip = text || '';
 		node.classList.toggle('error', Boolean(isError));
 	};
-	/** Explicit-save editors whose content differs from the last state the host pushed. */
-	const dirtyEditors = new Set();
-	const SAVE_BUTTONS = { providers: 'providers-save', mcp: 'mcp-save', routes: 'routes-save' };
-	let pendingSave = '';
+	for (const event of ['input', 'change']) {
+		document.addEventListener(event, (e) => {
+			if (e.target instanceof HTMLElement) {
+				clearFieldError(e.target);
+			}
+		});
+	}
+	function reportInputError(error: unknown) {
+		afterSave = undefined;
+		if (error instanceof FieldError) {
+			showFieldError(error);
+		}
+		status(error instanceof Error ? error.message : 'Check this setting and try again.', true);
+	}
+	// Only the reply to a particular edit may mark it as saved.
+	const dirtyEditors = new Set<string>();
+	const versions = new Map<string, number>();
+	const SAVE_BUTTONS = {
+		providers: 'providers-save', provider: 'pe-save', mcp: 'mcp-save', server: 'mcp-editor-save',
+		routes: 'routes-save', prompts: 'pr-save', tools: 'tl-save',
+	};
+	const EDITOR_NAMES = {
+		providers: 'Provider JSON', provider: 'Provider', mcp: 'MCP JSON', server: 'MCP server',
+		routes: 'Model routes', prompts: 'Prompts', tools: 'Tools',
+	};
+	const requests = new Map<number, { key?: string; scope: string; revision: number; action: SettingsGuestMessage }>();
+	const saving = new Map<string, number>();
+	let sequence = 0;
+	let lastStatus = 0;
+	let sessionRequest = 0;
+	let scopeRequest = 0;
+	let promptsRequest = 0;
+	let promptToolsFocusRequest = 0;
 	let promptDirty = false;
 	let toolsDirty = false;
-	const editorDirty = (key?: any) => dirtyEditors.has(key);
-	const editorSaveButton = (key?: any) => $(SAVE_BUTTONS[key] || '');
-	function markDirty(key?: any, dirty: any = true) {
+	let afterSave: (() => void) | undefined;
+	const editorDirty = (key: string) => dirtyEditors.has(key);
+	const hasDirtyEditors = () => dirtyEditors.size > 0;
+	function markDirty(key: string, dirty = true) {
 		if (dirty) {
+			afterSave = undefined;
 			dirtyEditors.add(key);
 		} else {
 			dirtyEditors.delete(key);
+			if (key === 'providers' || key === 'mcp') {
+				clearFieldError($(key));
+			}
 		}
-		const button = editorSaveButton(key);
+		versions.set(key, (versions.get(key) || 0) + 1);
+		if (key === 'prompts') {
+			promptDirty = dirty;
+		} else if (key === 'tools') {
+			toolsDirty = dirty;
+		}
+		const button = $(SAVE_BUTTONS[key]);
 		if (button) {
-			button.disabled = !dirty;
+			button.disabled = !dirty || saving.has(key);
 			button.classList.toggle('is-dirty', dirty);
 		}
 		if (dirty) {
-			status('Unsaved changes — save or discard them before leaving this page.', false);
+			status('Unsaved · ' + EDITOR_NAMES[key] + ' · ' + activeScope);
 		}
 	}
-	const hasDirtyEditors = () => dirtyEditors.size > 0 || promptDirty || toolsDirty;
+
+	/** Capture the write scope and the displayed chat identity at the time of the gesture. */
+	function post(action: SettingsGuestMessage, key?: string) {
+		if (key && saving.has(key)) {
+			return;
+		}
+		if (key === 'mcp' || key === 'providers') {
+			try {
+				readJson(key, $(key).value);
+			} catch (error) {
+				reportInputError(error);
+				return;
+			}
+		}
+		const scope = ('scope' in action && action.scope) || activeScope;
+		const requestId = ++sequence;
+		if (action.type === 'selectScope') {
+			scopeRequest = requestId;
+			sessionRequest = scope === 'session' ? requestId : 0;
+		}
+		if (action.type === 'inspectPrompts') {
+			inspectPromptsRequest = requestId;
+		}
+		if (action.type === 'prompts') {
+			action.scope = scope;
+			promptsRequest = requestId;
+		}
+		if (action.type === 'resetSession' || (scope === 'session' && (action.type === 'saveAgent' || action.type === 'resetSetting'))) {
+			if (sessionRequest || !state?.session || state.selectedScope !== 'session') {
+				status('Checking which chat is active. Please try again in a moment.', true);
+				return;
+			}
+			action.sessionId = state.session.id;
+			action.revision = state.session.revision;
+		}
+		if (key || ['saveAgent', 'saveSubagents', 'resetSetting', 'resetSession'].includes(action.type)) {
+			requests.set(requestId, { key, scope, revision: versions.get(key) || 0, action });
+			if (key) {
+				saving.set(key, requestId);
+				$(SAVE_BUTTONS[key]).disabled = true;
+				const reset = $(key + '-reset');
+				if (reset) {
+					reset.disabled = true;
+				}
+			}
+			lastStatus = requestId;
+			status('Saving · ' + scope + '…');
+		}
+		vscode.postMessage({ ...action, requestId });
+	}
+
+	function settleRequest(message: SettingsHostMessage): string | undefined {
+		const id = Number(message.requestId);
+		const operation = requests.get(id);
+		const failed = message.type === 'error';
+		if (!operation) {
+			if (message.message && (!id || id >= lastStatus)) {
+				status(message.message, failed || message.reloadFailed);
+			}
+			return;
+		}
+		requests.delete(id);
+		const { key, scope, revision, action } = operation;
+		const matches = scope === activeScope && (!key || saving.get(key) === id);
+		if (key && saving.get(key) === id) {
+			saving.delete(key);
+			const reset = $(key + '-reset');
+			if (reset) {
+				reset.disabled = false;
+			}
+		}
+		if (!matches) {
+			return;
+		}
+		const deleted = key === 'server' && serverDraft?.deleting;
+		if (key === 'server') {
+			$('mcp-editor').inert = false;
+			if (failed && serverDraft) {
+				$('mcp-id').disabled = Boolean(serverDraft.id);
+				serverDraft.sent = undefined;
+				serverDraft.deleting = false;
+			}
+		}
+		if (!failed && action.type === 'saveMcp') {
+			// A connection error follows a successful file write. Retry from the new disk version.
+			acceptMcpWrite(action.json, key);
+		}
+		if (!failed && (action.type === 'saveProvider' || action.type === 'saveProviders')) {
+			acceptProviderWrite(action);
+		}
+		// A committed delete must stay deleted even if reloading other servers failed.
+		// The Reload action is available separately from Save.
+		if (failed || (message.reloadFailed && !deleted) || (key && revision !== versions.get(key))) {
+			const navigating = Boolean(afterSave);
+			afterSave = undefined;
+			if (failed && key === 'provider' && revision === versions.get(key) && message.field) {
+				const name = String(message.field).replace(/[A-Z]/g, char => '-' + char.toLowerCase());
+				const field = name === 'provider' ? 'pe-definition' : 'pe-' + name;
+				if ($('provider-editor').contains($(field))) {
+					const focus = navigating || document.activeElement === $('pe-save');
+					showFieldError(new FieldError(field, String(message.message).split('\n')[0]), focus);
+				}
+			}
+			if (key) {
+				$(SAVE_BUTTONS[key]).disabled = !editorDirty(key);
+			}
+			if (id >= lastStatus) {
+				status(failed || message.reloadFailed ? message.message : 'Earlier changes saved. New edits are unsaved.', failed || message.reloadFailed);
+			}
+			return;
+		}
+		if (key) {
+			markDirty(key, false);
+			if (key === 'provider') {
+				setProviderEditorDirty(false);
+			}
+			if (key === 'server' || key === 'mcp') {
+				closeMcpEditor();
+				renderReadOnly();
+			}
+			if (key === 'providers' || key === 'provider') {
+				renderModels();
+			}
+		}
+		if (id >= lastStatus) {
+			status(hasDirtyEditors() ? 'Other changes are unsaved.' : message.message || 'Saved · ' + scope, message.reloadFailed);
+		}
+		if (key && afterSave) {
+			queueMicrotask(saveNextEditor);
+		}
+		return key;
+	}
+
+	/** Native dialogs trap focus, restore the opener and make Escape the safe choice. */
+	function ask(title: string, detail: string, choices: [string, () => void][], cancel = 'Cancel') {
+		if (document.querySelector('dialog.settings-decision[open]')) {
+			return;
+		}
+		const dialog = document.createElement('dialog');
+		dialog.className = 'settings-decision';
+		dialog.setAttribute('aria-labelledby', 'decision-title');
+		dialog.setAttribute('aria-describedby', 'decision-detail');
+		const heading = document.createElement('h3');
+		heading.id = 'decision-title';
+		heading.textContent = title;
+		const copy = document.createElement('p');
+		copy.id = 'decision-detail';
+		copy.textContent = detail;
+		const actions = document.createElement('div');
+		actions.className = 'actions';
+		const stay = document.createElement('button');
+		stay.type = 'button';
+		stay.className = 'secondary';
+		stay.textContent = cancel;
+		stay.autofocus = true;
+		const cancelDecision = () => {
+			// Cancelling a second confirmation during Save and continue should
+			// keep the next manual save on this page.
+			afterSave = undefined;
+		};
+		dialog.oncancel = cancelDecision;
+		stay.onclick = () => {
+			cancelDecision();
+			dialog.close();
+		};
+		choices.forEach(([label, run], index) => {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = index ? 'secondary' : 'primary';
+			button.textContent = label;
+			button.onclick = () => {
+				dialog.close();
+				run();
+			};
+			actions.append(button);
+		});
+		actions.append(stay);
+		dialog.append(heading, copy, actions);
+		document.body.append(dialog);
+		dialog.onclose = () => dialog.remove();
+		dialog.showModal();
+	}
+
+	function saveNextEditor() {
+		if (!afterSave) {
+			return;
+		}
+		const key = dirtyEditors.values().next().value;
+		if (!key) {
+			const next = afterSave;
+			afterSave = undefined;
+			next();
+		} else if (!saving.has(key)) {
+			$(SAVE_BUTTONS[key]).click();
+		}
+	}
+
+	function guardNavigation(next: () => void) {
+		if (!hasDirtyEditors()) {
+			next();
+			return;
+		}
+		const labels = [...dirtyEditors].map((key) => EDITOR_NAMES[key]).join(', ');
+		const choices: [string, () => void][] = [['Save and continue', () => {
+			afterSave = next;
+			saveNextEditor();
+		}]];
+		if (!saving.size) {
+			choices.push(['Discard changes', () => {
+				afterSave = undefined;
+				for (const key of [...dirtyEditors]) {
+					markDirty(key, false);
+				}
+				closeProviderEditor();
+				closeMcpEditor();
+				closePromptDialog();
+				if (promptsData) {
+					acceptPrompts(promptsData);
+				}
+				renderActive();
+				status('Changes discarded.');
+				next();
+			}]);
+		}
+		ask('Unsaved changes', labels + ' · ' + SCOPE_TITLES[activeScope], choices, 'Keep editing');
+	}
+
 	// The scope selector names where a write lands.
 	const SCOPE_HINTS = {
 		user: 'Changes apply globally and become the default for every workspace.',
@@ -96,6 +364,7 @@ declare function acquireVsCodeApi(): {
 		session: 'Session — this chat only',
 	};
 	const SESSION_TABS = new Set(['agent', 'policies', 'models']);
+	const scopeLocks: Array<() => void> = [];
 	const SESSION_MODEL_CONTROLS = new Set(['model-provider', 'model', 'model-refresh', 'reasoning-effort', 'context-window']);
 	// The extension's first-paint answers: a fresh panel starts where the extension says, while a live
 	// webview's remembered pick still wins. The paths let the first paint name the right file before
@@ -137,6 +406,7 @@ declare function acquireVsCodeApi(): {
 			const available = scopeAvailable(name);
 			button.classList.toggle('is-on', on);
 			button.setAttribute('aria-checked', String(on));
+			button.tabIndex = on ? 0 : -1;
 			button.disabled = !available;
 			let tip = SCOPE_TITLES[name] + ' — ' + SCOPE_HINTS[name];
 			if (!available) {
@@ -172,13 +442,13 @@ declare function acquireVsCodeApi(): {
 		path.setAttribute('aria-label', file ? 'Open ' + file + ' in the editor' : 'No settings file for this session');
 		const reset = $('session-reset');
 		if (reset) {
-			reset.hidden = activeScope !== 'session' || !scopeInfo.sessionAvailable;
+			reset.hidden = activeScope !== 'session' || !state?.session?.overrides?.length;
 		}
 		const overrides = $('session-overrides');
 		if (overrides) {
 			const keys = (state && state.session && state.session.overrides) || [];
 			overrides.hidden = activeScope !== 'session' || !keys.length;
-			overrides.textContent = keys.length ? 'This chat overrides: ' + keys.join(', ') : '';
+			overrides.textContent = keys.length + (keys.length === 1 ? ' override' : ' overrides');
 		}
 	}
 
@@ -195,14 +465,37 @@ declare function acquireVsCodeApi(): {
 			scope = fallback;
 		}
 		if (scope !== activeScope && hasDirtyEditors()) {
-			status('Unsaved changes — save or discard them before switching scope.', true);
+			guardNavigation(() => showScope(scope, validate));
 			return;
 		}
 		const previous = activeScope;
+		if (previous !== scope) {
+			releaseScopeLocks();
+			dismissModelMenus();
+		}
 		activeScope = scope;
 		store.set({ settingsScope: scope });
-		if (previous !== scope) {
+		if (previous !== scope || (state && !ready && state.selectedScope !== scope && !scopeRequest)) {
 			post({ type: 'selectScope', scope });
+		}
+		if (state && previous !== scope) {
+			closeProviderEditor();
+			closeMcpEditor();
+			closePromptDialog();
+			promptLayout = null;
+			promptsData = null;
+			if (activeTab === 'prompts' || activeTab === 'tools') {
+				post({ type: 'prompts', scope });
+			}
+			status('');
+		}
+		// Keep scope navigation usable even if an extension host takes a long time to reply.
+		for (const element of document.querySelectorAll<HTMLElement>('#scope-info, section[data-pane]')) {
+			element.inert = Boolean(sessionRequest);
+		}
+		$('content').setAttribute('aria-busy', String(Boolean(sessionRequest)));
+		if (sessionRequest) {
+			status('Checking active chat…');
 		}
 		syncScopeControls();
 		if (state && previous !== scope) {
@@ -216,17 +509,23 @@ declare function acquireVsCodeApi(): {
 	for (const [index, button] of scopeButtons.entries()) {
 		button.addEventListener('click', () => showScope(button.dataset.scope, true));
 		button.addEventListener('keydown', (event?: any) => {
-			let next = index;
+			let direction = 0;
 			if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
-				next = (index + 1) % scopeButtons.length;
+				direction = 1;
 			} else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
-				next = (index - 1 + scopeButtons.length) % scopeButtons.length;
+				direction = -1;
 			} else {
 				return;
 			}
 			event.preventDefault();
-			scopeButtons[next].focus();
-			scopeButtons[next].click();
+			for (let offset = 1; offset < scopeButtons.length; offset++) {
+				const next = scopeButtons[(index + direction * offset + scopeButtons.length) % scopeButtons.length];
+				if (!next.disabled) {
+					next.focus();
+					next.click();
+					break;
+				}
+			}
 		});
 	}
 	$('scope-path').addEventListener('click', () => {
@@ -237,11 +536,32 @@ declare function acquireVsCodeApi(): {
 	});
 	const sessionReset = $('session-reset');
 	if (sessionReset) {
-		sessionReset.addEventListener('click', () => post({ type: 'resetSession' }));
+		sessionReset.addEventListener('click', () => {
+			const chat = state?.session;
+			if (!chat?.overrides?.length || sessionRequest) {
+				return;
+			}
+			ask('Clear settings overrides for “' + chat.title + '”?',
+				chat.overrides.join(', ') + '. The chat and its files will be kept.',
+				[['Clear overrides', () => {
+					if (state?.session?.id === chat.id && state.session.revision === chat.revision) {
+						post({ type: 'resetSession' });
+					} else {
+						status('The chat changed. Review its settings before clearing overrides.', true);
+					}
+				}]]);
+		});
 	}
 	showScope(activeScope, false);
 
 	/* ------------------------------------------------------------------ tabs */
+
+	const paneScroll = new Map<string, number>();
+	function rememberPaneScroll() {
+		if (ready && searchResults?.hidden) {
+			paneScroll.set(activeTab, $('content').scrollTop);
+		}
+	}
 
 	function showTab(name?: any) {
 		name = migrateTab(name);
@@ -249,9 +569,11 @@ declare function acquireVsCodeApi(): {
 			name = 'agent';
 		}
 		if (name !== activeTab && hasDirtyEditors()) {
-			status('Unsaved changes — save or discard them before leaving this page.', true);
+			guardNavigation(() => showTab(name));
 			return;
 		}
+		rememberPaneScroll();
+		dismissModelMenus();
 		// A row's sheet belongs to the Prompts or Tools tab; leaving the tab puts it away. The
 		// assembled message sheet belongs to Prompts → Messages and must not survive a page switch.
 		closePromptDialog();
@@ -296,15 +618,25 @@ declare function acquireVsCodeApi(): {
 		decorateFields();
 		// A query keeps its results view across tab clicks; clearing it is handled by the tab listener.
 		applySearch();
+		if (searchResults?.hidden) {
+			$('content').scrollTop = paneScroll.get(activeTab) || 0;
+		}
 	}
 
 	const tabButtons = [...document.querySelectorAll('.tab')];
 	for (const tab of tabButtons) {
+		tab.setAttribute('aria-label', tab.querySelector('.tab-label')?.textContent || tab.dataset.tab);
 		tab.addEventListener('click', () => {
-			if (search) {
-				search.value = '';
+			const open = () => {
+				resetSearch();
+				showTab(tab.dataset.tab);
+				tab.focus();
+			};
+			if (tab.dataset.tab !== activeTab) {
+				guardNavigation(open);
+			} else {
+				open();
 			}
-			showTab(tab.dataset.tab);
 		});
 		tab.addEventListener('keydown', (event?: any) => {
 			const current = tabButtons.indexOf(tab);
@@ -336,8 +668,19 @@ declare function acquireVsCodeApi(): {
 	const SIDE_RAIL = 52;
 	const SIDE_MIN = 132;
 	const SIDE_MAX = 380;
+	if (typeof ResizeObserver !== 'undefined') {
+		new ResizeObserver(() => {
+			const height = $('scope-bar').getBoundingClientRect().height;
+			$('content').style.setProperty('--scope-height', height + 12 + 'px');
+		}).observe($('scope-bar'));
+	}
 	const side = $('side');
 	const resizer = $('side-resizer');
+	const search = $('search');
+	const compactSearch = $('compact-search');
+	const searchOpener = $('open-search');
+	const searchCloser = $('close-search');
+	const narrowSide = () => window.innerWidth <= 600;
 	const clampSide = (value?: any) => Math.max(SIDE_MIN, Math.min(SIDE_MAX, value));
 	const savedSide = vscode.getState() || {};
 	let sideWidth =
@@ -345,15 +688,32 @@ declare function acquireVsCodeApi(): {
 			? clampSide(Number(savedSide.sideWidth))
 			: null;
 	let sideCompact = Boolean(savedSide.sideCompact);
-	const sideShownWidth = () =>
-		sideCompact ? SIDE_RAIL : Math.round(side.getBoundingClientRect().width) || SIDE_MIN;
+	function setCompactSearch(open: boolean) {
+		if (!compactSearch || !search) {
+			return;
+		}
+		compactSearch.hidden = !open;
+		searchOpener.setAttribute('aria-expanded', String(open));
+		if (open && search.parentNode !== compactSearch) {
+			compactSearch.insertBefore(search, searchCloser);
+		} else if (!open && search.parentNode === compactSearch) {
+			side.insertBefore(search, $('tabs'));
+		}
+	}
 	const applySide = (persist?: any) => {
 		if (!side || !resizer) {
 			return;
 		}
-		side.classList.toggle('compact', sideCompact);
-		side.style.width = sideCompact ? SIDE_RAIL + 'px' : sideWidth === null ? '' : sideWidth + 'px';
-		resizer.setAttribute('aria-valuenow', String(sideShownWidth()));
+		const compact = sideCompact || narrowSide();
+		side.classList.toggle('compact', compact);
+		side.style.width = compact ? SIDE_RAIL + 'px' : sideWidth === null ? '' : sideWidth + 'px';
+		const focused = document.activeElement === search;
+		setCompactSearch(compact && (focused || Boolean(search?.value.trim())));
+		if (focused) {
+			search.focus({ preventScroll: true });
+		}
+		resizer.hidden = narrowSide();
+		resizer.setAttribute('aria-valuenow', String(compact ? SIDE_RAIL : Math.round(side.getBoundingClientRect().width) || SIDE_MIN));
 		resizer.setAttribute('aria-valuemin', String(SIDE_RAIL));
 		resizer.setAttribute('aria-valuemax', String(SIDE_MAX));
 		if (persist) {
@@ -361,6 +721,7 @@ declare function acquireVsCodeApi(): {
 		}
 	};
 	applySide(false);
+	window.addEventListener('resize', () => applySide(false));
 	if (side && resizer) {
 		let drag: any = null;
 		const end = (event?: any) => {
@@ -437,7 +798,6 @@ declare function acquireVsCodeApi(): {
 
 	// The sidebar search is a real settings search: it indexes every pane, then swaps the page for a
 	// grouped result list. A blank query restores the remembered tab.
-	const search = $('search');
 	const searchResults = $('search-results');
 	const searchResultsList = $('search-results-list');
 	let searchIndex = [];
@@ -450,36 +810,50 @@ declare function acquireVsCodeApi(): {
 		return label ? plainText(label.textContent) : pane;
 	}
 
-	function fieldLabelOf(field?: any) {
-		const label = field.querySelector(':scope > label');
-		return label ? plainText(label.textContent) : '';
-	}
-
 	function groupTitleOf(field?: any) {
 		const group = field.closest('.group');
 		const title = group && group.previousElementSibling;
 		return title && title.classList.contains('group-title') ? plainText(title.textContent) : '';
 	}
 
-	/** The DOM is the source of truth: re-read it after each render so dynamic rows are searchable. */
+	// Index labels and help copy, never rendered previews, credentials or input values.
+	const paneAliases = {
+		models: '模型 服务商 提供商', policies: '策略 权限', agent: '代理 智能体', ui: '界面',
+		prompts: '提示词 系统提示', plugins: '插件', tools: '工具', subagents: '子代理 子智能体', mcp: '服务器',
+	};
+	const fieldAliases = {
+		timeout: '超时 命令超时', wd: '目录 工作目录', model: '默认模型', 'context-window': '上下文窗口',
+		'reasoning-effort': '推理强度', context: '模型收到的内容', display: '聊天显示 消息显示',
+		'pe-id': '服务商标识', 'pe-base': '端点 地址', 'pe-key-source': '密钥 API key',
+		'pe-key-env': '环境变量 密钥', 'sandbox-mode': '沙箱', approval: '审批 确认', mode: '工作模式',
+		network: '网络访问', 'rules-deny': '拒绝 禁止', 'rules-allow': '允许', 'rules-ask': '询问',
+	};
 	function buildSearchIndex() {
 		searchIndex = [];
 		for (const pane of document.querySelectorAll('section[data-pane]')) {
 			const paneName = pane.dataset.pane || '';
 			const tab = tabLabelOf(paneName);
 			for (const field of pane.querySelectorAll('.field')) {
-				const label = fieldLabelOf(field);
-				if (!label) {
-					continue;
+				const labels = field.querySelectorAll(':scope > label:not(.check), :scope > .row > .route-label');
+				const group = groupTitleOf(field);
+				const hint = plainText(field.querySelector(':scope > .hint')?.textContent);
+				for (const title of labels) {
+					const label = plainText(title.textContent);
+					if (!label) {
+						continue;
+					}
+					const id = (title.getAttribute('for') || '').replace(/-search$/, '');
+					const key = id && $(id)?.dataset.key;
+					searchIndex.push({
+						pane: paneName,
+						tab,
+						group,
+						label,
+						id,
+						element: field,
+						text: [label, id, key, tab, group, hint, paneAliases[paneName], fieldAliases[id]].filter(Boolean).join(' ').toLowerCase(),
+					});
 				}
-				searchIndex.push({
-					pane: paneName,
-					tab,
-					group: groupTitleOf(field),
-					label,
-					element: field,
-					text: plainText(field.textContent).toLowerCase(),
-				});
 			}
 			// Agent grant cards are repeated settings rows, not `.field` blocks.
 			for (const card of pane.querySelectorAll('#subagent-rows .subagent-card')) {
@@ -531,7 +905,9 @@ declare function acquireVsCodeApi(): {
 	function renderSearchResults(query?: any) {
 		buildSearchIndex();
 		searchResultsList.innerHTML = '';
-		const matches = searchIndex.filter((item?: any) => item.text.includes(query));
+		const terms = query.split(/\s+/);
+		const matches = searchIndex.filter((item?: any) => terms.every((term) => item.text.includes(term)));
+		$('search-count').textContent = String(matches.length);
 		if (!matches.length) {
 			const empty = document.createElement('p');
 			empty.className = 'hint search-empty';
@@ -553,26 +929,101 @@ declare function acquireVsCodeApi(): {
 		}
 	}
 
-	function openSearchResult(item?: any) {
+	function resetSearch() {
 		if (search) {
 			search.value = '';
 		}
-		searchResults.hidden = true;
-		showTab(item.pane);
-		requestAnimationFrame(() => {
-			const target =
-				item.element.isConnected
-					? item.element
-					: [...document.querySelectorAll('#subagent-rows .subagent-card')].find(
-							(card?: any) => plainText(card.querySelector('.subagent-name')?.textContent) === item.label,
-						) || item.element;
-			target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-			target.classList.add('is-search-hit');
-			setTimeout(() => target.classList.remove('is-search-hit'), 1600);
-			const control = target.querySelector('input, select, textarea, button');
-			if (control) {
-				control.focus({ preventScroll: true });
+		setCompactSearch(false);
+	}
+
+	function closeSearch() {
+		resetSearch();
+		applySearch();
+		if (side.classList.contains('compact')) {
+			searchOpener.focus();
+		} else {
+			$('tab-' + activeTab)?.focus();
+		}
+	}
+
+	function focusSearch() {
+		if (side.classList.contains('compact')) {
+			setCompactSearch(true);
+		}
+		dismissModelMenus();
+		search.focus();
+		search.select();
+	}
+
+	function locateSearchResult(item: any) {
+		if (item.pane !== activeTab || !searchResults.hidden) {
+			return;
+		}
+		let target = item.element.isConnected
+			? item.element
+			: [...document.querySelectorAll('#subagent-rows .subagent-card')].find(
+					(card?: any) => plainText(card.querySelector('.subagent-name')?.textContent) === item.label,
+				);
+		if (!target) {
+			return;
+		}
+		if (target.classList.contains('subagent-card') && target.hidden) {
+			$('subagent-filter').value = '';
+			filterRoles();
+		}
+		let control = item.id && $(item.id);
+		// Some fields belong to an instance editor. Only open it when the resource is unambiguous.
+		if (target.closest('#provider-editor[hidden]')) {
+			const providers = scopedProviders();
+			if (activeScope !== 'session' && providers.length === 1) {
+				openProviderEditor(providers[0].id);
+			} else {
+				target = $('provider-list').closest('.field');
+				control = $('provider-list').querySelector('.provider-list-row[role="button"]') || $('providers-add');
+				status(activeScope === 'session' ? 'Choose User or Workspace to edit providers.' :
+					'Choose a provider to view ' + item.label + '.');
 			}
+		}
+		if (target.closest('#mcp-editor[hidden]')) {
+			const servers = Object.keys(mcpServersOf());
+			if (activeScope !== 'session' && servers.length === 1) {
+				openMcpEditor(servers[0]);
+			} else {
+				target = $('mcp-list').closest('.field');
+				control = $('mcp-list').querySelector('button.provider-list-row') || $('mcp-add');
+				status(activeScope === 'session' ? 'Choose User or Workspace to edit MCP servers.' :
+					'Choose a server to view ' + item.label + '.');
+			}
+		}
+		if (target.closest('#mcp-http-fields[hidden], #mcp-stdio-fields[hidden]')) {
+			control = $('mcp-kind');
+			target = control.closest('.field');
+			status('This field depends on the server transport. Review it before making changes.');
+		}
+		if (target.closest('[hidden]')) {
+			target = $('pane-' + item.pane);
+			control = null;
+		}
+		for (let fold = target.closest('details'); fold; fold = fold.parentElement?.closest('details')) {
+			fold.open = true;
+		}
+		control = control?._combo?.input || control || target.querySelector('input, select, textarea, button');
+		target.scrollIntoView({ block: 'center' });
+		target.classList.add('is-search-hit');
+		setTimeout(() => target.classList.remove('is-search-hit'), 1600);
+		if (control && !control.disabled && control.getClientRects().length) {
+			control.focus({ preventScroll: true });
+		} else {
+			target.tabIndex = -1;
+			target.focus({ preventScroll: true });
+		}
+	}
+
+	function openSearchResult(item?: any) {
+		guardNavigation(() => {
+			resetSearch();
+			showTab(item.pane);
+			requestAnimationFrame(() => locateSearchResult(item));
 		});
 	}
 
@@ -582,15 +1033,17 @@ declare function acquireVsCodeApi(): {
 		}
 		const query = search.value.trim().toLowerCase();
 		if (!query) {
+			const restore = !searchResults.hidden;
 			searchResults.hidden = true;
 			setPanesVisible(activeTab);
-			buildSearchIndex();
+			if (restore) {
+				$('content').scrollTop = paneScroll.get(activeTab) || 0;
+			}
 			return;
 		}
+		rememberPaneScroll();
 		searchResults.hidden = false;
-		for (const pane of document.querySelectorAll('section[data-pane]')) {
-			pane.hidden = true;
-		}
+		setPanesVisible('');
 		renderSearchResults(query);
 	}
 
@@ -637,21 +1090,33 @@ declare function acquireVsCodeApi(): {
 	}
 
 	if (search) {
+		searchOpener.addEventListener('click', () => compactSearch.hidden ? focusSearch() : closeSearch());
+		searchCloser.addEventListener('click', closeSearch);
 		search.addEventListener('input', () => {
 			applySearch();
+			if (!searchResults.hidden) {
+				$('content').scrollTop = 0;
+			}
 		});
 		search.addEventListener('keydown', (event?: any) => {
-			if (event.key === 'Escape') {
-				search.value = '';
-				applySearch();
-				search.blur();
+			if (event.isComposing || event.keyCode === 229) {
+				return;
+			}
+			if ((event.key === 'ArrowDown' || event.key === 'Enter') && !searchResults.hidden) {
+				event.preventDefault();
+				searchResultsList.querySelector('button')?.focus();
 			}
 		});
 		document.addEventListener('keydown', (event?: any) => {
+			if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) {
+				return;
+			}
 			if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f') {
 				event.preventDefault();
-				search.focus();
-				search.select();
+				focusSearch();
+			} else if (event.key === 'Escape' && (!searchResults.hidden || document.activeElement === search)) {
+				event.preventDefault();
+				closeSearch();
 			}
 		});
 	}
@@ -773,6 +1238,21 @@ declare function acquireVsCodeApi(): {
 	}
 
 	let modelComboSeq = 0;
+	function dismissModelMenus(except?: HTMLSelectElement) {
+		for (const select of document.querySelectorAll('.model-combo-native')) {
+			if (select !== except) {
+				closeModelCombo(select);
+			}
+		}
+	}
+	function positionModelMenu(combo: any) {
+		const rect = combo.wrap.getBoundingClientRect();
+		const below = window.innerHeight - rect.bottom - 8;
+		const above = rect.top - $('scope-bar').getBoundingClientRect().bottom - 8;
+		const up = below < 200 && above > below;
+		combo.menu.classList.toggle('opens-up', up);
+		combo.menu.style.maxHeight = Math.max(52, Math.min(260, up ? above : below)) + 'px';
+	}
 
 	/** The text a closed combobox shows: the selected option's display name. */
 	function selectedModelText(select?: any) {
@@ -823,6 +1303,7 @@ declare function acquireVsCodeApi(): {
 		}
 		const next = Math.max(0, Math.min(index, options.length - 1));
 		combo.active = next;
+		combo.input.setAttribute('aria-activedescendant', options[next].id);
 		for (let i = 0; i < options.length; i++) {
 			const on = i === next;
 			options[i].classList.toggle('is-active', on);
@@ -844,7 +1325,9 @@ declare function acquireVsCodeApi(): {
 		combo.menu.innerHTML = '';
 		if (!rows.length) {
 			const empty = document.createElement('div');
+			combo.input.removeAttribute('aria-activedescendant');
 			empty.className = 'model-combo-empty';
+			empty.setAttribute('role', 'status');
 			empty.textContent = 'No models match';
 			combo.menu.append(empty);
 			combo.active = -1;
@@ -854,6 +1337,8 @@ declare function acquireVsCodeApi(): {
 				const button = document.createElement('button');
 				button.type = 'button';
 				button.className = 'model-combo-option';
+				button.id = combo.menu.id + '-option-' + index;
+				button.title = modelOptionText(row);
 				button.setAttribute('role', 'option');
 				button.tabIndex = -1;
 				const label = document.createElement('span');
@@ -875,6 +1360,13 @@ declare function acquireVsCodeApi(): {
 			setModelComboActive(select, current >= 0 ? current : 0, false);
 		}
 		combo.menu.hidden = !combo.open;
+		if (combo.open) {
+			positionModelMenu(combo);
+			if (combo.active >= 0) {
+				const option = combo.menu.children[combo.active];
+				combo.menu.scrollTop = option.offsetTop - (combo.menu.clientHeight - option.offsetHeight) / 2;
+			}
+		}
 		combo.input.setAttribute('aria-expanded', String(Boolean(combo.open)));
 	}
 
@@ -883,15 +1375,17 @@ declare function acquireVsCodeApi(): {
 		if (!combo) {
 			return;
 		}
+		combo.input.disabled = select.disabled;
 		const row = modelComboRows(select).find((item?: any) => String(item.id) === String(select.value));
 		combo.input.value = row ? String(row.label || row.modelId || row.id || '') : selectedModelText(select);
 	}
 
 	function openModelCombo(select?: any) {
 		const combo = select && select._combo;
-		if (!combo) {
+		if (!combo || select.disabled || combo.input.disabled) {
 			return;
 		}
+		dismissModelMenus(select);
 		combo.open = true;
 		combo.input.value = '';
 		renderModelCombo(select);
@@ -906,21 +1400,20 @@ declare function acquireVsCodeApi(): {
 		combo.open = false;
 		combo.menu.hidden = true;
 		combo.input.setAttribute('aria-expanded', 'false');
+		combo.input.removeAttribute('aria-activedescendant');
 		syncModelCombo(select);
 	}
 
 	function pickModelCombo(select?: any, row?: any) {
 		const combo = select && select._combo;
-		if (!combo) {
+		if (!combo || select.disabled || combo.input.disabled || !combo.open) {
 			return;
 		}
-		combo.open = false;
-		combo.menu.hidden = true;
-		combo.input.setAttribute('aria-expanded', 'false');
+		closeModelCombo(select);
 		select.value = String(row.id ?? '');
 		select.dispatchEvent(new Event('change', { bubbles: true }));
 		syncModelCombo(select);
-		combo.input.blur();
+		combo.input.select();
 	}
 
 	/** A native select plus a type-to-filter combobox: the select stays the value and change source. */
@@ -932,6 +1425,14 @@ declare function acquireVsCodeApi(): {
 		wrap.className = 'model-combo';
 		const input = document.createElement('input');
 		input.className = 'control model-combo-input';
+		input.id = select.id + '-search';
+		const label = document.querySelector('label[for="' + select.id + '"]') as HTMLLabelElement;
+		if (label) {
+			label.htmlFor = input.id;
+		} else {
+			const purpose = select.closest('.row')?.querySelector('.route-label')?.textContent;
+			input.setAttribute('aria-label', purpose ? purpose + ' model' : 'Model');
+		}
 		input.type = 'text';
 		input.autocomplete = 'off';
 		input.spellcheck = false;
@@ -957,7 +1458,7 @@ declare function acquireVsCodeApi(): {
 				syncModelCombo(select);
 			}
 		});
-		input.addEventListener('focus', () => openModelCombo(select));
+		input.addEventListener('focus', () => input.select());
 		input.addEventListener('click', () => {
 			if (!select._combo.open) {
 				openModelCombo(select);
@@ -969,10 +1470,14 @@ declare function acquireVsCodeApi(): {
 		});
 		input.addEventListener('keydown', (event?: any) => {
 			const combo = select._combo;
+			if (event.isComposing || event.keyCode === 229) {
+				return;
+			}
 			if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 				event.preventDefault();
 				if (!combo.open) {
 					openModelCombo(select);
+					return;
 				}
 				setModelComboActive(select, combo.active + (event.key === 'ArrowDown' ? 1 : -1));
 			} else if (event.key === 'Enter') {
@@ -1011,7 +1516,9 @@ declare function acquireVsCodeApi(): {
 		if (!select._combo) {
 			return;
 		}
-		if (!select._combo.open) {
+		if (select.disabled && select._combo.open) {
+			closeModelCombo(select);
+		} else if (!select._combo.open) {
 			syncModelCombo(select);
 		}
 	}
@@ -1021,7 +1528,7 @@ declare function acquireVsCodeApi(): {
 		if (!node) {
 			return;
 		}
-		if (document.activeElement === node || (node._combo && node._combo.wrap.contains(document.activeElement))) {
+		if (document.activeElement === node || (node._combo?.open && node._combo.wrap.contains(document.activeElement))) {
 			return;
 		}
 		node.innerHTML = '';
@@ -1133,7 +1640,7 @@ declare function acquireVsCodeApi(): {
 			if ((provNode && document.activeElement === provNode) || document.activeElement === node) {
 				continue;
 			}
-			const current = ((state.config && state.config.modelRoutes) || {})[key] || '';
+			const current = (configOf()?.modelRoutes || {})[key] || '';
 			const entryId = current ? current.split(':')[0] : '';
 			if (provNode) {
 				provNode.innerHTML = '';
@@ -1195,7 +1702,172 @@ declare function acquireVsCodeApi(): {
 	}
 
 	function configOf() {
-		return activeScope === 'session' && state && state.sessionConfig ? state.sessionConfig : state && state.config;
+		if (activeScope === 'session') {
+			return state?.sessionConfig || state?.config;
+		}
+		return state?.layerConfigs?.[activeScope] || state?.config;
+	}
+
+	const labelsFor = {
+		mode: 'modes', approval: 'approvals', dangerousCommands: 'dangerous', sandboxMode: 'sandboxes',
+		approvalResponse: 'approvalResponses', contextForm: 'contexts', displayForm: 'displays',
+		toolCard: 'toolCards', scratchCleanup: 'scratchCleanups',
+	};
+	function valueLabel(key: string, value: any) {
+		const label = state.labels?.[labelsFor[key]]?.[value];
+		if (typeof label === 'string') {
+			return label.split(' — ')[0];
+		}
+		if (typeof value === 'boolean') {
+			return value ? 'On' : 'Off';
+		}
+		if (key === 'permissions') {
+			return ['allow', 'ask', 'deny'].map((kind) => kind + ' ' + (value?.[kind]?.length || 0)).join(', ');
+		}
+		if (Array.isArray(value)) {
+			return value.length + ' entries';
+		}
+		if (value && typeof value === 'object') {
+			return Object.entries(value)
+				.filter(([, v]) => typeof v === 'number' || typeof v === 'string')
+				.map(([k, v]) => k + ' ' + v).join(', ') || 'Default';
+		}
+		if (key === 'commandTimeout') {
+			return value + ' s';
+		}
+		if (key === 'contextWindow' && value === 0) {
+			return 'Auto';
+		}
+		return value === '' || value === undefined || value === null ? 'Default' : String(value);
+	}
+
+	/** Scope comparisons are limited to visible settings. Provider JSON, credentials and draft
+	 * text never enter the summary. Always include every override affected by Clear this chat. */
+	function renderScopeDetails() {
+		const info = $('scope-info');
+		const layer = state?.layerConfigs;
+		const pane = document.querySelector('section[data-pane="' + activeTab + '"]');
+		if (!info || !pane || !layer || !state.layerKeys) {
+			return;
+		}
+		const session = state.session;
+		const inChat = activeScope === 'session';
+		const available = scopeInfo.folderOpen && scopeInfo.trusted;
+		const shared = inChat && !SESSION_TABS.has(activeTab);
+		const scopeName = inChat ? 'Chat · ' + (session?.title || 'No active chat')
+			: (activeScope === 'workspace' ? 'Workspace' : 'User') + ' · ' + scopeFile(activeScope);
+		$('scope-target').textContent = shared ? 'Shared settings · Read only in Session' : 'Editing ' + scopeName;
+		$('scope-target').title = scopeName;
+		const keys = new Set<string>(inChat ? session?.overrides || [] : []);
+		const controls = pane.querySelectorAll('[data-key],[data-session-key]');
+		for (const node of controls) {
+			const name = node.dataset.key || node.dataset.sessionKey;
+			const key = ['allow', 'ask', 'deny'].includes(name) ? 'permissions' : name;
+			if (!key || !Object.hasOwn(layer.user, key) || (inChat && !state.sessionKeys?.includes(key))) {
+				continue;
+			}
+			keys.add(key);
+		}
+		if (activeTab === 'models' && !inChat) {
+			keys.add('modelRoutes');
+		}
+		const overrides = session?.overrides || [];
+		info.hidden = false;
+		$('scope-compare-label').textContent = keys.size ? 'Compare values' : 'Scope details';
+		$('scope-legend').textContent = shared
+			? 'Choose User or Workspace to edit this shared page. Chat overrides are listed below.'
+			: (inChat ? 'Changes apply to the next turn of this chat. ' : SCOPE_HINTS[activeScope] + ' ') +
+				(session ? 'Next turn · ' + session.title : 'There is no active chat.');
+		const group = $('layer-values');
+		const focused = group.contains(document.activeElement) ? (document.activeElement as HTMLElement)?.dataset.resetKey : '';
+		group.replaceChildren();
+		const selectedScope = activeScope;
+		for (const key of keys) {
+			if (!Object.hasOwn(layer.user, key) || ['providers', 'subagents'].includes(key)) {
+				continue;
+			}
+			const user = state.layerKeys.user.includes(key);
+			const workspace = available && state.layerKeys.workspace.includes(key);
+			const overridden = overrides.includes(key);
+			const owns = inChat ? overridden : activeScope === 'workspace' ? workspace : user;
+			const source = overridden ? 'Chat' : workspace ? 'Workspace' : user ? 'User' : 'Default';
+			const next = valueLabel(key, (state.sessionConfig || state.config)[key]);
+			const values = [(user ? 'User ' : 'Default ') + valueLabel(key, layer.user[key])];
+			if (available) {
+				values.push(workspace ? 'Workspace ' + valueLabel(key, layer.workspace[key]) : 'Workspace inherits');
+			}
+			if (session && state.sessionKeys?.includes(key)) {
+				values.push(overridden ? 'Chat ' + next : 'Chat inherits');
+			}
+			const row = document.createElement('div');
+			row.className = 'layer-item';
+			const label = document.createElement('strong');
+			const name = key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, (first) => first.toUpperCase());
+			label.textContent = name;
+			const choices = document.createElement('span');
+			choices.textContent = values.join(' → ');
+			const selected = document.createElement('span');
+			selected.className = 'layer-effective';
+			selected.textContent = (session ? 'Next turn' : 'Effective') + ' · ' + next + ' (' + source + ')';
+			row.append(label, choices, selected);
+			if (owns) {
+				const reset = document.createElement('button');
+				reset.type = 'button';
+				reset.className = 'secondary';
+				reset.textContent = 'Inherit';
+				reset.dataset.resetKey = key;
+				reset.setAttribute('aria-label', 'Restore inheritance for ' + name);
+				reset.onclick = () => guardNavigation(() => {
+					ask('Restore inheritance for ' + name + '?', 'Remove this override from ' + scopeName + '.', [
+						['Restore inheritance', () => {
+							if (selectedScope !== activeScope || (inChat && (state.session?.id !== session.id ||
+								state.session.revision !== session.revision))) {
+								status('The target changed. Review the selected scope and try again.', true);
+								return;
+							}
+							post({ type: 'resetSetting', key, scope: selectedScope });
+						}],
+					]);
+				});
+				row.append(reset);
+			}
+			group.append(row);
+		}
+		if (focused) {
+			(group.querySelector('[data-reset-key="' + focused + '"]') || info.querySelector('summary')).focus({ preventScroll: true });
+		}
+	}
+
+	function renderModelPreferences(config: any) {
+		const { levels, canDisable, hint, provider } = effortOptions(config.thinking);
+		const pick = config.reasoningEffort || 'auto';
+		const choices = ['auto', ...(canDisable ? ['none'] : []), ...levels];
+		const select = $('reasoning-effort');
+		const resolved = config.reasoningEffortResolved;
+		const display = effortValue(pick, resolved);
+		if (select && document.activeElement !== select) {
+			select.innerHTML = '';
+			if (!choices.includes(pick)) {
+				const saved = option([pick, display + ' (saved preference)'], pick);
+				saved.disabled = true;
+				select.append(saved);
+			}
+			for (const id of choices) {
+				select.append(option([id, id === pick ? display : effortLabel(id)], pick));
+			}
+		}
+		const explanation = $('effort-hint');
+		if (explanation) {
+			explanation.textContent = hint + ' ' + provider;
+		}
+		const windowHint = $('window-hint');
+		const declared = Number(config.modelWindow);
+		if (windowHint) {
+			const exceeds = declared > 0 && Number(config.contextWindow) > declared;
+			windowHint.textContent = (exceeds ? 'Above the declared limit. ' : '') + '0 uses ' +
+				(declared ? 'the model window of ' + declared.toLocaleString() + ' tokens.' : 'the model window or the fallback if unknown.');
+			windowHint.classList.toggle('is-warning', Boolean(exceeds));
+		}
 	}
 
 	function renderLiveForm() {
@@ -1215,7 +1887,7 @@ declare function acquireVsCodeApi(): {
 		put($('compaction-headroom'), String(config.compactionHeadroom));
 		put($('compaction-retain'), String(config.compactionRetainPercent));
 		fillModels(state.models, config.model);
-		put($('reasoning-effort'), config.reasoningEffort || 'auto');
+		renderModelPreferences(config);
 		put($('context-window'), String(config.contextWindow ?? 0));
 		const checked = (id?: any, value?: any) => {
 			const node = $(id);
@@ -1257,64 +1929,101 @@ declare function acquireVsCodeApi(): {
 		}
 	}
 
-	/** The Subagents tab: its budget source/default and one card per catalog agent, with the grant
-	 *  each capability needs. The tools live behind an expander so the list stays scannable. */
-	/** Session scope only edits keys in `state.sessionKeys`; shared controls are visibly disabled. */
+	/** A scope restriction overlays a control's business state. Release it before rendering
+	 * a new layer so disabled actions (e.g. an untrusted folder) keep their own rules. */
+	function releaseScopeLocks() {
+		for (const undo of scopeLocks) {
+			undo();
+		}
+		scopeLocks.length = 0;
+	}
+
 	function syncScopeFields() {
-		const session = activeScope === 'session';
-		const keys = new Set((state && state.sessionKeys) || []);
-		const restore = (node?: any) => {
-			if (node.dataset.scopeDisabled !== '1') {
-				return;
+		releaseScopeLocks();
+		const pane = document.querySelector('section[data-pane="' + activeTab + '"]');
+		if (!pane || activeScope !== 'session') {
+			return;
+		}
+		const keys = new Set(state?.sessionKeys || []);
+		for (const node of pane.querySelectorAll('input, select, textarea, button, [role="button"], .provider-key')) {
+			// The visible combobox input and all of its choices follow the underlying model key.
+			const source = node.closest('.model-combo')?.querySelector('select') || node;
+			const key = source.getAttribute('data-key') || source.closest('[data-session-key]')?.getAttribute('data-session-key');
+			const shared = !SESSION_TABS.has(activeTab);
+			const readable = node.matches('.pr-name, .inspect-message, .subagent-tools-toggle, #inspect-prompts-refresh, #pr-refresh, #tl-refresh, [data-session-readable]');
+			const locked = shared
+				? !readable
+				: activeTab === 'models'
+					? !readable && !SESSION_MODEL_CONTROLS.has(source.id)
+					: key && !keys.has(key) && !(keys.has('permissions') && ['allow', 'ask', 'deny'].includes(key));
+			if (!locked) {
+				continue;
 			}
-			node.disabled = node.dataset.scopeOriginalDisabled === '1';
-			delete node.dataset.scopeDisabled;
-			delete node.dataset.scopeOriginalDisabled;
-			node.classList.remove('is-scope-disabled');
-		};
-		const setControl = (node?: any, allowed?: any) => {
-			if (!session || allowed) {
-				restore(node);
-				return;
-			}
-			if (node.dataset.scopeDisabled !== '1') {
-				node.dataset.scopeOriginalDisabled = node.disabled ? '1' : '0';
-			}
-			node.dataset.scopeDisabled = '1';
-			node.disabled = true;
-			node.classList.add('is-scope-disabled');
+			const title = node.title;
 			node.title = 'Shared across chats — switch to User or Workspace.';
-		};
-		for (const node of document.querySelectorAll('[data-key]')) {
-			const allowed = keys.has(node.dataset.key) || (keys.has('permissions') && ['allow', 'ask', 'deny'].includes(node.dataset.key));
-			setControl(node, allowed);
-		}
-		for (const container of document.querySelectorAll('[data-session-key]')) {
-			const allowed = keys.has(container.dataset.sessionKey);
-			for (const node of container.querySelectorAll('input, select, textarea, button')) {
-				setControl(node, allowed);
-			}
-		}
-		if (session && !SESSION_TABS.has(activeTab)) {
-			const pane = document.querySelector('section[data-pane="' + activeTab + '"]');
-			if (pane) {
-				for (const node of pane.querySelectorAll('input, select, textarea, button')) {
-					setControl(node, false);
-				}
-			}
-		}
-		// Models is mixed: Session may change the chat defaults, and providers stay shared.
-		const modelsPane = document.querySelector('section[data-pane="models"]');
-		if (modelsPane) {
-			for (const node of modelsPane.querySelectorAll('input, select, textarea, button')) {
-				setControl(node, !session || SESSION_MODEL_CONTROLS.has(node.id));
+			node.classList.add('is-scope-disabled');
+			scopeLocks.push(() => {
+				node.title = title;
+				node.classList.remove('is-scope-disabled');
+			});
+			if (node instanceof HTMLTextAreaElement || (node instanceof HTMLInputElement &&
+				!node.classList.contains('model-combo-input') && ['text', 'number', 'search'].includes(node.type))) {
+				const old = node.readOnly;
+				node.readOnly = true;
+				scopeLocks.push(() => { node.readOnly = old; });
+			} else if (node.matches('input, select, button')) {
+				const old = node.disabled;
+				node.disabled = true;
+				scopeLocks.push(() => { node.disabled = old; });
+			} else {
+				const old = node.getAttribute('tabindex');
+				node.setAttribute('aria-disabled', 'true');
+				node.setAttribute('tabindex', '-1');
+				scopeLocks.push(() => {
+					node.removeAttribute('aria-disabled');
+					if (old === null) {
+						node.removeAttribute('tabindex');
+					} else {
+						node.setAttribute('tabindex', old);
+					}
+				});
 			}
 		}
 	}
 
+	// Custom rows and key chips are not native controls. A drag or keyboard click must honor
+	// the same read-only scope as the buttons and inputs inside the row.
+	document.addEventListener('click', (event: any) => {
+		if (activeScope === 'session' && event.target.closest('.is-scope-disabled[aria-disabled="true"]')) {
+			event.preventDefault();
+			event.stopPropagation();
+		}
+	}, true);
+
+	function filterRoles() {
+		const text = String($('subagent-filter')?.value || '').trim().toLowerCase();
+		const roles = [...document.querySelectorAll('#subagent-rows .subagent-card')];
+		let shown = 0;
+		for (const card of roles) {
+			const searchable = [card.querySelector('.subagent-name')?.textContent, card.dataset.title, card.querySelector('.subagent-note')?.textContent]
+				.join(' ').toLowerCase();
+			card.hidden = !searchable.includes(text);
+			if (!card.hidden) {
+				shown++;
+			}
+		}
+		$('subagent-count').textContent = shown + ' of ' + roles.length + ' roles';
+	}
+	$('subagent-filter')?.addEventListener('input', filterRoles);
+
+	/** The Subagents tab: its budget source/default and one card per catalog agent, with the grant
+	 *  each capability needs. The tools live behind an expander so the list stays scannable. */
 	function renderSubagents() {
-		const config = state.config;
-		put($('subagent-budget-mode'), config.subagentBudgetMode);
+		const config = configOf();
+		const live = state.sessionConfig || state.config;
+		const limits = live.subagentBudgetMode === 'custom' ? 'Children start with the custom budget.' : 'Children inherit the main agent’s limits.';
+		$('subagent-summary').textContent = 'Next spawn · ' + limits + ' Up to ' + (live.subagentConcurrency || 4) + ' workers and verifiers run across all chats.';
+		put($('subagent-budget-mode'), config.subagentBudgetMode || 'inherit');
 		renderBudget('subagent-', config.subagentBudget);
 		put($('subagent-concurrency'), String(config.subagentConcurrency || 4));
 		put($('orchestration-mode'), config.orchestrationMode || 'model');
@@ -1324,20 +2033,25 @@ declare function acquireVsCodeApi(): {
 		}
 		syncSubagentBudget();
 		const data = state.subagents;
+		const grantLabel = (role: { files?: boolean; test?: boolean }) =>
+			role.files && role.test ? 'Write + Test' : role.files ? 'Write' : role.test ? 'Test' : 'Read-only';
 		const list = $('subagent-rows');
 		if (!data || !list) {
 			return;
 		}
 		list.innerHTML = '';
-		for (const agent of data.agents || []) {
+		for (const record of data.agents || []) {
+			const agent = { ...record, ...record.defaultGrant, ...config.subagents?.[record.name.toLowerCase()] };
 			const card = document.createElement('div');
 			card.className = 'subagent-card';
+			card.dataset.title = agent.title || '';
 
 			const head = document.createElement('div');
 			head.className = 'subagent-head';
 			const name = document.createElement('span');
 			name.className = 'subagent-name';
 			name.textContent = agent.name;
+			name.title = agent.title || agent.name;
 			const source = document.createElement('span');
 			source.className = 'subagent-src';
 			source.textContent = agent.builtin ? 'built-in' : 'custom';
@@ -1354,11 +2068,11 @@ declare function acquireVsCodeApi(): {
 			]
 				.filter(Boolean)
 				.join(' · ');
-			// The effective capability, spelled out — not a bare ✓ the reader has to interpret.
+			// The editable grant is a ceiling. The current parent can still exclude the tool.
 			const caps = document.createElement('span');
 			caps.className = 'subagent-caps';
-			const cap = agent.files && agent.test ? 'Write + Test' : agent.files ? 'Write' : agent.test ? 'Test' : 'Read-only';
-			caps.textContent = cap;
+			const cap = grantLabel(agent);
+			caps.textContent = 'Grant · ' + cap;
 			head.append(name, source, mode, caps);
 			card.append(head);
 
@@ -1368,6 +2082,22 @@ declare function acquireVsCodeApi(): {
 			card.append(description);
 
 			const notes = [];
+			const parent = state.sessionConfig || state.config;
+			// The catalog carries the grant that applies after Workspace overrides. The
+			// checkboxes are scoped to the file currently being edited.
+			if (activeScope === 'user' && grantLabel(record) !== cap) {
+				notes.push('Workspace grant · ' + grantLabel(record) + '.');
+			}
+			if (parent?.mode === 'chat') {
+				notes.push('The parent is in Chat mode, which offers no tools.');
+			} else if (parent && (record.files || record.test) && !['aw', 'sw'].includes(parent.mode)) {
+				notes.push('Parent mode ' + valueLabel('mode', parent.mode) + ' excludes tracked writes and tests.');
+			} else if (parent && record.files && ['workspace-read', 'read-only'].includes(parent.sandboxMode)) {
+				notes.push('Parent sandbox excludes file writes.');
+			}
+			if (parent && agent.network && !parent.network) {
+				notes.push('Parent network access is off.');
+			}
 			if (agent.files && !agent.canFiles) {
 				notes.push('Files is granted, but no tracked write tool is available.');
 			}
@@ -1398,6 +2128,7 @@ declare function acquireVsCodeApi(): {
 				const box = document.createElement('input');
 				box.type = 'checkbox';
 				box.checked = Boolean(agent[key]);
+				box.setAttribute('aria-label', label + ' · ' + agent.name);
 				// A grant that has no matching tool can still be turned off; only turning one on is
 				// blocked until the definition names the tool.
 				box.disabled = !allowed && !agent[key];
@@ -1417,6 +2148,7 @@ declare function acquireVsCodeApi(): {
 			const toggle = document.createElement('button');
 			toggle.type = 'button';
 			toggle.className = 'subagent-tools-toggle';
+			toggle.setAttribute('aria-label', count + ' · ' + agent.name);
 			toggle.setAttribute('aria-expanded', 'false');
 			toggle.textContent = '▸ ' + count;
 			const flow = document.createElement('div');
@@ -1440,6 +2172,7 @@ declare function acquireVsCodeApi(): {
 			card.append(grants);
 			list.append(card);
 		}
+		filterRoles();
 	}
 
 	/** Writes one agent's grant; the whole override map is sent so unknown entries survive. */
@@ -1447,14 +2180,13 @@ declare function acquireVsCodeApi(): {
 		if (!state.subagents) {
 			return;
 		}
-		const grants = { ...(state.subagents.grants || {}) };
+		const grants = { ...(configOf()?.subagents || {}) };
 		const name = agent.name.toLowerCase();
 		const current = { files: agent.files, test: agent.test, ...(grants[name] || {}) };
 		current[key] = value;
 		grants[name] = current;
 		// Optimistic local copy: a second click before the state push must build on this one.
-		state.subagents.grants = grants;
-		state.subagents.agents = state.subagents.agents.map((entry?: any) => (entry.name === agent.name ? { ...entry, [key]: value } : entry));
+		configOf().subagents = grants;
 		post({ type: 'saveSubagents', subagents: grants, scope: activeScope });
 	}
 
@@ -1470,7 +2202,7 @@ declare function acquireVsCodeApi(): {
 	function syncSubagentBudget() {
 		const mode = $('subagent-budget-mode');
 		const inherit =
-			(mode ? mode.value : state && state.config ? state.config.subagentBudgetMode : 'inherit') === 'inherit';
+			(mode ? mode.value : state && state.config ? configOf().subagentBudgetMode : 'inherit') === 'inherit';
 		for (const dimension of BUDGET_FIELDS) {
 			const node = $('subagent-budget-' + dimension);
 			if (node) {
@@ -1482,8 +2214,8 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		note.textContent = inherit
-			? `Inherited from Agent → Run budgets: ${formatBudget(state.config.budget || {})}.`
-			: 'Custom: subagentBudget, tightened by the role and task budgets.';
+			? 'Inherited from Agent → Run budgets · ' + formatBudget(configOf().budget || {}) + '.'
+			: 'Each child starts with the four limits below.';
 	}
 
 	// Each budget input saves the whole four-dimensional object, so a change to one field never
@@ -1517,7 +2249,7 @@ declare function acquireVsCodeApi(): {
 		});
 	}
 
-	$('model-refresh').addEventListener('click', () => post({ type: 'refresh' }));
+	$('model-refresh').addEventListener('click', () => guardNavigation(() => post({ type: 'refresh' })));
 	const scratchClean = $('scratch-clean');
 	if (scratchClean) {
 		scratchClean.addEventListener('click', () => post({ type: 'cleanScratch' }));
@@ -1526,21 +2258,14 @@ declare function acquireVsCodeApi(): {
 	for (const routeKey of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 		wirePair('route-' + routeKey + '-provider', 'route-' + routeKey, false);
 	}
-	$('pr-refresh').addEventListener('click', () => {
-		// A refresh is a fresh read: unsaved block edits are dropped.
-		promptDirty = false;
-		post({ type: 'prompts' });
-	});
+	$('pr-refresh').addEventListener('click', () => guardNavigation(() => post({ type: 'prompts' })));
 	$('pr-save').addEventListener('click', savePrompts);
 	$('pr-reset').addEventListener('click', resetPrompts);
-	$('tl-refresh').addEventListener('click', () => {
-		toolsDirty = false;
-		post({ type: 'prompts' });
-	});
+	$('tl-refresh').addEventListener('click', () => guardNavigation(() => post({ type: 'prompts' })));
 	$('tl-save').addEventListener('click', saveTools);
 	$('tl-reset').addEventListener('click', resetTools);
 
-	$('close').addEventListener('click', () => post({ type: 'close' }));
+	$('close').addEventListener('click', () => guardNavigation(() => post({ type: 'close' })));
 
 	/* ------------------------------------------------- working directory picker */
 
@@ -1747,7 +2472,7 @@ declare function acquireVsCodeApi(): {
 		meta.textContent = '';
 		const preview = inspectPromptsData;
 		if (!preview) {
-			list.append(messageListHint(inspectPromptsLoading ? 'Reading the assembled messages…' : 'Open Prompts to read the assembled messages.'));
+			list.append(messageListHint(inspectPromptsLoading ? 'Reading the assembled messages…' : 'Refresh to read messages for the current chat.'));
 			return;
 		}
 		if (!preview.sessionId) {
@@ -1756,6 +2481,9 @@ declare function acquireVsCodeApi(): {
 		}
 		const messages = Array.isArray(preview.messages) ? preview.messages : [];
 		appendInspectMeta(meta, 'Chat: ' + (preview.title || preview.sessionId), 'inspect-prompts-meta-chat');
+		if (Number.isFinite(preview.refreshedAt)) {
+			appendInspectMeta(meta, 'Refreshed ' + new Date(preview.refreshedAt).toLocaleString());
+		}
 		appendInspectMeta(meta, 'model: ' + (preview.model || '—'));
 		appendInspectMeta(meta, 'context: ' + (preview.contextForm || '—'));
 		appendInspectMeta(meta, messages.length + ' messages');
@@ -1773,6 +2501,7 @@ declare function acquireVsCodeApi(): {
 		if (!inspectMessageDialog) {
 			return;
 		}
+		inspectMessageDialog.close();
 		inspectMessageDialog.remove();
 		inspectMessageDialog = null;
 		const opener = inspectMessageDialogOpener;
@@ -1810,20 +2539,16 @@ declare function acquireVsCodeApi(): {
 		closeInspectMessageDialog();
 		inspectMessageDialogOpener = opener || null;
 
-		const overlay = document.createElement('div');
+		const overlay = document.createElement('dialog');
 		overlay.className = 'pr-dialog';
-		overlay.setAttribute('role', 'dialog');
-		overlay.setAttribute('aria-modal', 'true');
 		overlay.addEventListener('click', (event?: any) => {
 			if (event.target === overlay) {
 				closeInspectMessageDialog();
 			}
 		});
-		overlay.addEventListener('keydown', (event?: any) => {
-			if (event.key === 'Escape') {
-				event.preventDefault();
-				closeInspectMessageDialog();
-			}
+		overlay.addEventListener('cancel', (event) => {
+			event.preventDefault();
+			closeInspectMessageDialog();
 		});
 
 		const card = document.createElement('div');
@@ -1894,6 +2619,7 @@ declare function acquireVsCodeApi(): {
 		overlay.append(card);
 		inspectMessageDialog = overlay;
 		document.body.append(overlay);
+		overlay.showModal();
 		closeIcon.focus();
 	}
 
@@ -1906,18 +2632,29 @@ declare function acquireVsCodeApi(): {
 
 	const mcp = $('mcp');
 	if (mcp) {
-		mcp.addEventListener('input', () => markDirty('mcp', true));
+		mcp.addEventListener('input', () => {
+			if (!editorDirty('mcp')) {
+				closeMcpEditor();
+				mcpJsonBase = mcpServersOf();
+			}
+			markDirty('mcp');
+		});
 	}
 	const providersEditor = $('providers');
 	if (providersEditor) {
-		providersEditor.addEventListener('input', () => markDirty('providers', true));
+		providersEditor.addEventListener('input', () => {
+			if (!editorDirty('providers')) {
+				closeProviderEditor();
+				providerJsonBase = JSON.stringify(state.providerLayers?.[activeScope] || {});
+			}
+			markDirty('providers');
+		});
 	}
 	for (const node of document.querySelectorAll('[id^="route-"]')) {
 		node.addEventListener('change', () => markDirty('routes', true));
 	}
 	$('mcp-save').addEventListener('click', () => {
-		pendingSave = 'mcp';
-		post({ type: 'saveMcp', json: $('mcp').value, scope: activeScope });
+		post({ type: 'saveMcp', json: $('mcp').value, baseJson: JSON.stringify(mcpJsonBase || mcpServersOf()), scope: activeScope }, 'mcp');
 	});
 	$('mcp-reset').addEventListener('click', () => {
 		markDirty('mcp', false);
@@ -1926,15 +2663,14 @@ declare function acquireVsCodeApi(): {
 	});
 	$('mcp-reload').addEventListener('click', () => post({ type: 'reloadMcp' }));
 	$('providers-save').addEventListener('click', () => {
-		pendingSave = 'providers';
-		post({ type: 'saveProviders', json: $('providers').value, scope: activeScope });
+		post({ type: 'saveProviders', json: $('providers').value, baseJson: providerJsonBase, scope: activeScope }, 'providers');
 	});
 	$('providers-reset').addEventListener('click', () => {
 		markDirty('providers', false);
 		renderModels();
 		status('Provider edits discarded.');
 	});
-	$('providers-add').addEventListener('click', () => post({ type: 'configureModel', scope: activeScope }));
+	$('providers-add').addEventListener('click', () => guardNavigation(() => post({ type: 'configureModel', scope: activeScope })));
 	$('open-local-models').addEventListener('click', () => post({ type: 'openLocalModels' }));
 	const localReconnect = $('local-reconnect');
 	if (localReconnect) {
@@ -1942,7 +2678,6 @@ declare function acquireVsCodeApi(): {
 	}
 	$('providers-probe').addEventListener('click', () => post({ type: 'probeProviders' }));
 	$('routes-save').addEventListener('click', () => {
-		pendingSave = 'routes';
 		post({
 			type: 'saveRoutes',
 			routes: {
@@ -1952,7 +2687,7 @@ declare function acquireVsCodeApi(): {
 				dangerReview: $('route-dangerReview').value,
 			},
 			scope: activeScope,
-		});
+		}, 'routes');
 	});
 	$('routes-reset').addEventListener('click', () => {
 		markDirty('routes', false);
@@ -2085,21 +2820,20 @@ declare function acquireVsCodeApi(): {
 		node.append(thead, tbody);
 	}
 
-	/**
-	 * The plugin list: what each plugin is, where it came from, and whether it is loaded. A plugin
-	 * that is enabled can be turned off here — the host writes that into the workspace's `cordis.yml`
-	 * and applies the list again, so the change is the same one you would make by hand, and it
-	 * survives a reload. A plugin that is not built in can also be uninstalled: its entry goes and
-	 * its installed folder with it.
-	 */
+	/** Show the actual declaration file and direct dependencies alongside each action. */
 	function renderPlugins() {
 		const plugins = state.plugins || { rows: [], project: '', user: '', writable: '', trusted: true };
+		$('plugins-target').textContent = plugins.writable || 'No writable plugin file';
+		$('plugin-impact').textContent = plugins.writable
+			? 'Default toggle file · ' + plugins.writable + '. Other targets appear by plugin name. Uninstall removes entries from every trusted list.'
+			: 'No writable plugin file. You can still inspect dependencies.';
 		$('plugins-project').textContent = plugins.project || '(no workspace folder)';
 		$('plugins-user').textContent = plugins.user || '(no home)';
 		$('plugins-reload').disabled = !plugins.project && !plugins.user;
-		$('plugins-note').textContent = plugins.trusted
-			? ''
-			: 'This workspace is not trusted, so its own list is not read and a plugin can only be toggled in yours.';
+		$('plugins-note').textContent = [
+			plugins.user ? 'Install writes to ' + plugins.user + '.' : '',
+			plugins.trusted ? '' : 'Workspace untrusted. Only the User file is active.',
+		].filter(Boolean).join(' ');
 		const node = $('plugins');
 		node.innerHTML = '';
 		const head = document.createElement('tr');
@@ -2111,12 +2845,35 @@ declare function acquireVsCodeApi(): {
 		node.append(head);
 		for (const row of plugins.rows || []) {
 			const tr = document.createElement('tr');
+			// PluginHost.fileOf prefers the declaring file. patchFile is only the fallback
+			// for a built-in without a project or user entry.
+			const configFile = row.source === 'user' ? plugins.user
+				: row.source === 'project' ? plugins.trusted && plugins.project : plugins.writable;
 			tr.className = 'pg-row';
 			tr.title = 'Click for the dependency tree';
 			const name = document.createElement('td');
-			name.textContent = row.id;
-			name.className = 'mono';
-			name.title = row.error || 'Click for the dependency tree';
+			const tree = document.createElement('button');
+			tree.type = 'button';
+			tree.className = 'link plugin-tree mono';
+			tree.textContent = row.id;
+			tree.dataset.sessionReadable = '';
+			tree.setAttribute('aria-label', 'View dependencies of ' + row.id);
+			tree.addEventListener('click', () => post({ type: 'pluginTree', id: row.id }));
+			name.append(tree);
+			if (configFile && configFile !== plugins.writable) {
+				const target = document.createElement('span');
+				target.className = 'plugin-write-target';
+				target.textContent = 'Writes to ' + configFile;
+				name.append(target);
+			}
+			const dependents = (row.usedBy || []).join(', ');
+			if (dependents) {
+				const impact = document.createElement('span');
+				impact.className = 'plugin-dependents';
+				impact.textContent = 'Used by ' + dependents;
+				name.append(impact);
+			}
+			name.title = row.error || 'View dependencies';
 			tr.append(name);
 			const from = document.createElement('td');
 			from.textContent = row.source;
@@ -2132,6 +2889,7 @@ declare function acquireVsCodeApi(): {
 				pathButton.type = 'button';
 				pathButton.className = 'secondary plugin-path';
 				pathButton.textContent = 'Path';
+				pathButton.dataset.sessionReadable = '';
 				pathButton.dataset.tip = row.target;
 				pathButton.setAttribute('aria-label', 'Path: ' + row.target);
 				target.append(pathButton);
@@ -2149,8 +2907,10 @@ declare function acquireVsCodeApi(): {
 			button.className = 'secondary';
 			button.type = 'button';
 			button.textContent = row.enabled ? 'Disable' : 'Enable';
-			button.disabled = !plugins.writable;
-			button.title = row.enabled ? 'Turn this plugin off' : 'Turn this plugin on';
+			button.disabled = !configFile;
+			button.title = configFile
+				? button.textContent + ' in ' + configFile + (dependents ? ' · Used by ' + dependents : '')
+				: 'No writable plugin file';
 			button.addEventListener('click', () => post({ type: 'plugins', action: 'toggle', id: row.id, disabled: row.enabled }));
 			actions.append(button);
 			// A built-in plugin ships with Comonad and cannot be uninstalled, only turned off;
@@ -2162,7 +2922,7 @@ declare function acquireVsCodeApi(): {
 				remove.className = 'secondary';
 				remove.type = 'button';
 				remove.textContent = 'Uninstall';
-				remove.disabled = !plugins.writable;
+				remove.disabled = !configFile;
 				remove.title = 'Remove this plugin — and the copy in your library, when there is one';
 				remove.addEventListener('click', () => post({ type: 'plugins', action: 'uninstall', id: row.id }));
 				actions.append(remove);
@@ -2180,13 +2940,36 @@ declare function acquireVsCodeApi(): {
 	}
 
 	/** The Providers section: definition-grouped rows over the entry list, with a status dot each. */
+	function scopedProviders() {
+		const layer = state?.layerConfigs?.[activeScope]?.providers;
+		if (!layer) {
+			return state?.endpoints || [];
+		}
+		return Object.values(layer).map((entry: any) => {
+			const definitionId = entry.provider || entry.id;
+			const def = state.definitions?.find((item: any) => item.id === definitionId);
+			return { ...entry, definitionId, providerLabel: def?.label || definitionId };
+		});
+	}
+
+	function providerAction(action: SettingsGuestMessage) {
+		guardNavigation(() => {
+			if (action.type === 'resetProvider' && action.expected !== null) {
+				ask('Remove provider override?', action.id + ' will be removed from ' + action.scope + '. Any lower layer becomes visible.',
+					[['Remove override', () => post(action)]]);
+			} else {
+				post(action);
+			}
+		});
+	}
+
 	function renderProviderList() {
 		const node = $('provider-list');
 		if (!node) {
 			return;
 		}
 		node.innerHTML = '';
-		const endpoints = (state && state.endpoints) || [];
+		const endpoints = scopedProviders();
 		const statusById = new Map((providerStatus || []).map((row?: any) => [row.id, row]));
 		const groups = new Map();
 		for (const entry of endpoints) {
@@ -2200,11 +2983,13 @@ declare function acquireVsCodeApi(): {
 			header.textContent = group.label + (group.items.length > 1 ? ` · ${group.items.length}` : '');
 			node.append(header);
 			for (const entry of group.items) {
-				const status = statusById.get(entry.id);
+				const effective: any = statusById.get(entry.id);
+				const shadowed = activeScope === 'user' && state.providerLayers?.workspace?.[entry.id] !== undefined;
+				const status = !shadowed && (!effective?.base || effective.base === entry.base) ? effective : undefined;
 				// No row yet: the credential read has not landed. Calling that "unknown" painted a
 				// fresh provider green and grey at once, so it read as neither working nor broken.
 				const pending = !status || status.probing === true;
-				const key = status ? String(status.key || 'missing') : 'checking…';
+				const key = shadowed ? 'Workspace overrides' : status ? String(status.key || 'missing') : 'checking…';
 				const keyMissing = key === 'missing';
 				const row = document.createElement('div');
 				row.className = 'provider-list-row';
@@ -2225,7 +3010,7 @@ declare function acquireVsCodeApi(): {
 				row.append(dot);
 				const text = document.createElement('span');
 				text.className = 'provider-list-text';
-				text.textContent = [entry.id, entry.base, entry.model].filter(Boolean).join(' · ');
+				text.textContent = [entry.id, safeHost(entry.base), entry.model].filter(Boolean).join(' · ');
 				row.append(text);
 				const origin = document.createElement('span');
 				origin.className = 'provider-origin';
@@ -2245,7 +3030,7 @@ declare function acquireVsCodeApi(): {
 					chooser.value = status.keyPreferred === 'env' ? 'env' : 'keychain';
 					chooser.addEventListener('click', (event?: any) => event.stopPropagation());
 					chooser.addEventListener('change', () =>
-						post({ type: 'setKeySource', id: entry.id, source: chooser.value, scope: activeScope }),
+						providerAction({ type: 'setKeySource', id: entry.id, base: entry.base, source: chooser.value, scope: activeScope }),
 					);
 					row.append(chooser);
 				} else {
@@ -2264,7 +3049,7 @@ declare function acquireVsCodeApi(): {
 									: (status.error || 'The endpoint could not be resolved')) + ' — click to set the environment variable name';
 					keyChip.addEventListener('click', (event?: any) => {
 						event.stopPropagation();
-						post({ type: 'editKeyEnv', id: entry.id, scope: activeScope });
+						providerAction({ type: 'editKeyEnv', id: entry.id, base: entry.base, scope: activeScope });
 					});
 					row.append(keyChip);
 				}
@@ -2275,7 +3060,9 @@ declare function acquireVsCodeApi(): {
 					button.textContent = label;
 					button.addEventListener('click', (event?: any) => {
 						event.stopPropagation();
-						post({ type, id: entry.id, scope: activeScope });
+						providerAction(type === 'resetProvider'
+							? { type: 'resetProvider', id: entry.id, scope: activeScope, expected: raw }
+							: { type, id: entry.id, base: entry.base, scope: activeScope });
 					});
 					row.append(button);
 				};
@@ -2287,7 +3074,11 @@ declare function acquireVsCodeApi(): {
 					action('Forget key', 'forgetKey');
 				}
 				row.title = 'Edit this provider';
-				row.addEventListener('click', () => openProviderEditor(entry.id));
+				row.addEventListener('click', () => {
+					if (activeScope !== 'session') {
+						guardNavigation(() => openProviderEditor(entry.id));
+					}
+				});
 				row.addEventListener('keydown', (event?: any) => {
 					if (event.target !== row) {
 						return;
@@ -2317,7 +3108,7 @@ declare function acquireVsCodeApi(): {
 			action.type = 'button';
 			action.className = 'provider-action';
 			action.textContent = 'Enable';
-			action.addEventListener('click', () => post({ type: 'resetProvider', id, scope: activeScope }));
+			action.addEventListener('click', () => providerAction({ type: 'resetProvider', id, scope: activeScope, expected: null }));
 			row.append(action);
 			node.append(row);
 		}
@@ -2397,11 +3188,11 @@ declare function acquireVsCodeApi(): {
 			item.tabIndex = 0;
 			item.setAttribute('role', 'button');
 			item.title = 'Open Local Model Settings';
-			item.addEventListener('click', () => post({ type: 'openLocalModels' }));
+			item.addEventListener('click', () => post({ type: 'openLocalModels', id: row.id }));
 			item.addEventListener('keydown', (event?: any) => {
 				if (event.key === 'Enter' || event.key === ' ') {
 					event.preventDefault();
-					post({ type: 'openLocalModels' });
+					post({ type: 'openLocalModels', id: row.id });
 				}
 			});
 			node.append(item);
@@ -2443,6 +3234,49 @@ declare function acquireVsCodeApi(): {
 
 	let editingProvider = '';
 	let providerEditorDirty = false;
+	let providerJsonBase: string | undefined;
+	let providerDraft: {
+		id: string;
+		scope: string;
+		baseJson: string;
+		entry: Record<string, any>;
+		fields: Record<string, any>;
+		sent?: Record<string, any>;
+	} | undefined;
+
+	function acceptProviderWrite(action: SettingsGuestMessage) {
+		const baseline = JSON.stringify(state.providerLayers?.[activeScope] || {});
+		if (action.type === 'saveProviders') {
+			providerJsonBase = baseline;
+		} else if (action.type === 'saveProvider' && providerDraft) {
+			providerDraft.baseJson = baseline;
+			providerDraft.entry = action.entry as Record<string, any>;
+			providerDraft.fields = providerDraft.sent || providerDraft.fields;
+		}
+	}
+
+	function providerPatch() {
+		if (!providerDraft || providerDraft.scope !== activeScope) {
+			throw new Error('Choose the provider again in the current scope.');
+		}
+		const fields = readProviderEditor();
+		const original = providerDraft.fields;
+		const entry = { ...providerDraft.entry };
+		delete entry.origin;
+		for (const name of new Set([...Object.keys(original), ...Object.keys(fields)])) {
+			if (JSON.stringify(fields[name]) === JSON.stringify(original[name])) {
+				continue;
+			}
+			if (Object.hasOwn(fields, name)) {
+				entry[name] = fields[name];
+			} else {
+				delete entry[name];
+			}
+		}
+		providerDraft.sent = fields;
+		return entry;
+	}
+
 
 	function jsonField(id?: any, fallback?: any) {
 		const node = $(id);
@@ -2450,11 +3284,20 @@ declare function acquireVsCodeApi(): {
 		if (!text) {
 			return fallback;
 		}
-		return JSON.parse(text);
+		return readJson(id, text);
 	}
 
 	function setProviderEditorDirty(dirty?: any) {
 		providerEditorDirty = Boolean(dirty);
+		markDirty('provider', providerEditorDirty);
+		$('providers').readOnly = providerEditorDirty;
+		$('providers').title = providerEditorDirty ? 'Save or discard the provider form to edit JSON.' : '';
+		for (const id of ['pe-set-key', 'pe-forget-key']) {
+			$(id).disabled = providerEditorDirty;
+			$(id).title = providerEditorDirty
+				? 'Save or discard provider changes before managing this key.'
+				: activeScope + ' · ' + safeHost(providerDraft?.entry.base);
+		}
 		const badge = $('provider-editor-dirty');
 		if (badge) {
 			badge.hidden = !providerEditorDirty;
@@ -2489,15 +3332,21 @@ declare function acquireVsCodeApi(): {
 		node.value = current || '';
 	}
 
-	function openProviderEditor(id?: any) {
+	function openProviderEditor(id?: any, refresh = false) {
 		const editor = $('provider-editor');
-		const entry = ((state && state.providerEntries) || []).find((row?: any) => row.id === id);
-		if (!editor || !entry) {
+		const entry = state?.layerConfigs?.[activeScope]?.providers?.[id] ||
+			(!state?.layerConfigs && state?.providerEntries?.find((row: any) => row.id === id));
+		if (!editor || !entry || activeScope === 'session') {
+			if (editor && !providerEditorDirty) {
+				closeProviderEditor();
+			}
 			return;
 		}
 		editingProvider = entry.id;
 		editor.hidden = false;
-		$('provider-editor-title').textContent = 'Edit ' + entry.id;
+		const owns = !!state.providerLayers?.[activeScope]?.[id];
+		$('provider-editor-title').textContent = (owns ? 'Edit ' : 'Override ') + entry.id + ' · ' + activeScope;
+		$('pe-save').textContent = owns ? 'Save provider' : 'Create override';
 		$('pe-id').value = entry.id;
 		$('pe-id').disabled = true;
 		fillDefinitionSelect(entry.provider || entry.id);
@@ -2518,12 +3367,21 @@ declare function acquireVsCodeApi(): {
 		$('pe-model-rules').value = dump(entry.modelRules);
 		$('pe-auth').value = dump(entry.auth);
 		$('provider-editor-errors').hidden = true;
+		providerDraft = {
+			id, scope: activeScope, entry, fields: readProviderEditor(),
+			baseJson: JSON.stringify(state.providerLayers?.[activeScope] || {}),
+		};
 		setProviderEditorDirty(false);
-		editor.scrollIntoView({ block: 'nearest' });
+		if (!refresh) {
+			editor.scrollIntoView({ block: 'nearest' });
+			$('pe-base').focus();
+		}
 	}
 
 	function closeProviderEditor() {
+		clearFormErrors($('provider-editor'));
 		editingProvider = '';
+		providerDraft = undefined;
 		setProviderEditorDirty(false);
 		const editor = $('provider-editor');
 		if (editor) {
@@ -2588,39 +3446,204 @@ declare function acquireVsCodeApi(): {
 		$('pe-definition').addEventListener('change', () => fillWireSelect($('pe-definition').value, $('pe-wire').value));
 		$('pe-save').addEventListener('click', () => {
 			try {
-				post({ type: 'saveProvider', entry: readProviderEditor(), scope: activeScope });
-				setProviderEditorDirty(false);
+				const entry = providerPatch();
+				$('provider-editor-errors').hidden = true;
+				post({ type: 'saveProvider', entry, baseJson: providerDraft.baseJson, scope: providerDraft.scope }, 'provider');
 			} catch (error: any) {
-				const box = $('provider-editor-errors');
-				box.hidden = false;
-				box.textContent = String(error && error.message ? error.message : error);
+				reportInputError(error);
+				if (!(error instanceof FieldError)) {
+					const box = $('provider-editor-errors');
+					box.hidden = false;
+					box.textContent = error.message;
+				}
 			}
 		});
-		$('pe-cancel').addEventListener('click', () => closeProviderEditor());
+		$('pe-cancel').addEventListener('click', () => guardNavigation(closeProviderEditor));
 		$('pe-delete').addEventListener('click', () => {
-			if (editingProvider) {
-				post({ type: 'deleteProvider', id: editingProvider, scope: activeScope });
-				closeProviderEditor();
+			if (providerDraft) {
+				const { id, scope, entry } = providerDraft;
+				guardNavigation(() => post({ type: 'deleteProvider', id, scope, base: entry.base }));
 			}
 		});
-		$('pe-set-key').addEventListener('click', () => {
-			if (editingProvider) {
-				post({ type: 'setProviderKey', id: editingProvider, scope: activeScope });
-			}
-		});
-		$('pe-forget-key').addEventListener('click', () => {
-			if (editingProvider) {
-				post({ type: 'forgetKey', id: editingProvider, scope: activeScope });
-			}
-		});
+		for (const [button, type] of [['pe-set-key', 'setProviderKey'], ['pe-forget-key', 'forgetKey']] as const) {
+			$(button).addEventListener('click', () => {
+				if (providerDraft && !providerEditorDirty && activeScope === providerDraft.scope) {
+					post({ type, id: providerDraft.id, scope: providerDraft.scope, base: providerDraft.entry.base });
+				}
+			});
+		}
 	}
+
+	/** A summary follows the saved, chat-effective model. The editable pick can belong to a
+	 * different scope. Catalog and credential reads describe setup only, never a model call. */
+	function renderModelSummary() {
+		const current = state?.sessionConfig || state?.config;
+		const action = $('model-summary-action');
+		if (!current || !action) {
+			return;
+		}
+		const ref = current.model || 'auto';
+		const source = state.session?.overrides?.includes('model') ? 'Session'
+			: state.layerKeys?.workspace?.includes('model') ? 'Workspace'
+				: state.layerKeys?.user?.includes('model') ? 'User' : 'Default';
+		const automatic = /^(?:(?:local|remote)\/)?auto$/.test(ref);
+		const models = state.models || [];
+		// Auto prefers the first keyed local choice, then the first local choice, then
+		// the first runtime provider. A named remote provider must never silently fall back.
+		const locals = models.filter((item) => item.id.startsWith('local/') && item.id !== 'local/auto');
+		const localAuto = locals.find((item) => !item.needsKey) || locals[0];
+		const local = ref.startsWith('local/') || (ref === 'auto' && Boolean(localAuto || models.find((item) => item.id === 'auto')?.scope === 'local'));
+		const providers = local ? state.localProviders || [] : state.endpoints || [];
+		const qualified = automatic && local ? localAuto?.id || ref : ref;
+		const id = qualified.replace(/^(local|remote)\//, '').split(':')[0];
+		const entry = id === 'auto' ? providers[0] : providers.find((item) => item.id === id);
+		const choice = models.find((item) => item.id.replace(/^remote\//, '') === qualified.replace(/^remote\//, ''));
+		const pick = automatic && local && localAuto ? localAuto.id
+			: entry && (automatic || !ref.includes(':')) ? (local ? 'local/' : '') + [entry.id, entry.model].filter(Boolean).join(':') : ref;
+		const route = local ? 'Comonad Local' : automatic && !entry ? 'No provider selected' : 'Workspace host';
+		const scope = state.folderOpen && state.trusted ? 'workspace' : 'user';
+		const available = state.localModelHost || {};
+		const host = safeHost(entry?.base);
+		const origin = entry?.origin === 'workspace' ? 'workspace' : 'user';
+		const status = !local && entry && providerStatus.find((row) => row.id === entry.id && row.base === entry.base);
+		const setAction = (text: string, run: () => void) => {
+			action.hidden = false;
+			action.textContent = text;
+			action.onclick = run;
+		};
+		const chooseAnother = () => navigate({
+			type: 'navigate', tab: 'models', field: 'model', scope: state.session ? 'session' : scope, sessionId: state.session?.id,
+		});
+		const refreshCatalog = () => guardNavigation(() => {
+			if (!local) {
+				post({ type: 'probeProviders' });
+			}
+			post({ type: 'refresh' });
+		});
+		const label = automatic ? (entry ? 'Auto → ' + pick : 'Auto') : pick;
+		$('model-summary-name').textContent = (state.session ? 'Next turn' : 'New chats') + ' · ' + label;
+		$('model-summary-route').textContent = [source, route, host].filter(Boolean).join(' · ');
+		action.hidden = true;
+		action.onclick = null;
+		let note = '';
+		if (local && (available.stale || available.state !== 'ready')) {
+			if (available.state === 'missing' || available.state === 'incompatible') {
+				note = available.state === 'missing' ? 'Install Comonad Local on this computer.' : 'Update Comonad Local on this computer.';
+				setAction('Choose another model', chooseAnother);
+			} else if (available.state === 'connecting') {
+				note = 'Connecting to Comonad Local…';
+			} else {
+				note = 'Local host unavailable. Cached models may be stale.';
+				setAction('Reconnect', () => post({ type: 'reconnectLocal' }));
+			}
+		} else if (automatic && !entry) {
+			note = 'Choose where requests should run.';
+			setAction('Configure model…', () => guardNavigation(() => post({ type: 'configureModel', scope: activeScope === 'session' ? scope : activeScope })));
+		} else if (!entry) {
+			note = 'The selected provider is unavailable. Your saved pick is unchanged.';
+			setAction('Choose model', chooseAnother);
+		} else if (status?.key === 'unknown' && status.error) {
+			note = 'Cannot resolve this provider. Check its configuration.';
+			setAction('Review provider…', () => navigate({
+				type: 'navigate', tab: 'models', field: 'pe-base', scope: origin, providerId: entry.id,
+			}));
+		} else if (status?.key === 'missing' || (local && (choice?.needsKey || entry.needsKey))) {
+			note = 'Missing API key · ' + entry.id;
+			setAction(local ? 'Set local key…' : 'Set key…', () => {
+				if (local) {
+					post({ type: 'openLocalModels', id: entry.id });
+				} else {
+					navigate({ type: 'navigate', tab: 'models', field: 'pe-set-key', scope: origin, providerId: entry.id });
+				}
+			});
+		} else if (status?.error || (local && available.catalogError)) {
+			note = 'Catalog unavailable. The saved model is unchanged.';
+			setAction('Retry catalog', refreshCatalog);
+		} else if (!local && (!status || status.probing || !status.key || status.key === 'unknown')) {
+			note = 'Checking provider…';
+		} else if (!automatic && ref.includes(':') && !choice) {
+			note = 'Not in the current catalog. Manually entered model IDs are kept.';
+			setAction('Refresh catalog', refreshCatalog);
+		} else {
+			const listed = (local ? entry.models : status.listed) || 0;
+			note = (local ? 'Local host connected · ' : '') + 'Key available · ' + listed + (listed === 1 ? ' model listed' : ' models listed');
+		}
+		$('model-summary-status').textContent = note;
+	}
+
+	function renderPolicySummary() {
+		const current = state.sessionConfig || state.config;
+		if (!$('policy-summary') || !current) {
+			return;
+		}
+		$('policy-target').textContent = (state.session ? 'Next turn · ' + (state.session.title || 'Untitled chat') : 'New chats') +
+			'. Select a check to edit the current scope. Running turns keep their existing policy.';
+		const rules = current.permissions || {};
+		const sandbox = state.environment?.sandbox === 'none' ? 'no-sandbox' : current.sandboxMode;
+		const values = {
+			mode: valueLabel('mode', current.mode),
+			network: current.network ? 'On' : 'Off',
+			'rules-deny': ['deny', 'ask', 'allow'].map((key) => (rules[key]?.length || 0) + ' ' + key).join(' · '),
+			approval: valueLabel('approval', current.approval),
+			'approval-response': valueLabel('approvalResponse', current.approvalResponse),
+			'sandbox-mode': valueLabel('sandboxMode', sandbox),
+		};
+		for (const button of $('policy-summary').querySelectorAll('button')) {
+			const field = button.dataset.field;
+			button.querySelector('strong').textContent = values[field];
+			button.onclick = () => {
+				const control = $(field);
+				control.scrollIntoView({ block: 'center' });
+				control.focus({ preventScroll: true });
+			};
+		}
+		const warnings = [];
+		if (sandbox === 'no-sandbox' && current.network && current.mode === 'aw') {
+			warnings.push('Writable shells can run unconfined with network access.');
+		} else if (sandbox === 'no-sandbox' && ['sw', 'aw', 'plan'].includes(current.mode)) {
+			warnings.push('No sandbox permits file access outside the workspace.');
+		}
+		if (current.mode === 'aw' && ['universal_accept', 'blacklist_reject'].includes(current.approval) && current.dangerousCommands === 'allow') {
+			warnings.push('Dangerous commands can run without confirmation.');
+		}
+		if (current.approvalResponse === 'never' && (current.approval === 'manual' || rules.ask?.length)) {
+			warnings.push('A call requiring approval will be denied without prompting.');
+		}
+		const warning = $('policy-warning');
+		warning.hidden = !warnings.length;
+		warning.textContent = warnings.length ? 'Policy warning · ' + warnings.join(' ') : '';
+	}
+
+	function renderDisplayExample() {
+		const examples = {
+			rendered: 'Example · A folded file-read card, then the reply.',
+			token: 'Example · Just the assistant’s reply after the file read.',
+			raw: 'Example · The full file-read record alongside the reply.',
+		};
+		$('display-example').textContent = examples[$('display').value] || '';
+	}
+
+	function sharedScope() {
+		return activeScope === 'session' ? (state.folderOpen && state.trusted ? 'workspace' : 'user') : activeScope;
+	}
+
+	// Jump links move focus only. They never flip policy switches or submit a draft.
+	for (const link of document.querySelectorAll('button[data-jump]')) {
+		link.addEventListener('click', () => navigate({
+			type: 'navigate', tab: link.dataset.jump, field: link.dataset.field,
+			scope: ['ui', 'models'].includes(link.dataset.jump) ? sharedScope() : activeScope,
+			sessionId: state?.session?.id,
+		}));
+	}
+	$('display')?.addEventListener('change', renderDisplayExample);
 
 	/** The Models tab: the provider list, the JSON map, its status, and the routes. */
 	function renderModels() {
+		renderModelSummary();
 		renderProviderList();
 		renderLocalProviders();
 		if (editingProvider && !providerEditorDirty) {
-			openProviderEditor(editingProvider);
+			openProviderEditor(editingProvider, true);
 		}
 		const providers = $('providers');
 		if (providers && !editorDirty('providers') && document.activeElement !== providers) {
@@ -2660,10 +3683,42 @@ declare function acquireVsCodeApi(): {
 		}
 	}
 
-	let editingMcp = '';
+	type McpMap = Record<string, Record<string, any>>;
+	interface ServerDraft {
+		scope: string;
+		id: string;
+		base: McpMap;
+		initial: Record<string, any>;
+		sent?: Record<string, any>;
+		deleting?: boolean;
+	}
+	let serverDraft: ServerDraft | undefined;
+	let mcpJsonBase: McpMap | undefined;
 
-	function mcpServersOf() {
-		return (state && state.mcpServers) || {};
+	function mcpServersOf(): McpMap {
+		if (activeScope === 'session') {
+			return state?.mcpServers || {};
+		}
+		return state?.mcpLayers?.[activeScope] || {};
+	}
+
+	/** Running servers belong to the effective list. A User entry with the same ID as a
+	 * Workspace entry must never borrow that connection's status. */
+	function mcpAvailability(id: string, row: any, shadowed: boolean) {
+		if (shadowed) {
+			return 'Overridden by Workspace';
+		}
+		if (row?.enabled === false) {
+			return 'Disabled';
+		}
+		const running = state.mcp?.find((server) => server.name === id);
+		if (running?.error) {
+			return 'Connection error';
+		}
+		if (running?.connected) {
+			return 'Connected · ' + running.tools + (running.tools === 1 ? ' tool' : ' tools');
+		}
+		return running ? 'Disconnected' : 'Not running';
 	}
 
 	function renderMcpList() {
@@ -2671,28 +3726,84 @@ declare function acquireVsCodeApi(): {
 		if (!node) {
 			return;
 		}
-		node.innerHTML = '';
+		node.replaceChildren();
 		const servers = mcpServersOf();
-		const ids = Object.keys(servers);
-		if (!ids.length) {
-			const empty = document.createElement('p');
-			empty.className = 'hint';
-			empty.textContent = 'No MCP servers yet.';
-			node.append(empty);
-			return;
+		const own = state.layerKeys?.[activeScope]?.includes('mcpServers');
+		const inherited = activeScope === 'workspace' && !own ? state.mcpLayers?.user || {} : {};
+		const note = document.createElement('p');
+		note.className = 'hint';
+		note.textContent = activeScope === 'session'
+			? 'MCP servers are shared. Choose User or Workspace to edit them.'
+			: activeScope === 'workspace'
+				? own
+					? 'Workspace replaces the User server list. Remove the override to inherit it again.'
+					: 'Workspace inherits the User list. Saving a workspace list replaces the entire inherited list.'
+				: state.layerKeys?.workspace?.includes('mcpServers')
+					? 'This workspace uses its own server list. Changes here update the User list only.'
+					: 'User servers apply in workspaces without a server list.';
+		node.append(note);
+		if (activeScope === 'workspace' && own) {
+			const reset = document.createElement('button');
+			reset.type = 'button';
+			reset.className = 'secondary';
+			reset.textContent = 'Use User server list';
+			reset.onclick = () => guardNavigation(() => ask('Remove the Workspace server list?',
+				'Workspace servers will be replaced by the User list.', [['Use User list', () => {
+					closeMcpEditor();
+					post({ type: 'resetSetting', scope: 'workspace', key: 'mcpServers' });
+				}]]));
+			node.append(reset);
 		}
-		for (const id of ids) {
-			const row = servers[id] || {};
-			const item = document.createElement('div');
+		const workspaceList = state.layerKeys?.workspace?.includes('mcpServers');
+		const source = activeScope === 'workspace' || (activeScope === 'session' && workspaceList) ? 'Workspace' : 'User';
+		for (const [id, row] of Object.entries(servers)) {
+			const item = document.createElement('button');
+			item.type = 'button';
 			item.className = 'provider-list-row';
-			item.tabIndex = 0;
-			item.setAttribute('role', 'button');
+			item.disabled = activeScope === 'session';
 			const text = document.createElement('span');
 			text.className = 'provider-list-text';
-			text.textContent = [id, row.command || row.url || '', row.enabled === false ? 'disabled' : ''].filter(Boolean).join(' · ');
-			item.append(text);
-			item.addEventListener('click', () => openMcpEditor(id));
+			text.textContent = [id, row?.command || safeHost(row?.url)].filter(Boolean).join(' · ');
+			const detail = document.createElement('span');
+			detail.className = 'mcp-availability';
+			detail.textContent = source + ' · ' + mcpAvailability(id, row, activeScope === 'user' && workspaceList);
+			item.append(text, detail);
+			item.addEventListener('click', () => guardNavigation(() => openMcpEditor(id)));
 			node.append(item);
+		}
+		if (Object.keys(inherited).length) {
+			const inheritedList = document.createElement('p');
+			inheritedList.className = 'hint';
+			inheritedList.textContent = 'Inherited from User · ' + Object.entries(inherited)
+				.map(([id, row]) => id + ' (' + mcpAvailability(id, row, false) + ')').join(', ');
+			const copy = document.createElement('button');
+			copy.type = 'button';
+			copy.className = 'secondary';
+			copy.textContent = 'Copy User list to Workspace…';
+			copy.onclick = () => guardNavigation(() => ask('Create a Workspace override?',
+				'The copy can include environment values or HTTP headers. Review the draft before saving it to the workspace file.',
+				[['Create draft', () => {
+					closeMcpEditor();
+					mcpJsonBase = mcpServersOf();
+					$('mcp').value = JSON.stringify(inherited, null, 2);
+					$('mcp').closest('details').open = true;
+					markDirty('mcp');
+					$('mcp').focus();
+				}]]));
+			node.append(inheritedList, copy);
+		} else if (!Object.keys(servers).length) {
+			const empty = document.createElement('p');
+			empty.className = 'hint';
+			empty.textContent = 'No MCP servers in this list.';
+			node.append(empty);
+		}
+	}
+
+	function safeHost(value?: string) {
+		try {
+			return value ? new URL(value).host : '';
+		} catch {
+			return '';
 		}
 	}
 
@@ -2713,7 +3824,6 @@ declare function acquireVsCodeApi(): {
 		}
 		const servers = mcpServersOf();
 		const row = id ? servers[id] || {} : {};
-		editingMcp = id || '';
 		editor.hidden = false;
 		$('mcp-id').value = id || '';
 		$('mcp-id').disabled = Boolean(id);
@@ -2728,98 +3838,201 @@ declare function acquireVsCodeApi(): {
 		$('mcp-url').value = row.url || '';
 		$('mcp-headers').value = row.headers ? JSON.stringify(row.headers, null, 2) : '';
 		$('mcp-capability').value = row.capability || '';
-		$('mcp-timeout').value = row.timeoutMs ? String(row.timeoutMs) : '';
+		$('mcp-timeout').value = String(row.timeoutMs ?? '');
 		$('mcp-enabled').checked = row.enabled !== false;
 		syncMcpKind();
+		serverDraft = { id: id || '', scope: activeScope, base: servers, initial: mcpInputs() };
+		$('mcp-editor-save').disabled = true;
+		$('mcp-editor-delete').hidden = !id;
+		$('mcp-editor-save').textContent = 'Save server · ' + activeScope;
+		$(id ? 'mcp-kind' : 'mcp-id').focus();
 	}
 
-	function readMcpEditor() {
-		const id = String($('mcp-id').value || '').trim();
-		if (!id) {
-			throw new Error('A server name is required.');
+	/** Only update changed controls. Some values such as multiline arguments can't round-trip
+	 * through the form, and extra settings may only be visible in the JSON editor. */
+	function mcpInputs() {
+		return Object.fromEntries(
+			[...$('mcp-editor').querySelectorAll('input,select,textarea')].map((field: any) =>
+				[field.id.slice(4), field.type === 'checkbox' ? field.checked : field.value]),
+		);
+	}
+
+	function readMcpEditor(draft: ServerDraft) {
+		const fields = mcpInputs();
+		const id = String(fields.id || '').trim();
+		if (!id || ['__proto__', 'prototype', 'constructor'].includes(id)) {
+			throw new FieldError('mcp-id', 'Enter a valid server name.');
 		}
-		const row: any = { enabled: $('mcp-enabled').checked };
-		if ($('mcp-kind').value === 'http') {
-			row.url = String($('mcp-url').value || '').trim();
-			if ($('mcp-headers').value.trim()) {
-				row.headers = JSON.parse($('mcp-headers').value);
+		if (id !== draft.id && Object.hasOwn(draft.base, id)) {
+			throw new FieldError('mcp-id', 'A server with that name already exists. Edit that row or choose another name.');
+		}
+		const row = { ...draft.base[draft.id] };
+		const changed = (name: string) => !draft.id || fields[name] !== draft.initial[name];
+		const http = fields.kind === 'http';
+		const removed = http ? ['command', 'args', 'env'] : ['url', 'headers'];
+		const switched = Boolean(draft.id && changed('kind'));
+		if (switched) {
+			for (const field of removed) {
+				delete row[field];
+			}
+		}
+		function update(key: string, value: unknown) {
+			if (value === undefined || value === '') {
+				delete row[key];
+			} else {
+				row[key] = value;
+			}
+		}
+		const address = http ? 'url' : 'command';
+		if (changed(address) || switched) {
+			row[address] = fields[address].trim();
+		}
+		if (!row[address]) {
+			throw new FieldError('mcp-' + address, http ? 'Enter an HTTP server URL.' : 'Enter a server command.');
+		}
+		if (http) {
+			if (changed('headers') || switched) {
+				const headers = jsonField('mcp-headers', undefined);
+				if (headers !== undefined && (!headers || typeof headers !== 'object' || Array.isArray(headers) ||
+					Object.values(headers).some((value) => typeof value !== 'string'))) {
+					throw new FieldError('mcp-headers', 'Headers must be a JSON object with string values.');
+				}
+				update('headers', headers);
 			}
 		} else {
-			row.command = String($('mcp-command').value || '').trim();
-			row.args = String($('mcp-args').value || '')
-				.split('\n')
-				.map((line?: any) => line.trim())
-				.filter(Boolean);
-			const env: any = {};
-			for (const line of String($('mcp-env').value || '').split('\n')) {
-				const at = line.indexOf('=');
-				if (at > 0) {
-					env[line.slice(0, at).trim()] = line.slice(at + 1);
+			if (changed('args') || switched) {
+				const args = fields.args.split('\n').filter((line: string) => line.length);
+				update('args', args.length ? args : undefined);
+			}
+			if (changed('env') || switched) {
+				const env: Record<string, string> = Object.create(null);
+				for (const line of fields.env.split('\n')) {
+					if (!line.trim()) {
+						continue;
+					}
+					const at = line.indexOf('=');
+					const name = line.slice(0, at).trim();
+					if (at <= 0 || !name || Object.hasOwn(env, name)) {
+						throw new FieldError('mcp-env', 'Enter one unique NAME=value per line.');
+					}
+					env[name] = line.slice(at + 1);
 				}
-			}
-			if (Object.keys(env).length) {
-				row.env = env;
+				update('env', Object.keys(env).length ? env : undefined);
 			}
 		}
-		if ($('mcp-capability').value.trim()) {
-			row.capability = $('mcp-capability').value.trim();
+		if (changed('capability')) {
+			update('capability', fields.capability.trim());
 		}
-		if ($('mcp-timeout').value) {
-			row.timeoutMs = Number($('mcp-timeout').value);
+		if (changed('timeout')) {
+			if (!$('mcp-timeout').checkValidity()) {
+				throw new FieldError('mcp-timeout', 'Timeout must be a non-negative whole number of milliseconds.');
+			}
+			update('timeoutMs', fields.timeout === '' ? undefined : Number(fields.timeout));
 		}
-		return { id, row };
+		if (changed('enabled')) {
+			row.enabled = fields.enabled;
+		}
+		return { id, row, removed: switched ? removed.filter((key) => Object.hasOwn(draft.base[draft.id], key)) : [] };
 	}
 
-	function saveMcpServers(servers?: any) {
-		pendingSave = 'mcp';
-		const text = JSON.stringify(servers, null, 2);
-		if ($('mcp')) {
-			$('mcp').value = text;
+	function acceptMcpWrite(json: string, key: string) {
+		const servers = JSON.parse(json);
+		if (state.mcpLayers) {
+			state.mcpLayers[activeScope] = servers;
 		}
-		post({ type: 'saveMcp', json: text, scope: activeScope });
+		if (key === 'server' && serverDraft) {
+			serverDraft.base = servers;
+			const fields = serverDraft.sent || serverDraft.initial;
+			serverDraft.initial = fields;
+			serverDraft.sent = undefined;
+			serverDraft.id = fields.id.trim();
+			$('mcp-id').disabled = true;
+		} else {
+			mcpJsonBase = servers;
+		}
+	}
+	function closeMcpEditor() {
+		clearFormErrors($('mcp-editor'));
+		serverDraft = undefined;
+		mcpJsonBase = undefined;
+		$('mcp-editor').hidden = true;
+		$('mcp').readOnly = false;
+		$('mcp').title = '';
+	}
+	function saveMcpServers(servers: McpMap, base: McpMap, scope: string) {
+		if (!serverDraft || saving.has('server')) {
+			return;
+		}
+		serverDraft.sent = mcpInputs();
+		serverDraft.deleting = !Object.hasOwn(servers, serverDraft.sent.id.trim());
+		$('mcp-id').disabled = true;
+		// A delete has no next row on which to apply newer edits.
+		$('mcp-editor').inert = serverDraft.deleting;
+		const json = JSON.stringify(servers, null, 2);
+		$('mcp').value = json;
+		post({ type: 'saveMcp', json, scope, baseJson: JSON.stringify(base) }, 'server');
 	}
 
 	function bindMcpEditor() {
 		if (!$('mcp-add')) {
 			return;
 		}
-		$('mcp-add').addEventListener('click', () => openMcpEditor(''));
+		$('mcp-add').addEventListener('click', () => guardNavigation(() => openMcpEditor('')));
 		$('mcp-kind').addEventListener('change', syncMcpKind);
-		$('mcp-editor-cancel').addEventListener('click', () => {
-			editingMcp = '';
-			$('mcp-editor').hidden = true;
-		});
-		$('mcp-editor-save').addEventListener('click', () => {
+		const changed = () => {
+			if (!serverDraft) {
+				return;
+			}
+			markDirty('server');
+			$('mcp').readOnly = true;
+			$('mcp').title = 'Save or discard the server form to edit JSON.';
 			try {
-				const next = { ...mcpServersOf() };
-				const edited = readMcpEditor();
-				if (editingMcp && editingMcp !== edited.id) {
-					delete next[editingMcp];
+				const { id, row } = readMcpEditor(serverDraft);
+				$('mcp').value = JSON.stringify({ ...serverDraft.base, [id]: row }, null, 2);
+			} catch {
+				// Keep the last valid preview while typing. Report errors on Save.
+			}
+		};
+		$('mcp-editor').addEventListener('input', changed);
+		$('mcp-editor').addEventListener('change', changed);
+		$('mcp-editor-cancel').addEventListener('click', () => guardNavigation(closeMcpEditor));
+		$('mcp-editor-save').addEventListener('click', () => {
+			const current = serverDraft;
+			if (!current || activeScope !== current.scope) {
+				return;
+			}
+			try {
+				const { id, row, removed } = readMcpEditor(current);
+				const save = () => saveMcpServers({ ...current.base, [id]: row }, current.base, current.scope);
+				if (removed.length) {
+					ask('Change transport for “' + id + '”?', 'Saving removes ' + removed.join(', ') + '.', [['Change and save', save]]);
+				} else {
+					save();
 				}
-				next[edited.id] = edited.row;
-				saveMcpServers(next);
-				editingMcp = edited.id;
 			} catch (error: any) {
-				status(String(error && error.message ? error.message : error), true);
+				reportInputError(error);
 			}
 		});
 		$('mcp-editor-delete').addEventListener('click', () => {
-			if (!editingMcp) {
+			const current = serverDraft;
+			if (!current?.id || activeScope !== current.scope || saving.has('server')) {
 				return;
 			}
-			const next = { ...mcpServersOf() };
-			delete next[editingMcp];
-			saveMcpServers(next);
-			editingMcp = '';
-			$('mcp-editor').hidden = true;
+			ask('Delete server “' + current.id + '”?', 'This removes the entry and unsaved changes from ' + current.scope + '.',
+				[['Delete server', () => {
+					const next = { ...current.base };
+					delete next[current.id];
+					markDirty('server');
+					saveMcpServers(next, current.base, current.scope);
+				}]]);
 		});
 	}
 
 	function renderReadOnly() {
 		renderMcpList();
 		const mcp = $('mcp');
-		if (mcp && !editorDirty('mcp') && document.activeElement !== mcp) {
-			const text = JSON.stringify(state.mcpServers || {}, null, 2);
+		if (mcp && !editorDirty('mcp') && !editorDirty('server') && document.activeElement !== mcp) {
+			const text = JSON.stringify(mcpServersOf(), null, 2);
 			if (mcp.value !== text) {
 				mcp.value = text;
 			}
@@ -2872,6 +4085,14 @@ declare function acquireVsCodeApi(): {
 				if (saved === 'prompts') {
 					promptDirty = false;
 				}
+			} else {
+				const live = new Map<string, any>(nextComonad.map((row) => [row.id, row]));
+				for (const row of promptLayout.comonad) {
+					const block = live.get(row.id);
+					row.body = block?.body || '';
+					row.text = block?.text || '';
+					row.tokens = block?.tokens || 0;
+				}
 			}
 			if (saved === 'tools' || !toolsDirty) {
 				if (promptDialogGroup === 'tools') {
@@ -2881,22 +4102,32 @@ declare function acquireVsCodeApi(): {
 				if (saved === 'tools') {
 					toolsDirty = false;
 				}
+			} else {
+				// Preserve draft order and switches when a new chat changes availability.
+				const live = new Map<string, any>(nextTools.map((row) => [row.name, row]));
+				for (const row of promptLayout.tools) {
+					row.visible = live.get(row.name)?.visible === true;
+					row.reason = live.get(row.name)?.reason;
+				}
 			}
 		}
 		renderPrompts();
 		renderTools();
 	}
 
+	function renderPromptNotice() {
+		$('prompts-note').textContent = promptDirty ? 'Unsaved template edits are excluded from the preview.' : '';
+	}
+
 	function promptMarkDirty() {
-		promptDirty = true;
+		markDirty('prompts');
+		renderPromptNotice();
 		updatePromptSave();
-		status('Unsaved changes — save or discard them before leaving this page.', false);
 	}
 
 	function toolsMarkDirty() {
-		toolsDirty = true;
+		markDirty('tools');
 		updatePromptSave();
-		status('Unsaved changes — save or discard them before leaving this page.', false);
 	}
 
 	function markLayoutDirty(group?: any) {
@@ -2922,7 +4153,8 @@ declare function acquireVsCodeApi(): {
 	function promptRowElement(group?: any, row?: any, index?: any) {
 		const item = document.createElement('div');
 		item.className = 'pr-item' + (row.enabled === false ? ' is-off' : '');
-		item.draggable = true;
+		const reorder = activeScope !== 'session' && (group !== 'tools' || $('tl-filter').value === 'all');
+		item.draggable = reorder;
 		item.addEventListener('dragstart', (event?: any) => {
 			promptDrag = { group, index };
 			item.classList.add('is-dragging');
@@ -2967,6 +4199,10 @@ declare function acquireVsCodeApi(): {
 					: 'Stop sending this block';
 		const input = document.createElement('input');
 		input.type = 'checkbox';
+		input.setAttribute('aria-label', 'Include ' + row.name);
+		if (group === 'comonad' && row.id === 'comonad-tools') {
+			input.id = 'prompt-tools-switch';
+		}
 		input.checked = row.enabled !== false;
 		input.addEventListener('change', () => {
 			row.enabled = input.checked;
@@ -3003,8 +4239,9 @@ declare function acquireVsCodeApi(): {
 						row.capability,
 						row.network ? 'network' : '',
 						row.workspace ? 'workspace' : '',
-						row.enabled === false ? 'off' : row.visible ? 'offered' : row.reason || 'not offered',
-						row.tokens + ' tokens',
+						row.enabled === false ? 'off in this scope' : '',
+						row.visible ? 'offered' : row.reason || 'not offered',
+						(row.tokens || 0) + ' tokens',
 					]
 						.filter(Boolean)
 						.join(' · ');
@@ -3017,7 +4254,8 @@ declare function acquireVsCodeApi(): {
 			button.className = 'icon';
 			button.textContent = glyph;
 			button.title = tip;
-			button.disabled = disabled;
+			button.setAttribute('aria-label', tip + ' · ' + row.name);
+			button.disabled = disabled || !reorder;
 			button.addEventListener('click', onClick);
 			controls.append(button);
 		};
@@ -3034,6 +4272,7 @@ declare function acquireVsCodeApi(): {
 		if (!promptDialog) {
 			return;
 		}
+		promptDialog.close();
 		promptDialog.remove();
 		promptDialog = null;
 		promptDialogSave = null;
@@ -3053,21 +4292,16 @@ declare function acquireVsCodeApi(): {
 		promptDialogOpener = opener || null;
 		promptDialogGroup = group;
 
-		const overlay = document.createElement('div');
+		const overlay = document.createElement('dialog');
 		overlay.className = 'pr-dialog';
-		overlay.setAttribute('role', 'dialog');
-		overlay.setAttribute('aria-modal', 'true');
 		overlay.addEventListener('click', (event?: any) => {
-			// The backdrop dismisses; a click inside the card stays.
 			if (event.target === overlay) {
 				closePromptDialog();
 			}
 		});
-		overlay.addEventListener('keydown', (event?: any) => {
-			if (event.key === 'Escape') {
-				event.preventDefault();
-				closePromptDialog();
-			}
+		overlay.addEventListener('cancel', (event) => {
+			event.preventDefault();
+			closePromptDialog();
 		});
 
 		const card = document.createElement('div');
@@ -3110,6 +4344,7 @@ declare function acquireVsCodeApi(): {
 					: 'Only this static opening is editable. The generated content below it is rebuilt every turn and is shown read-only.';
 			const area = document.createElement('textarea');
 			area.id = 'pr-prefix';
+			area.readOnly = activeScope === 'session';
 			area.className = 'control';
 			area.rows = 4;
 			area.spellcheck = false;
@@ -3147,7 +4382,7 @@ declare function acquireVsCodeApi(): {
 
 		const foot = document.createElement('div');
 		foot.className = 'pr-dialog-foot';
-		if (group === 'comonad') {
+		if (group === 'comonad' && activeScope !== 'session') {
 			const reset = document.createElement('button');
 			reset.type = 'button';
 			reset.className = 'secondary';
@@ -3179,12 +4414,16 @@ declare function acquireVsCodeApi(): {
 			closePromptDialog();
 		});
 		promptDialogSave = save;
-		foot.append(close, save);
+		foot.append(close);
+		if (activeScope !== 'session') {
+			foot.append(save);
+		}
 
 		card.append(head, body, foot);
 		overlay.append(card);
 		promptDialog = overlay;
 		document.body.append(overlay);
+		overlay.showModal();
 		focusTarget.focus();
 	}
 
@@ -3202,40 +4441,82 @@ declare function acquireVsCodeApi(): {
 			list.innerHTML = '<p class="hint">Nothing to show yet.</p>';
 			return;
 		}
+		const filter = group === 'tools' ? $('tl-filter').value : 'all';
 		entries.forEach((row?: any, index?: any) => {
-			list.append(promptRowElement(group, row, index));
+			if (filter === 'all' || (filter === 'offered') === Boolean(row.visible)) {
+				// Retain the original index. Filtering must never reorder or drop hidden tools on save.
+				list.append(promptRowElement(group, row, index));
+			}
 		});
+		if (!list.childElementCount) {
+			const hint = document.createElement('p');
+			hint.className = 'hint';
+			hint.textContent = 'No tools match this availability filter.';
+			list.append(hint);
+		}
 	}
 
 	function renderPrompts() {
 		renderLayoutList($('pr-list'), 'comonad', 'Reading the prompts…');
-		const note = $('prompts-note');
-		if (note) {
-			note.textContent = '';
-		}
+		renderPromptNotice();
 		updatePromptSave();
+	}
+
+	$('tl-filter')?.addEventListener('change', () => {
+		releaseScopeLocks();
+		renderTools();
+		syncScopeFields();
+	});
+
+	/** Review the settings that explain missing tools. Links never enable a tool or alter policy. */
+	function renderToolLinks(note: HTMLElement, tools: any[]) {
+		note.replaceChildren();
+		const reasons = tools.map((tool) => tool.reason).filter(Boolean);
+		const review = (label: string, tab: string, field: string) => {
+			const link = document.createElement('button');
+			link.type = 'button';
+			link.className = 'link';
+			link.textContent = label;
+			link.dataset.sessionReadable = '';
+			link.onclick = () => {
+				const key = $(field)?.dataset.key;
+				const scope = tab === 'prompts'
+					? state.layerKeys?.workspace?.includes('prompts') ? 'workspace' : 'user'
+					: state.session && state.sessionKeys?.includes(key) ? 'session' : sharedScope();
+				navigate({ type: 'navigate', tab, field, scope, sessionId: state.session?.id });
+			};
+			note.append(link);
+		};
+		if (promptsData?.toolsBlockEnabled === false) {
+			note.append('The Tools block is off for this chat. ');
+			review('Review Tools block', 'prompts', 'prompt-tools-switch');
+			return;
+		}
+		if (reasons.includes('network is off')) {
+			review('Review network', 'policies', 'network');
+		}
+		if (reasons.some((reason) => reason.startsWith('not in '))) {
+			review('Review work mode', 'policies', 'mode');
+		}
+		if (reasons.some((reason) => reason.startsWith('not available under '))) {
+			review('Review sandbox', 'policies', 'sandbox-mode');
+		}
+		if (reasons.includes('no workspace')) {
+			review('Review working directory', 'agent', 'wd');
+		}
 	}
 
 	function renderTools() {
 		renderLayoutList($('tl-list'), 'tools', 'Reading the tools…');
-		const note = $('tools-note');
-		if (note) {
-			note.textContent = '';
-			if (promptsData && promptsData.toolsBlockEnabled === false) {
-				const line = document.createElement('p');
-				line.className = 'hint';
-				line.textContent = 'The Tools block is off: no tools will be sent this turn. Turn it back on in Prompts to offer them.';
-				note.append(line);
-			}
-		}
-		const chat = $('tl-chat');
-		if (chat) {
-			chat.textContent =
-				promptsData && promptsData.chat
-					? 'The next turn would run as ' + promptsData.chat.mode + ' · ' + promptsData.chat.approval +
-						' · response: ' + promptsData.chat.approvalResponse + ' · ' + promptsData.chat.sandbox + '.'
-					: 'No active chat: tools are reported as not offered.';
-		}
+		const tools = promptLayout?.tools || [];
+		const offered = tools.filter((tool) => tool.visible).length;
+		$('tl-count').textContent = promptsData ? offered + ' offered · ' + (tools.length - offered) + ' not offered' : '';
+		renderToolLinks($('tools-note'), tools);
+		const chat = promptsData?.chat;
+		const short = (detail: string) => (detail || '').split(' — ')[0];
+		$('tl-chat').textContent = chat
+			? [chat.title || 'Current chat', short(chat.mode), short(chat.approval), short(chat.approvalResponse), short(chat.sandbox)].filter(Boolean).join(' · ')
+			: promptsData ? 'No active chat. No tools are offered.' : 'Checking the current chat…';
 		updatePromptSave();
 	}
 
@@ -3261,7 +4542,7 @@ declare function acquireVsCodeApi(): {
 			type: 'savePrompts',
 			prompts: promptLayout.comonad.map((row?: any) => ({ id: row.id, enabled: row.enabled !== false, prefix: row.prefix })),
 			scope: activeScope,
-		});
+		}, 'prompts');
 	}
 
 	function saveTools() {
@@ -3272,7 +4553,7 @@ declare function acquireVsCodeApi(): {
 			type: 'saveTools',
 			toolPrompts: promptLayout.tools.map((row?: any) => ({ name: row.name, enabled: row.enabled !== false })),
 			scope: activeScope,
-		});
+		}, 'tools');
 	}
 
 	function resetPrompts() {
@@ -3318,11 +4599,18 @@ declare function acquireVsCodeApi(): {
 		if (!state) {
 			return;
 		}
+		releaseScopeLocks();
 		renderRules();
 		// Live controls are always safe to redraw: a focused field is left alone by put().
 		// Policies, Agent and UI share this fill, so a remembered Policies tab is never left empty.
 		renderLiveForm();
 		switch (activeTab) {
+			case 'policies':
+				renderPolicySummary();
+				break;
+			case 'ui':
+				renderDisplayExample();
+				break;
 			case 'subagents':
 				renderSubagents();
 				break;
@@ -3348,6 +4636,69 @@ declare function acquireVsCodeApi(): {
 				break;
 		}
 		syncScopeFields();
+		renderScopeDetails();
+	}
+
+	// Deep links use the same unsaved-edit guard as clicks in the settings panel. Wait for the
+	// Session handshake before focusing a field, including when the panel was already open.
+	let landing: SettingsHostMessage | undefined;
+	function revealLanding() {
+		if (!landing || sessionRequest) {
+			return;
+		}
+		const target = landing;
+		landing = undefined;
+		if (target.sessionId && target.sessionId !== state?.session?.id) {
+			status('The chat changed. Return to the original chat to edit these settings.', true);
+			return;
+		}
+		if (target.tab && tabButtons.some((button) => button.dataset.tab === target.tab)) {
+			resetSearch();
+			showTab(target.tab);
+		}
+		if (target.providerId && activeTab === 'models') {
+			openProviderEditor(target.providerId);
+			if (editingProvider !== target.providerId) {
+				status('This provider is no longer available in this scope. Choose a model or provider.', true);
+				return;
+			}
+		}
+		if (!target.field) {
+			return;
+		}
+		// A cross-scope link must wait for the refreshed list to create the switch.
+		if (target.field === 'prompt-tools-switch' && activeTab === 'prompts') {
+			promptToolsFocusRequest = promptsRequest;
+			return;
+		}
+		requestAnimationFrame(() => {
+			const node = $(target.field);
+			if (!node || node.closest('section[data-pane]')?.dataset.pane !== activeTab) {
+				return;
+			}
+			for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+				if (parent.tagName === 'DETAILS') {
+					parent.open = true;
+				}
+			}
+			const control = node.closest('.model-combo')?.querySelector('.model-combo-input') || node;
+			control.scrollIntoView({ block: 'center' });
+			control.focus({ preventScroll: true });
+		});
+	}
+
+	function navigate(target: SettingsHostMessage) {
+		guardNavigation(() => {
+			if (target.sessionId && target.sessionId !== state?.session?.id) {
+				status('The requested chat is no longer active. Reopen settings from that chat.', true);
+				return;
+			}
+			if (target.scope) {
+				showScope(target.scope, true);
+			}
+			landing = target;
+			revealLanding();
+		});
 	}
 
 	window.addEventListener('message', (event?: any) => {
@@ -3356,7 +4707,9 @@ declare function acquireVsCodeApi(): {
 			case 'providerStatus':
 				providerStatus = message.rows;
 				if (activeTab === 'models') {
+					releaseScopeLocks();
 					renderModels();
+					syncScopeFields();
 				}
 				break;
 			case 'pluginTree': {
@@ -3367,7 +4720,41 @@ declare function acquireVsCodeApi(): {
 				wrap.scrollIntoView({ block: 'nearest' });
 				break;
 			}
-			case 'state':
+			case 'state': {
+				if (message.requestId && scopeRequest && Number(message.requestId) < scopeRequest) {
+					break;
+				}
+				if (sessionRequest && message.requestId === sessionRequest) {
+					sessionRequest = 0;
+					status('');
+				}
+				const changedChat = state?.session?.id !== message.session?.id;
+				if (changedChat) {
+					inspectPromptsRequest = 0;
+					inspectPromptsLoading = false;
+					inspectPromptsData = null;
+					promptsRequest = 0;
+					promptToolsFocusRequest = 0;
+					promptsData = null;
+					// Keep only the editable template fields. Generated text belongs to the previous chat.
+					closePromptDialog();
+					if (!promptDirty && !toolsDirty) {
+						promptLayout = null;
+					}
+					for (const row of promptLayout?.comonad || []) {
+						row.body = '';
+						row.text = '';
+						row.tokens = 0;
+					}
+					for (const row of promptLayout?.tools || []) {
+						row.visible = false;
+						row.reason = 'checking availability';
+					}
+					closeInspectMessageDialog();
+					if (activeScope === 'session' && document.activeElement instanceof HTMLElement && $('content').contains(document.activeElement)) {
+						document.activeElement.blur();
+					}
+				}
 				state = message;
 				// The host keeps the last status snapshot and sends it with the rows it describes, so an
 				// unrelated settings write cannot make an already-read key flash back to "checking…".
@@ -3389,18 +4776,53 @@ declare function acquireVsCodeApi(): {
 				if (!ready) {
 					ready = true;
 					showTab(activeTab);
+				} else if (changedChat && (activeTab === 'prompts' || activeTab === 'tools')) {
+					post({ type: 'prompts' });
+					if (activeTab === 'prompts') {
+						requestInspectPrompts();
+					}
+				}
+				revealLanding();
+				break;
+			}
+			case 'prompts': {
+				const saved = message.saved ? settleRequest(message) : undefined;
+				if (message.scope !== activeScope || (!message.saved && message.requestId !== promptsRequest)) {
+					break;
+				}
+				// A completed file save still settles its editor, but generated prompt
+				// bodies and tool availability are private to the chat that produced them.
+				if (message.prompts && Object.hasOwn(message.prompts, 'sessionId') &&
+					message.prompts.sessionId !== (state?.session?.id ?? null)) {
+					if (activeTab === 'tools' || activeTab === 'prompts') {
+						post({ type: 'prompts', scope: activeScope });
+					}
+					break;
+				}
+				releaseScopeLocks();
+				acceptPrompts(message.prompts, saved);
+				if (message.saved && activeTab === 'prompts') {
+					requestInspectPrompts();
+				}
+				syncScopeFields();
+				if (promptToolsFocusRequest && message.requestId === promptToolsFocusRequest && activeTab === 'prompts') {
+					promptToolsFocusRequest = 0;
+					const toolsBlock = $('prompt-tools-switch');
+					if (toolsBlock) {
+						toolsBlock.scrollIntoView({ block: 'center' });
+						toolsBlock.focus({ preventScroll: true });
+					}
 				}
 				break;
-			case 'prompts':
-				acceptPrompts(message.prompts, message.saved);
-				if (message.saved === 'prompts') {
-					status('Prompts saved.');
-				} else if (message.saved === 'tools') {
-					status('Tools saved.');
-				}
-				break;
+			}
 			case 'inspectPrompts':
-				inspectPromptsData = message.preview || null;
+				// A previous chat or an earlier refresh can finish after the current request.
+				if (!inspectPromptsRequest || message.requestId !== inspectPromptsRequest) {
+					break;
+				}
+				inspectPromptsRequest = 0;
+				inspectPromptsData = message.preview && (message.preview.sessionId || '') === (state?.session?.id || '')
+					? { ...message.preview, refreshedAt: message.refreshedAt } : null;
 				inspectPromptsLoading = false;
 				if (activeTab === 'prompts') {
 					renderInspectPrompts();
@@ -3409,8 +4831,13 @@ declare function acquireVsCodeApi(): {
 			case 'models': {
 				state.models = Array.isArray(message.models) ? message.models : state.models;
 				const config = configOf() || (state && state.config) || {};
+				releaseScopeLocks();
 				fillModels(message.models, config.model);
 				fillRoutes();
+				if (activeTab === 'models') {
+					renderModelSummary();
+				}
+				syncScopeFields();
 				break;
 			}
 			case 'dirs':
@@ -3419,24 +4846,17 @@ declare function acquireVsCodeApi(): {
 				break;
 			case 'editProvider':
 				if (typeof message.id === 'string' && message.id) {
-					showTab('models');
-					openProviderEditor(message.id);
+					guardNavigation(() => {
+						showTab('models');
+						openProviderEditor(message.id);
+					});
 				}
 				break;
 			case 'ok':
-				if (pendingSave) {
-					const saved = pendingSave;
-					pendingSave = '';
-					markDirty(saved, false);
-					if (saved === 'providers') {
-						renderModels();
-					} else if (saved === 'mcp') {
-						renderReadOnly();
-					} else if (saved === 'routes') {
-						fillRoutes();
-					}
-				}
-				status(message.message);
+				settleRequest(message);
+				break;
+			case 'navigate':
+				navigate(message);
 				break;
 			case 'scope':
 				if (typeof message.scope === 'string') {
@@ -3444,8 +4864,19 @@ declare function acquireVsCodeApi(): {
 				}
 				break;
 			case 'error':
-				pendingSave = '';
-				status(message.message, true);
+				if (sessionRequest && message.requestId === sessionRequest) {
+					sessionRequest = 0;
+					landing = undefined;
+					showScope(state?.selectedScope === 'workspace' ? 'workspace' : 'user', true);
+					status(message.message || 'Could not verify the active chat. Please try again.', true);
+					break;
+				}
+				if (inspectPromptsRequest && message.requestId === inspectPromptsRequest) {
+					inspectPromptsRequest = 0;
+					inspectPromptsLoading = false;
+					renderInspectPrompts();
+				}
+				settleRequest(message);
 				break;
 		}
 	});

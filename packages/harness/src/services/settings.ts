@@ -1070,7 +1070,7 @@ export class Settings extends Service {
 	}
 
 	/** The sparse Session layer a chat overlays on the two settings files. */
-	private sessionOverlay(session?: SessionSettingsSource): Record<string, unknown> {
+	sessionOverlay(session?: SessionSettingsSource): Record<string, unknown> {
 		if (!session) {
 			return {};
 		}
@@ -1087,10 +1087,22 @@ export class Settings extends Service {
 		return overlay;
 	}
 
+	/** An editor sees its target file plus lower layers only. Workspace inherits User, never vice versa. */
+	getForScope(scope: SettingsScope): Config {
+		if (scope === 'workspace') {
+			return this.get();
+		}
+		const { user } = this.host.layers();
+		return this.readConfig(user, sanitizeProviderLayer(user.providers, 'user.providers').providers, {});
+	}
+
 	get(session?: SessionSettingsSource): Config {
-		const raw = { ...this.host.config(), ...this.sessionOverlay(session) };
-		const providerState = this.providerLayerState();
-		const effectiveProviders = resolveProviderLayers(providerState.layers.user, providerState.layers.workspace).providers;
+		const { user, workspace } = this.providerLayerState().layers;
+		return this.readConfig({ ...this.host.config(), ...this.sessionOverlay(session) }, user, workspace);
+	}
+
+	private readConfig(raw: Record<string, unknown>, user: ProviderLayer, workspace: ProviderLayer): Config {
+		const effectiveProviders = resolveProviderLayers(user, workspace).providers;
 		const folder = this.workspace();
 		const value = <T>(key: keyof Config, fallback: T): T => {
 			const found = raw[key];
@@ -1221,7 +1233,11 @@ export class Settings extends Service {
 			if (!Object.hasOwn(next, key) && !Object.hasOwn(patch, key)) {
 				continue;
 			}
-			const value = (next as Record<string, unknown>)[key] ?? patch[key];
+			// Explicit removal must survive normalization, which normally substitutes the current
+			// value for an empty control. Omitted keys are untouched.
+			const value = Object.hasOwn(patch, key) && patch[key] === undefined
+				? undefined
+				: ((next as Record<string, unknown>)[key] ?? patch[key]);
 			if (key === 'contextForm' || key === 'reasoningEffort' || key === 'contextWindow') {
 				if (Object.hasOwn(settings, key)) {
 					delete settings[key];
@@ -1274,7 +1290,7 @@ export class Settings extends Service {
 				changed = true;
 			}
 		}
-		if (Object.hasOwn(settings, 'sandboxMode')) {
+		if (Object.hasOwn(patch, 'sandboxMode') && Object.hasOwn(settings, 'sandboxMode')) {
 			const mode = asSandboxMode(settings.sandboxMode, DEFAULT_SANDBOX_MODE);
 			if (!sandboxModeSelectable(mode, this.host)) {
 				delete settings.sandboxMode;
@@ -1300,6 +1316,9 @@ export class Settings extends Service {
 
 	/** Refuses a confined sandbox mode on a host that cannot enforce one. */
 	private assertSandboxModeWritable(value: unknown): void {
+		if (value === undefined) {
+			return;
+		}
 		const mode = asSandboxMode(value, DEFAULT_SANDBOX_MODE);
 		if (!sandboxModeSelectable(mode, this.host)) {
 			throw new Error(NO_OS_SANDBOX_MODE_LOCK);

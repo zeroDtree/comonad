@@ -38,6 +38,14 @@ pnpm --filter comonad test:pair
 编辑器资源和插件可以通过 `pnpm watch:esbuild` 监听变更。
 修改共享库后请重新运行 `pnpm build:deps`。
 
+### 可选的浏览器检查
+
+依次运行 `pnpm build:editor` 和 `pnpm --filter comonad test:webviews`，用 Chromium 验证聊天、设置和 Comonad Local 界面。
+测试加载实际打包的界面，使用模拟 VS Code 消息、临时页面和本地样例，拦截对外部资源的请求。
+如果 Playwright 安装在工作区之外，可将 `COMONAD_PLAYWRIGHT` 设为 `playwright-core` 包的绝对路径。
+默认浏览器不可用时，可将 `COMONAD_CHROMIUM` 设为兼容的 Chromium 可执行文件路径。
+常规 `pnpm test` 已包含 `apps/vscode/node-tests` 里的宿主测试，无需安装 Playwright。
+
 ## 添加随包插件
 
 1. 在 `plugins/` 下新增独立工作区，可参考 `plugins/math` 和 `plugins/pdf`。

@@ -56,6 +56,10 @@ export interface ComposerApi {
 	getSpans(): ComposerSpan[];
 	getReferences(): ComposerReference[];
 	getQuery(): ComposerQuery | null;
+	/** An opaque, in-memory draft. Includes the original whitespace, selection, pills and undo stack. */
+	snapshot(): unknown;
+	/** Switch drafts immediately. Only snapshots from this editor are accepted. */
+	restore(snapshot?: unknown): void;
 	setDocument(text: string, spans?: readonly ComposerSpan[]): void;
 	/** Replace an active mention or skill query with the pick, or insert it at the selection. */
 	insertReference(reference: ComposerReference, notation: string): void;
@@ -219,8 +223,11 @@ function withDefaults(host: Partial<ComposerHost> | undefined): ComposerHost {
 
 export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: ComposerInitial): ComposerApi {
 	const host = withDefaults(rawHost);
+	const snapshots = new WeakSet<EditorState>();
 	// An IME owns the document until it commits: no queries, no programmatic rewrites in between.
 	let composing = false;
+	let finishing = false;
+	let retired = false;
 	let queuedNotify = false;
 	let lastQuery = '';
 	let pending: { text: string; mode: 'insert' | 'append' }[] = [];
@@ -234,14 +241,16 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 		operation();
 	};
 
-	const emitQuery = (state: EditorState, force: boolean): void => {
+	const emitQuery = (state: EditorState, literal = false): void => {
 		const query = composing ? null : queryAt(state);
 		const key = query ? `${query.kind}|${query.start}|${query.end}|${query.text}` : '';
-		if (!force && key === lastQuery) {
+		if (!literal && key === lastQuery) {
 			return;
 		}
 		lastQuery = key;
-		host.onQuery(query);
+		// A pasted path (or command) is prose until the reader edits the run. Enter must not
+		// silently turn a pasted string into a reference.
+		host.onQuery(literal ? null : query);
 	};
 
 	let view: EditorView;
@@ -279,11 +288,17 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 		theme,
 		EditorView.lineWrapping,
 		placeholder(PLACEHOLDER),
-		EditorView.contentAttributes.of({ spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', 'aria-multiline': 'true' }),
+		EditorView.contentAttributes.of({
+			spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off',
+			'aria-label': mount.getAttribute('aria-label') || 'Message', 'aria-multiline': 'true',
+		}),
 		// Enter is ours (send) and Shift-Enter inserts a newline; leaving the default binding in place
 		// would make the key depend on plugin ordering, which is exactly the bug this guards against.
 		keymap.of([...historyKeymap, ...defaultKeymap.filter((binding) => binding.key !== 'Enter')]),
 		EditorView.updateListener.of((update) => {
+			if (retired) {
+				return;
+			}
 			const spansChanged = update.transactions.some((tr) => tr.effects.some((effect) => effect.is(setSpans)));
 			if (!update.docChanged && !spansChanged && !update.selectionSet) {
 				return;
@@ -295,34 +310,47 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 			if (update.docChanged || spansChanged) {
 				host.onChange();
 			}
-			emitQuery(update.state, false);
+			emitQuery(update.state, update.transactions.some((tr) => tr.isUserEvent('input.paste')));
 		}),
 		// Highest precedence: the picker/menu and the send key must see Enter and the arrows before
 		// CodeMirror's default keymap does. Without this, defaultKeymap inserts a newline first.
 		Prec.highest(EditorView.domEventHandlers({
-			compositionstart: () => {
+			compositionstart: (_event, owner) => {
 				composing = true;
+				// Discard any in-flight lookup, including a pending selection auto-pick.
+				emitQuery(owner.state);
 				return false;
 			},
-			compositionend: () => {
+			compositionend: (_event, owner) => {
+				if (retired || owner !== view) {
+					return false;
+				}
 				composing = false;
+				finishing = true;
 				queueMicrotask(() => {
+					if (retired || owner !== view) {
+						return;
+					}
+					finishing = false;
+					if (composing) {
+						return;
+					}
 					flush();
 					if (queuedNotify) {
 						queuedNotify = false;
 						host.onChange();
 					}
-					emitQuery(view.state, true);
+					emitQuery(view.state);
 				});
 				return false;
 			},
 			keydown: (event) => {
+				if (event.isComposing || composing || event.keyCode === 229) {
+					return false;
+				}
 				// The picker sees keys first; when it consumed one the editor must not act on it.
 				if (host.onKeyDown(event)) {
 					return true;
-				}
-				if (event.isComposing || composing) {
-					return false;
 				}
 				if (event.key === 'Enter') {
 					event.preventDefault();
@@ -369,7 +397,7 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 					return true;
 				}
 				if (text) {
-					write(text, 'insert');
+					defer(() => view.dispatch({ ...view.state.replaceSelection(text), userEvent: 'input.paste' }));
 				}
 				return true;
 			},
@@ -403,25 +431,52 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 	const state = createState(initial?.text ?? '', normalizeSpans(initial?.text ?? '', initial?.spans), extensions);
 
 	mount.textContent = '';
-	mount.setAttribute('role', 'textbox');
-	mount.setAttribute('aria-multiline', 'true');
-	if (!mount.getAttribute('aria-label')) {
-		mount.setAttribute('aria-label', 'Message');
-	}
+	// CodeMirror's editable content owns the textbox role and its accessible name.
+	mount.removeAttribute('role');
+	mount.removeAttribute('aria-multiline');
+	mount.removeAttribute('aria-label');
 	view = new EditorView({ state, parent: mount });
 
 	const documentOf = (): ComposerDocument => serialize(view.state);
+	const destroy = (): void => {
+		retired = true;
+		composing = finishing = queuedNotify = false;
+		pending.length = pendingOps.length = 0;
+		view.destroy();
+	};
 
 	return {
 		getText: () => documentOf().text,
 		getSpans: () => documentOf().spans,
 		getReferences: () => documentOf().references,
 		getQuery: () => (composing ? null : queryAt(view.state)),
+		snapshot: () => {
+			snapshots.add(view.state);
+			return view.state;
+		},
+		restore: (snapshot) => {
+			const next = snapshot instanceof EditorState && snapshots.has(snapshot) ? snapshot : createState('', [], extensions);
+			lastQuery = '';
+			if (composing || finishing || view.compositionStarted) {
+				// setState keeps the native composition target alive. Detach it so a late IME
+				// commit, queued insertion or compositionend cannot write into the next chat.
+				const focused = view.hasFocus;
+				destroy();
+				retired = false;
+				view = new EditorView({ state: next, parent: mount });
+				if (focused) {
+					view.focus();
+				}
+			} else {
+				view.setState(next);
+			}
+		},
 		setDocument: (text, spans = []) => {
 			// A restored document starts a new editing session: the undo stack must not take the box
 			// back to the empty state it had before the restore, and the caret goes to the end so the
 			// user keeps typing where the restored prompt stopped.
 			defer(() => {
+				lastQuery = '';
 				const next = createState(text, normalizeSpans(text, spans), extensions);
 				view.setState(next.update({ selection: { anchor: next.doc.length } }).state);
 			});
@@ -448,20 +503,17 @@ export function create(mount: HTMLElement, rawHost: ComposerHost, initial?: Comp
 		appendText: (text) => write(text, 'append'),
 		clear: () => {
 			defer(() => {
+				lastQuery = '';
 				view.setState(createState('', [], extensions));
 			});
 		},
 		focus: () => view.focus(),
-		isEmpty: () => {
-			const { text, spans } = documentOf();
-			return text === '' && spans.length === 0;
-		},
+		// A draft can contain just indentation. Only serialization for Send trims whitespace.
+		isEmpty: () => view.state.doc.length === 0 && spansOf(view.state).length === 0,
 		scrollToEnd: () => {
 			view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.length, { y: 'end' }) });
 		},
-		destroy: () => {
-			view.destroy();
-		},
+		destroy,
 	};
 }
 

@@ -14,13 +14,16 @@ Comonad 支持 **两个模型宿主**：
 ```text
 local/custom:qwen3              # 从你的电脑发出
 remote/deepseek:deepseek-chat   # 从远程服务器发出
-auto                            # 本地有 key-ready provider 时优先本地，否则远程
+auto                            # 优先选择密钥可用的本地模型，其次为本地列表首项
 ```
 
 推荐安装 **Comonad Extension Pack**（`zeroDtree.comonad-extension-pack`）。
 它会一次安装两者；VS Code 会按各自的 `extensionKind` 把它们放到正确的一侧。
 你可以只安装远程 `comonad` 使用公网或远程 provider。
-需要本地 `127.0.0.1` 模型，或希望 key 和网络请求留在本机时，再在本地安装 `comonad-local`。
+没有本地模型时，`auto` 会使用工作区宿主。
+
+若要把请求和密钥留在本机，请在本地安装 `comonad-local` 并选择具体的 `local/…` 模型。
+务必核对配置向导显示的宿主，尤其是使用 `http://127.0.0.1:3425/v1` 这类环回地址时。
 
 provider 配置、wire 和模型菜单见[模型](/zh/guide/models)。
 
@@ -32,7 +35,8 @@ provider 配置、wire 和模型菜单见[模型](/zh/guide/models)。
   远程只发送 model ref、messages、tools 和 options；本地宿主自己解析 provider、endpoint 和 key。
 
 本地 provider 配置通过 **Comonad Local: Open Model Settings** 打开。
-远程 Settings → Models 页面会只读显示已配置的本地 provider 和 key 状态，也可以调用同一个本地命令。
+远程窗口中的 **Settings → Models → Local providers** 会列出本地 provider 和密钥状态。
+点一行可在自己的电脑上编辑这个 provider。远程视图接收 provider ID 和状态，密钥在本地扩展中输入。
 Provider 的 **Default model** 只在该 provider 没有显式模型时使用，不限制它的其他模型。
 
 ## 本地桥接

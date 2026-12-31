@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Comonad · 聊天与设置布局草图</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+:root{font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#1c2b35;background:#f6f7f8;--teal:#076a60;--muted:#586674;--stroke:#dce1e5}
+body,h1,h2,h3,p{margin:0}
+button,input,select{font:inherit;color:inherit}
+button,select,summary{cursor:pointer}
+button,select{border:1px solid var(--stroke);background:white;border-radius:6px;padding:6px 12px}
+button:hover,select:hover{border-color:var(--teal)}
+:focus-visible{outline:2px solid #208cdb;outline-offset:2px}
+header{background:white;border-bottom:1px solid var(--stroke)}
+.top,.work{width:min(1360px,95%);margin:auto}
+.top,.line,.split{display:flex;align-items:center;gap:8px}
+.split,.top{justify-content:space-between}
+.top{padding:19px 0;flex-wrap:wrap}
+.logo{width:30px;color:var(--teal)}
+h1{font-size:19px;letter-spacing:-.4px}
+.muted{color:var(--muted);font-size:13px}
+.work{display:grid;grid-template-columns:244px minmax(0,1fr);gap:32px;padding:32px 0 42px}
+aside h2{font-size:13px;color:var(--muted);margin:0 0 10px;font-weight:500}
+nav{display:grid;gap:6px}
+nav button{text-align:left;font-size:15px;display:flex;gap:14px;align-items:center;padding:12px;background:transparent;border-color:transparent}
+nav button span,.index{font:12px ui-monospace,monospace;letter-spacing:.06em}
+nav button[aria-pressed=true]{background:#e1eee9;color:#075b50;font-weight:600}
+.notes{margin-top:25px;border-top:1px solid var(--stroke);padding:24px 5px}
+.notes h3{font-size:17px;margin:8px 0}
+.notes p{color:var(--muted);margin-bottom:18px}
+.index{color:var(--teal)}
+.notes ul{padding-left:17px;margin:8px 0}
+.notes li{margin-bottom:10px}
+#try{padding:12px 0;border-top:1px solid var(--stroke);font-size:13px}
+#try a{color:var(--teal);text-underline-offset:3px}
+.surface{border:1px solid var(--stroke);border-radius:12px;overflow:hidden;background:white;min-width:0}
+.toolbar{gap:10px;flex-wrap:wrap;padding:14px 18px;border-bottom:1px solid var(--stroke)}
+.toolbar button{font-size:13px;padding:5px 10px}
+#widths{gap:0;border:1px solid var(--stroke);border-radius:6px;overflow:hidden}
+#widths button{background:none;border:none;border-radius:0;font-variant-numeric:tabular-nums}
+#widths button[aria-pressed=true]{color:white;background:var(--teal)}
+#widths button:focus-visible{outline-offset:-3px}
+.stage{display:grid;justify-items:center;align-items:center;min-height:616px;padding:26px 16px;background-color:#ebeff1;background-image:radial-gradient(#cdd5d9 .7px,transparent .8px);background-size:14px 14px}
+#ruler{display:flex;align-items:center;gap:12px;justify-content:center;font:12px ui-monospace,monospace;color:#586674;margin-bottom:12px}
+#ruler:before,#ruler:after{content:"";height:1px;width:42px;background:#aebbc3}
+#mock{--paper:#fff;--raised:#f5f7f8;--muted:#5a6876;--stroke:#d6dce1;--accent:#075f9c;--warn:#895400;--warm:#fff8e7;--selected:#e7f2fb;--teal:var(--accent);--primary:#086bb3;--good:#18745d;
+font-size:13px;line-height:1.5;color:#222d38;background:var(--paper);box-shadow:0 10px 35px #182c3c1c,0 1px 4px #182c3c17;border:1px solid var(--stroke);border-radius:9px;width:100%;max-width:100%;height:520px;container:frame / inline-size;overflow:hidden}
+#mock.dark{color-scheme:dark;--paper:#1f2125;--raised:#292c31;--muted:#b1b8c4;--stroke:#424750;--accent:#91ccfa;--selected:#203952;--warm:#332d21;--warn:#f4cb7e;--primary:#0872bf;--good:#8ed7bb;color:#e1e5eb}
+#mock button,#mock select,#mock input{border-radius:5px;border:1px solid var(--stroke);padding:4px 9px;min-height:28px;background:var(--raised);font-size:12px;max-width:100%}
+#mock button:hover{border-color:var(--accent)}
+#mock button.go{color:white;background:var(--primary);border-color:var(--primary)}
+#mock .link{color:var(--accent);background:transparent;border:0;padding-inline:2px}
+#mock .muted{font-size:12px}
+#mock h2{font-size:17px;margin:0 0 7px}
+#mock h3{font-size:14px;margin:0 0 4px}
+#mock p{margin:5px 0 8px}
+#mock .wrap{flex-wrap:wrap}
+#mock .split{gap:6px}
+#mock code{font:12px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+#mock .bar{background:var(--raised);border-bottom:1px solid var(--stroke);padding:8px 12px;font-size:12px;min-height:36px}
+#mock .bar small{font-size:11px;letter-spacing:.07em;font-weight:600}
+#mock .chat,#mock .prefs{display:flex;flex-direction:column;height:100%}
+.transcript,.editor{flex:1;min-height:0;overflow:auto;overflow-wrap:anywhere;padding:14px}
+.bubble{margin:0 0 12px auto;padding:8px 11px;border-radius:9px 9px 1px 9px;background:var(--selected);width:fit-content;max-width:92%}
+.warning{padding:10px 12px;margin:10px 0;color:var(--warn);border:1px solid color-mix(in srgb,var(--warn) 45%,transparent);border-radius:7px;background:var(--warm)}
+.warning code{display:block;padding:5px 0}
+.warning strong{font-weight:600}
+#mock .warning button{color:var(--muted)}
+#mock .warning button.go{color:white}
+details{margin:5px 0}
+summary{color:var(--accent);padding:3px 0;font-size:12px}
+.compose{padding:8px 10px;border-top:1px solid var(--stroke)}
+#mock .summary{width:100%;display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px}
+.composer{background:var(--raised);border:1px solid var(--stroke);border-radius:7px;padding:8px}
+#mock .composer .ghost{color:var(--muted);font-size:13px;min-height:29px}
+.policy{font-size:12px;color:var(--muted);margin-top:6px}
+#mock .intro{padding:8px 1px}
+#mock .intro h2{margin:16px 0 4px}
+#mock .intro p{margin:6px 0 12px}
+#mock .review-list{max-height:75px;overflow:auto;padding:4px 8px;border-left:2px solid var(--stroke);margin-bottom:6px}
+#mock .review-list div{padding:3px}
+#mock .good{color:var(--good)}
+.prefs .main{display:grid;grid-template-columns:140px minmax(0,1fr);min-height:0;flex:1}
+.prefs .main>aside{border-right:1px solid var(--stroke);background:var(--raised);padding:10px;overflow:auto}
+.rail>div{padding:5px 9px}
+.rail .section{margin-top:8px;color:var(--muted);font-size:11px;letter-spacing:.06em}
+.rail .active{background:var(--selected);color:var(--accent);border-radius:5px;font-weight:600}
+.prefs .main>section{min-width:0;display:flex;flex-direction:column;min-height:0}
+#mock .scope{padding:12px 16px;border-bottom:1px solid var(--stroke);display:flex;flex-wrap:wrap;align-items:center;gap:7px 12px}
+#mock .scope .line{gap:3px}
+#mock .scope button[aria-pressed=true]{background:var(--selected);border-color:var(--accent);color:var(--accent)}
+#mock .scope .muted{flex-basis:100%;overflow-wrap:anywhere}
+#mock .editor{padding:16px}
+.box{margin:9px 0 16px;padding:12px;border:1px solid var(--stroke);border-radius:7px}
+#mock .effective{background:var(--selected);border-radius:6px;padding:10px 12px;margin-bottom:17px}
+#mock .effective .good{font-size:12px}
+#mock .row{padding:9px 0;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+.row+.row{border-top:1px solid var(--stroke)}
+#mock .row select{width:152px}
+#mock .row input{width:100%;font:13px ui-monospace,monospace}
+#mock .row label{font-weight:500}
+#mock .tiny{display:none}
+@container frame (max-width:700px){.prefs .main{grid-template-columns:minmax(0,1fr)}.rail{display:none}#mock .tiny{display:inline}#mock .editor{padding:12px}}
+@container frame (max-width:415px){#mock .scope{padding:9px 10px}#mock .scope .label{display:none}#mock .row select{width:100%}#mock .warning{padding:8px}#mock .line{gap:5px}}
+#help{background:white;padding:11px 16px;border-top:1px solid var(--stroke);font-size:12px;line-height:1.55}
+@media(max-width:930px){.work{grid-template-columns:1fr;gap:14px;padding-top:14px}.work>aside{display:contents}.work>aside h2{display:none}nav{grid-template-columns:repeat(4,1fr)}nav button{padding:9px 5px;justify-content:center;gap:6px;font-size:14px}.notes{order:3;margin:0;padding:13px 8px}.toolbar{padding:10px}.stage{padding:14px 6px;min-height:0}}
+@media(max-width:540px){nav{grid-template-columns:repeat(2,1fr)}.top{padding:12px 0}.toolbar>.line{flex-wrap:wrap}.toolbar button{padding:5px 8px}h1{font-size:17px}.logo{width:24px}}
+</style>
+</head>
+<body>
+<header><div class="top">
+<div class="line">
+<svg aria-hidden="true" class="logo" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"><path d="M9.2 2.6H5.8A3.2 3.2 0 0 0 2.6 5.8v4.4a3.2 3.2 0 0 0 3.2 3.2h4.4a3.2 3.2 0 0 0 3.2-3.2V7.6"/><circle cx="8.55" cy="7.45" r="2.05" fill="currentColor" stroke="none"/></svg>
+<h1>Comonad　<span style="font-weight:400">聊天与设置布局草图</span></h1></div>
+<div class="muted">离线演示 · 仅使用示例数据，不会修改设置或运行命令</div>
+</div></header>
+<main class="work">
+<aside><h2>选择任务</h2>
+<nav aria-label="演示场景">
+<button data-scene="approval"><span>01</span>聊天中处理审批</button>
+<button data-scene="setup"><span>02</span>首次配置模型</button>
+<button data-scene="models"><span>03</span>查看生效模型</button>
+<button data-scene="draft"><span>04</span>保护未保存修改</button>
+</nav>
+<section class="notes" id="notes"></section>
+</aside>
+<section class="surface" aria-label="布局预览">
+<div class="toolbar split">
+<div class="line"><span class="muted">目标宽度</span><div id="widths" class="line" role="group" aria-label="面板宽度"></div></div>
+<div class="line"><button id="theme">切换浅色</button><button id="restart">重置场景</button></div>
+</div>
+<div class="stage"><div style="width:100%;min-width:0;display:grid;justify-items:center;grid-template-columns:minmax(0,1fr)"><div id="ruler"></div><div id="mock" class="dark"></div></div></div>
+<div class="muted" id="help" role="status"></div>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const mock=$('mock')
+const demo={
+ approval:['C3 · C4 · C5','先看清，再决定','320 × 520 的窗口也要同时容下正文、当前决定和停止入口。',['压缩待办和文件列表，保留数量与待审状态。','区分仅本次授权与保存到会话的规则。','收起工具过程后仍能看到正在等待的决定。'],'展开“记住规则”查看范围，或选择“仅本次”。可以展开底部变更摘要。'],
+ setup:['C2 · S5','一个明确的配置入口','从空聊天开始，选择由哪台机器发出请求。',['入口只出现一次，模型位置显示未配置。','缺少服务商时保留草稿，允许查看命令帮助。','说明密钥位置，返回后由用户决定何时发送。'],'点击“配置模型”，比较两种请求位置。这里不会要求输入凭据。'],
+ models:['S1 · S4 · S5','看清哪一层在生效','同一个模型设置，用户、工作区和当前会话可以有三个不同值。',['有效值与正在编辑的值分开展示。','窄窗口让出导航空间，作用域和目标仍在首屏。','继承与显式覆盖可以来回切换。'],'依次切换用户、工作区和会话。试着改动下拉框，观察下一轮模型是否改变。'],
+ draft:['S2 · S3 · S4','先处理草稿，再切换','编辑 MCP 超时后切换作用域，写入目标保持原样，直到用户作出决定。',['保存前显示目标和字段差异。','错误留在字段旁，失败时不切页。','放弃和继续编辑提供不同的明确结果。'],'点击“用户”触发离开确认。也可先清空超时输入框，检查错误状态。']
+}
+let scene='approval',desired,scope,configured,choice,approved,values,base,draft,target,err
+const labels=['用户','工作区','会话']
+const locations=['~/.comonad/settings.json','comonad/.comonad/settings.json','当前聊天 · 调整消息列表']
+const names=['code-mini','code-xl','local-code']
+const effective=()=>values[2]||values[1]||values[0]
+const act=(a,label,c='')=>`<button class="${c}" data-act="${a}">${label}</button>`
+function renderScene(){
+ const [id,title,lead,notes,hint]=demo[scene]
+ $('notes').innerHTML=`<div class="index">${id}</div><h3>${title}</h3><p>${lead}</p><ul>${notes.map(n=>'<li>'+n+'</li>').join('')}</ul><p id="try"><a href="./ui-optimization-plan.md">完整评审与验收标准（Markdown）</a></p>`
+ for(const b of document.querySelectorAll('[data-scene]'))b.setAttribute('aria-pressed',b.dataset.scene===scene)
+ const chat=scene==='approval'||scene==='setup'
+ const widths=chat?[320,380,560]:[360,500,720,960]
+ $('widths').innerHTML=widths.map(w=>`<button data-width="${w}" aria-pressed="${w===desired}">${w}</button>`).join('')
+ mock.style.width=desired+'px'
+ mock.style.height=chat?'520px':'588px'
+ if(chat)mock.innerHTML=chatPage()
+ else paintForm()
+ $('help').textContent=hint
+ measure()
+}
+function start(next){
+ scene=next;scope=scene==='draft'?1:2;choice='';configured='';approved='';values=names.slice();base='3000';draft='9000';target=null;err=''
+ desired=scene==='approval'?320:scene==='setup'?380:500
+ renderScene()
+}
+function measure(){
+ const width=mock.offsetWidth
+ $('ruler').textContent=width+' × '+mock.offsetHeight+' px'+(width<desired?' · 适配可用宽度':'')
+}
+new ResizeObserver(measure).observe(mock)
+function chatPage(){
+ const first=scene==='setup'
+ let body=''
+ if(first){
+   body=`<div class="intro"><div class="muted">工作区　comonad</div>`
+   if(configured) body+=`<h2>已保存模型配置</h2><p>${configured} · code-xl</p><p class="muted">已列出 2 个模型。首轮请求尚未发送。</p>${act('again','重新选择','link')}`
+   else if(!choice) body+=`<h2>先配置一个模型</h2><p>选择由本机还是工作区宿主发出请求。你的草稿会留在这里。</p>${act('choose','配置模型','go')}<p class="muted">也可以直接输入 <code>/help</code> 查看命令。</p>`
+   else body+=`<h2>由哪台机器发出请求？</h2>${act('local','本机',choice==='本机'?'go':'')} ${act('remote','工作区宿主',choice==='工作区宿主'?'go':'')}<div class="box"><b>${choice} · code-xl</b><p>${choice==='本机'?'在 Comonad Local 管理服务商，密钥保留在本机。':'将服务商配置写入当前工作区，密钥由工作区宿主保存。'}</p><p class="muted">本次选择仅用于当前聊天。</p></div>${act('connect','使用示例配置','go')} ${act('again','取消')}`
+   body+='</div>'
+ }else{
+   body=`<div class="bubble">调整聊天列表，再跑一次测试。</div>
+   <details><summary>过程 · 3 次工具调用 · 9 秒</summary><div class="muted">读取消息列表样式，调整卡片间距，检查变更。</div></details>
+   <p>已调整聊天列表的行距。下一步需要在工作区运行测试。</p>`
+   if(!approved)body+=`<div class="warning"><strong>等待审批 · 运行命令</strong><code>pnpm test</code><p>当前策略要求确认这次调用。</p>
+   <div class="line">${act('allow','仅本次','go')}${act('deny','拒绝')}</div>
+   <details><summary>在本聊天记住规则</summary><code>run_shell(pnpm test:*)</code><p>同一前缀的其他参数也可能匹配。可在本聊天的策略中移除。</p>${act('rule','允许并记住')}</details></div>`
+   else body+=`<div class="box"><strong>${approved}</strong><p class="muted">演示到此结束，没有执行命令。</p>${act('reset','再看一次','link')}</div>`
+ }
+ return `<div class="chat"><div class="bar split"><small>COMONAD</small><span class="muted">${first?'新聊天':'调整消息列表'}</span></div>
+ <div class="transcript">${body}</div>
+ <div class="compose">
+ ${first?'':`<button class="summary" data-act="files" aria-expanded="false" aria-controls="files"><span>待办 3/8</span><span>10 个文件待审查　⌄</span></button><div hidden id="files" class="review-list"><div>chat.css　+8 −4</div><div>chat.ts　+3 −2</div><div class="muted">另有 8 个文件 · 进入审查查看全部</div></div>`}
+ <div class="composer"><div class="ghost">${first?'帮我梳理这个项目的目录结构。':'输入下一条消息…'}</div><div class="split"><span class="muted">${first&&!configured?'未配置模型':'code-xl · Auto'}</span>${first&&!configured?act('help','/help','link'):approved||first?act('send','发送','go'):act('stop','停止本轮')}</div></div>
+ <div class="split policy"><span>编辑 · 手动审批</span><span>工作区写入</span></div></div></div>`
+}
+function prefPage(){
+ const models=scene==='models'
+ const group=(title,ids)=>'<div class="section">'+title+'</div>'+ids.map(s=>'<div class="'+(s===(models?'模型':'MCP')?'active':'')+'">'+s+'</div>').join('')
+ const scopes=labels.map((label,i)=>`<button data-act="scope${i}" aria-pressed="${i===scope}">${label}</button>`).join('')
+ return `<div class="prefs"><div class="bar split"><small>COMONAD　设置</small><span class="muted tiny">${models?'设置 / 模型':'扩展 / MCP'}</span></div>
+ <div class="main"><aside class="rail">${group('设置',['模型','策略'])}${group('聊天',['智能体','界面','提示词'])}${group('扩展',['MCP','插件','子智能体','工具'])}</aside>
+ <section><div class="scope"><span class="label muted">编辑范围</span><div class="line" role="group" aria-label="作用域">${scopes}</div>
+ <span class="muted">${locations[scope]}</span></div>
+ <div class="editor">${models?modelForm():serverForm()}</div></section></div></div>`
+}
+function modelForm(){
+ const id=effective(),from=values[2]?2:values[1]?1:0
+ const sel=i=>`<option ${i===values[scope]?'selected':''} value="${i}">${i||'继承上层'}</option>`
+ return `<h2>模型</h2><div class="effective"><div class="split wrap"><b>下一轮使用　${id}</b><span class="good">凭据就绪</span></div><p class="muted">${id==='local-code'?'本机':'工作区宿主'} · 来自${labels[from]} · 调整消息列表</p></div>
+ <h3>${scope===2?'当前聊天':'新聊天的默认值'} <span class="muted">· 即时保存</span></h3>
+ <div class="box">
+ <div class="row"><label for="pick">${labels[scope]}层模型</label><select id="pick">${(scope?['',...names]:names).map(sel).join('')}</select></div>
+ <div class="muted">${from>scope?'当前聊天由'+labels[from]+'层覆盖。此处修改不改变这次聊天。':from===scope?'该选择会在下一轮生效。':'当前继承'+labels[from]+'层的 '+id+'。'}</div>
+ <div class="row" style="margin-top:10px"><span>推理强度</span><span class="muted">自动 · 由模型决定</span></div>
+ <div class="row"><span>上下文窗口</span><span class="muted">自动 · 128K</span></div>
+ </div><h3>服务商</h3><div class="box"><div class="row">工作区宿主 <span class="muted">2 个模型 · 已列出</span></div><div class="row">本机 <span class="muted">1 个模型 · 已列出</span></div>
+ ${scope===2?'<p class="muted">服务商是共享资源。请切换到用户或工作区管理。</p>':''}</div>`
+}
+function serverForm(){
+ if(scope!==1)return `<h2>MCP 服务</h2><div class="box">${scope===0?'用户层 · 文档索引服务 A':'当前聊天继承工作区的检索服务 B。会话层只读。'}</div>${act('scope1','返回工作区')}`
+ return `<h2>MCP 服务</h2><div class="box"><div class="split"><b>检索服务 B</b><span id="dirty" class="muted">${draft===base?'已保存':'未保存'}</span></div>
+ <div class="row"><label for="timeout">超时时间（毫秒）</label><input id="timeout" type="number" min="0" step="1" aria-describedby="error"></div>
+ <div id="error" role="alert" style="color:var(--warn)">${err}</div>
+ <p class="muted">当前已保存 ${base} ms。保留现有的工具排除项、写入权限和其他覆盖。</p>
+ ${target===null?'<div class="line">'+act('save','保存到工作区','go')+act('discard','放弃修改')+'</div>':''}</div>
+ ${target===null?'':`<div class="warning" role="group" aria-label="离开前处理修改"><strong>切换到${labels[target]}之前</strong><p>检索服务 B 有修改。保存仅更新工作区的超时时间。</p><div class="line wrap">${act('save','保存并切换','go')}${act('discard','放弃并切换')}${act('stay','继续编辑')}</div></div>`}`
+}
+function paintForm(focus){
+ mock.innerHTML=prefPage()
+ if($('timeout')){
+   $('timeout').value=draft
+   $('timeout').readOnly=target!==null
+   $('timeout').setAttribute('aria-invalid',String(Boolean(err)))
+ }
+ if(focus)mock.querySelector(focus)?.focus()
+}
+function note(text){$('help').textContent=text}
+document.querySelector('nav').onclick=e=>{const b=e.target.closest('button');if(b)start(b.dataset.scene)}
+$('widths').onclick=e=>{
+ const b=e.target.closest('button');if(!b)return
+ desired=Number(b.dataset.width);mock.style.width=desired+'px'
+ for(const x of $('widths').children)x.setAttribute('aria-pressed',x===b)
+}
+$('theme').onclick=()=>{$('theme').textContent=mock.classList.toggle('dark')?'切换浅色':'切换深色'}
+$('restart').onclick=()=>start(scene)
+mock.oninput=e=>{
+ if(e.target.id==='timeout'){draft=e.target.value;err='';$('error').textContent='';$('dirty').textContent=base===draft?'已保存':'未保存'}
+}
+mock.onchange=e=>{
+ if(e.target.id==='pick'){values[scope]=e.target.value;paintForm('#pick');note('示例已更新。下一轮使用 '+effective()+'，其他层的选择保持不变。')}
+}
+mock.onclick=e=>{
+ const b=e.target.closest('[data-act]');if(!b)return
+ const a=b.dataset.act
+ if(a==='files'){$('files').hidden=!$('files').hidden;b.setAttribute('aria-expanded',!$('files').hidden);return}
+ if(a==='reset'){start(scene);return}
+ if(a.startsWith('scope')){
+   const next=Number(a.slice(-1))
+   if(scene==='draft'&&scope===1&&next!==scope&&draft!==base){target=next;paintForm('.warning button[data-act=stay]');return}
+   scope=next;target=null;paintForm('[data-act="scope'+scope+'"]');return
+ }
+ if(['save','discard','stay'].includes(a)){
+   if(a==='stay'){target=null;paintForm('#timeout');return}
+   if(a==='save'){
+     if(!draft||!Number.isSafeInteger(Number(draft))||Number(draft)<0){err='请输入零或正整数。修改尚未保存。';target=null;paintForm('#timeout');return}
+     base=draft;note('示例已保存到工作区。检索服务 B 的超时时间为 '+base+' ms。')
+   }else{draft=base;note('已放弃示例修改。原有值仍为 '+base+' ms。')}
+   err='';if(target!==null)scope=target;target=null;paintForm('[data-act="scope'+scope+'"]');return
+ }
+ if(a==='send'){note('演示结束。实际产品会在这里发起下一轮，本页不发出请求。');return}
+ if(a==='help'){note('示例命令包括 /help、/status 和 /permissions。查看帮助无需模型。');return}
+ if(a==='again'){choice='';configured=''}
+ if(a==='choose'||a==='local')choice='本机'
+ if(a==='remote')choice='工作区宿主'
+ if(a==='connect')configured=choice
+ approved=({allow:'仅本次允许',deny:'本次已拒绝',rule:'本聊天已记住规则',stop:'本轮已停止'})[a]||''
+ mock.innerHTML=chatPage()
+ mock.querySelector(approved?'[data-act=reset]':choice&&!configured?'[data-act=connect]':'button')?.focus()
+}
+start('approval')
+</script>
+</body>
+</html>

@@ -53,9 +53,12 @@ JSON 文件里存的是 `true` 或 `false`。
 模式是硬上限：显式能力集只能收窄它。Plan 会话即使显式给了 `rw`，也不能写项目文件。模式是一个设置；
 每轮把当前设置合并进该聊天的策略。
 
-模式不设置审批、网络或沙箱。要开始一个计划，选择 Plan 模式（聊天模式 pill、`Comonad: Select Mode`，
-或 Settings → Policies → Work mode）并提出计划请求。计划文件还需要允许写入的沙箱，以及会放行 `rw_plan`
-的审批策略（或 allow 规则）；否则 `write_plan` 与 `edit_plan` 会被隐藏或拒绝，计划留在总结中。
+要在当前聊天中制定计划，在输入区选择 **Plan**。点 **View this chat’s policies…** 可打开
+**Settings → Session → Policies**，分别核对审批、网络和沙箱设置。
+计划文件需要允许写入的沙箱，以及放行 `rw_plan` 的审批策略或规则。
+否则 `write_plan` 和 `edit_plan` 会被隐藏或拒绝，计划留在总结中。
+
+命令面板中的 **Comonad: Select Mode** 等操作修改选择器所示文件的默认值，保留已有的聊天覆盖。
 
 ## 2. 网络访问策略
 
@@ -104,9 +107,16 @@ fetch_url(domain:example.com)
   应答方时请求按拒绝处理，绝不默认放行。
 - `never`：所有确认直接拒绝，不显示。
 
-审批会暂停回合。**Always allow** 会添加一条 allow 规则。**Stop** 会真正取消回合：前台 shell 命令会连同
-进程树一起杀掉，待审批会被撤回并拒绝。`start_shell` 启动的后台任务不受影响，仍会继续运行；可在 Tasks
-视图或 `stop_shell` 中停止它们。
+审批暂停回合时，请按编号检查每项调用和参数。**Allow once** 或 **Deny** 对整组调用生效。
+在一个聊天视图中回答后，另一个视图中的按钮也会失效。
+
+有可保存的规则时，展开 **Remember a rule for this chat…**，核对规则内容、匹配的调用编号，
+以及未来可能匹配的范围。即使规则只匹配部分调用，**Allow and remember in this chat**
+也会立即放行本次请求中的**全部调用**。要移除规则，可点 **View or remove in Policies**，
+或打开 **Settings → Session → Policies → Allow**。User 和 Workspace 的默认设置保持不变。
+
+**Stop** 会终止前台 shell 命令及其进程树，撤回待审批请求并拒绝执行。
+`start_shell` 启动的后台任务仍会继续运行，可在 Tasks 视图中或用 `stop_shell` 停止。
 
 ## 6. 沙箱模式
 

@@ -46,6 +46,7 @@ test('a lost model response persists a resumable cursor without replaying earlie
 	copyFileSync(join(first.host.storage.sessions, sessionId + '.json'), join(other.host.storage.sessions, sessionId + '.json'));
 	const session = other.ctx.sessions.require(sessionId);
 	assert.ok(session.cursor);
+	assert.deepEqual(other.ctx.agent.pausedTurn(session), { kind: 'model', outcome: 'unknown', message: paused.text });
 	assert.equal(session.transcript.filter(m => m.role === 'tool').length, 1);
 	useFakeModel(other, {
 		async chat(request) {
@@ -58,9 +59,25 @@ test('a lost model response persists a resumable cursor without replaying earlie
 	assert.equal(result.text, 'resumed');
 	assert.equal(sends, 3);
 	assert.equal(session.cursor, null);
+	assert.equal(other.ctx.agent.pausedTurn(session), undefined);
 	assert.equal(session.transcript.filter(m => m.role === 'tool').length, 1);
 	assert.match((await other.ctx.agent.resume(sessionId)).text, /no suspended turn/);
 	assert.equal(sends, 3);
+});
+
+test('a request refused before dispatch has its own retry state, without the run internals', async t => {
+	const kernel = await createTestKernel();
+	t.after(() => kernel.dispose());
+	const { ctx, sessionId } = kernel;
+	useFakeModel(kernel, {
+		async chat() {
+			throw new ModelBridgePausedError('not-sent', 'Disconnected');
+		},
+	});
+	const result = await ctx.agent.runTurn({ sessionId, text: 'wait for connection' });
+	assert.deepEqual(ctx.agent.pausedTurn(ctx.sessions.require(sessionId)), {
+		kind: 'model', outcome: 'not-sent', message: result.text,
+	});
 });
 
 test('a paused routing decision skips the already committed node on explicit resume', async () => {

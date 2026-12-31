@@ -61,8 +61,11 @@ suite('Cancellation', () => {
 		assert.ok(!guest.includes('function renderStatus'), 'the footer status line is gone');
 		assert.ok(!guest.includes("$('status')"), 'nothing writes a status element');
 		const notice = guest.slice(guest.indexOf('function renderChatNotice'), guest.indexOf('function renderContextRing'));
-		assert.match(notice, /state\.suspended/);
-		assert.match(notice, /localHost/);
+		assert.match(notice, /state\.suspended && !state\.running && state\.pause/);
+		assert.match(notice, /renderPausedTurn\(node, state\.sessionId, state\.pause\)/);
+		assert.match(notice, /type: 'resume', sessionId, pauseId: pause\.pauseId/);
+		assert.match(notice, /modelIssue\(\)/);
+		assert.match(guest, /function modelIssue\(\)[\s\S]*?state\.localHost/);
 		assert.match(notice, /chat-notice/);
 		const render = guest.indexOf('function renderState()');
 		const renderBody = guest.slice(render, guest.indexOf('/** The pending or reviewed changes'));
@@ -291,7 +294,7 @@ suite('Idle chat panel', () => {
 
 		// The boundary the host reports at turn-end is what lets a later summary fold a settled turn.
 		const end = guest.slice(guest.indexOf('function endTurn('), guest.indexOf('approvals */'));
-		assert.match(end, /if \(Number\.isFinite\(message\.at\)\) \{\s*turn\.at = message\.at;/);
+		assert.match(end, /if \(belongs && Number\.isFinite\(message\.at\)\) \{\s*turn\.at = message\.at;/);
 
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		const settled = panel.slice(panel.indexOf('const settledTurn ='), panel.indexOf('/** The transcript each panel'));

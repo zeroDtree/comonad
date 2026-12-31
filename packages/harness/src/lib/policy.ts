@@ -911,3 +911,30 @@ export function suggestAllowRule(call: ToolCall, tool: ToolSpec | undefined): st
 	}
 	return name;
 }
+
+/** The decision covers the entire batch. Only matching calls illustrate what the first
+ * call's rule would cover in future. Do not offer an invalid or non-matching suggestion. */
+export function approvalRulePreview(calls: readonly ToolCall[], tool: ToolSpec | undefined) {
+	const first = calls[0];
+	if (!first) {
+		return undefined;
+	}
+	// Viewing a malformed model call must not abort the gate or offer a broad fallback rule.
+	try {
+		for (const call of calls) {
+			const args: unknown = JSON.parse(call.arguments || '{}');
+			if (!args || typeof args !== 'object' || Array.isArray(args)) {
+				return undefined;
+			}
+		}
+	} catch {
+		return undefined;
+	}
+	const rule = suggestAllowRule(first, tool);
+	const parsed = parseRule(rule);
+	if (!parsed || /[\r\n]/.test(rule)) {
+		return undefined;
+	}
+	const callNumbers = calls.flatMap((call, i) => ruleMatches(parsed, call, tool) ? [i + 1] : []);
+	return callNumbers[0] === 1 ? { rule, callNumbers } : undefined;
+}

@@ -420,8 +420,8 @@ export class ModelRuntime {
 		const encoding = preview.wire.thinking;
 		return {
 			...resolveThinking({ pick, model: preview.thinking, encoding }),
-			efforts: thinkingLadder(preview.thinking, encoding),
-			canDisable: encoding.canDisable && preview.thinking?.toggle !== false,
+			efforts: encoding.requiresFacts && !preview.thinking?.supported ? [] : thinkingLadder(preview.thinking, encoding),
+			canDisable: resolveThinking({ pick: 'none', model: preview.thinking, encoding }).mode === 'off',
 			canDisplay: encoding.canDisplay && preview.thinking?.display !== false,
 			...(preview.thinking?.defaultEffort ? { defaultEffort: preview.thinking.defaultEffort } : {}),
 		};

@@ -14,14 +14,17 @@ A model ref carries its scope:
 ```text
 local/custom:qwen3             # runs on your computer
 remote/deepseek:deepseek-chat  # runs on the remote host
-auto                           # local key-ready provider first, then remote
+auto                           # prefer a local model with a key, then the first local model
 ```
 
 The recommended install is **Comonad Extension Pack** (`zeroDtree.comonad-extension-pack`).
 It installs both halves; VS Code places each one where its `extensionKind` belongs.
 You can install only `comonad` in a remote window and use public or remote providers.
-Install `comonad-local` locally when you want a model server on `127.0.0.1`, or when you want keys
-and network traffic to stay on your machine.
+With no local models, `auto` uses the workspace host.
+
+To keep requests and keys on this computer, install `comonad-local` locally and select a
+specific `local/…` model. Check the host shown by the setup wizard, especially for a loopback
+URL such as `http://127.0.0.1:3425/v1`.
 
 Provider setup, wires and the model menu are documented in [Models](/guide/models).
 
@@ -36,8 +39,9 @@ Provider setup, wires and the model menu are documented in [Models](/guide/model
   own provider, endpoint and key.
 
 Local provider configuration is opened with **Comonad Local: Open Model Settings**.
-The remote Settings → Models page shows the configured local providers read-only, reports whether a
-key is present, and can invoke the same local command.
+In a remote window, **Settings → Models → Local providers** shows the local list and key
+status. Click a row to edit that provider on your computer. The remote view receives its ID
+and status and leaves key entry to the local extension.
 A provider's **Default model** is used when that provider is selected without an explicit model; it
 does not restrict the provider's other models.
 

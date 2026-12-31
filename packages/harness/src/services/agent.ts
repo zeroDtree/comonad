@@ -62,7 +62,7 @@ import {
 	MODE_CAPS,
 	MODE_LABELS,
 	SANDBOX_LABELS,
-	suggestAllowRule,
+	approvalRulePreview,
 	type PolicyOutcome,
 	type PolicyStep,
 } from '../lib/policy';
@@ -1279,6 +1279,15 @@ export class Agent extends Service {
 		}
 	}
 
+	/** Public retry state excludes the suspended model context, tool arguments and execution state. */
+	pausedTurn(session: Session) {
+		const payload = session.cursor?.payload;
+		if (isModelPause(payload)) {
+			return { kind: 'model' as const, outcome: payload.outcome, message: payload.message };
+		}
+		return Array.isArray(payload) ? { kind: 'approval' as const } : undefined;
+	}
+
 	/** Only explicit resumption may retry a paused model request. Tool approvals go back through the gate. */
 	async resume(sessionId: string, options: { surface?: string; signal?: AbortSignal } = {}): Promise<TurnResult> {
 		const session = this.ctx.sessions.claim(sessionId);
@@ -2398,9 +2407,12 @@ export class Agent extends Service {
 					this.notice(state.ref, outcome.payload.message);
 					return { status: 'paused', state, pause: outcome.payload };
 				}
+				const remember = calls[0] ? approvalRulePreview(calls, this.ctx.tools.get(calls[0].name)) : undefined;
+				const rule = remember?.rule;
 				const answer = calls.length
 					? await this.ctx.approval.request({
 							calls,
+							remember,
 							reason: state.gateReason,
 							surface: state.ref.surface,
 							sessionId: session.id,
@@ -2417,8 +2429,7 @@ export class Agent extends Service {
 							? 'the approval response policy denies without asking'
 							: 'the approval surface denied the call'
 						: 'the approval surface allowed the call';
-				if (answer === 'always' && calls[0]) {
-					const rule = suggestAllowRule(calls[0], this.ctx.tools.get(calls[0].name));
+				if (answer === 'always' && rule) {
 					const permissions = this.ctx.settings.get(session).permissions;
 					if (!permissions.allow.includes(rule)) {
 						this.ctx.sessions.updateSettings(session, {
@@ -2429,7 +2440,7 @@ export class Agent extends Service {
 							},
 						});
 					}
-					this.notice(state.ref, `Added allow rule: ${rule}`);
+					this.notice(state.ref, `Allow rule for this chat: ${rule}`);
 				}
 				session.cursor = null;
 				cursor = {

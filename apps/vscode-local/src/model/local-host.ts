@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import type { ProviderEntry, Transport } from '@comonad/model';
-import { ModelHost } from '@comonad/model-host';
+import { keyEnvNames, type ProviderEntry, type Transport } from '@comonad/model';
+import { MODEL_DEFINITIONS, ModelHost, SecretRedactor } from '@comonad/model-host';
 import type { LocalKeys, LocalKeyPrompt } from './keys';
 import type { LocalModelSettings } from './settings';
 
@@ -9,13 +9,42 @@ export class LocalModelHost extends ModelHost {
 	constructor(
 		private readonly settings: LocalModelSettings,
 		private readonly keys: LocalKeys,
-		transport?: Transport,
+		private readonly transport?: Transport,
 	) {
 		super({
 			entries: () => settings.entries(),
 			keys,
 			transport,
 		});
+	}
+
+	/**
+	 * A draft can reuse an id with a new URL or headers. Give every explicit list
+	 * operation its own catalog so an earlier response cannot repopulate this one.
+	 * Discard reflected credentials and raw transport diagnostics at this boundary.
+	 */
+	async listForSettings(entry: ProviderEntry): Promise<{ models: string[]; failed: boolean }> {
+		const secrets = new SecretRedactor();
+		const register = (key?: string) => {
+			secrets.add(key?.trim());
+			return key;
+		};
+		for (const [name, value] of Object.entries(entry.headers ?? {})) {
+			if (/key|token|auth|cookie|secret/i.test(name)) {
+				secrets.add(value);
+			}
+		}
+		const probe = new ModelHost({
+			entries: () => [entry],
+			keys: {
+				env: name => register(this.keys.env(name)),
+				keyFor: async base => register(await this.keys.keyFor(base)),
+			},
+			transport: this.transport,
+		});
+		const { ids, error } = await probe.probeEntry(entry);
+		const models = ids.filter(id => typeof id === 'string' && id === secrets.text(id));
+		return { models, failed: error !== undefined || models.length !== ids.length };
 	}
 
 	async keyStatusFor(base: string, providerId?: string) {
@@ -40,10 +69,8 @@ export class LocalModelHost extends ModelHost {
 	}
 
 	private keyEnv(entry: ProviderEntry | undefined): string[] {
-		const value = entry?.keyEnv;
-		if (Array.isArray(value)) {
-			return value;
-		}
-		return typeof value === 'string' ? [value] : [];
+		// Match resolveProvider, including a preset's ordered fallback names.
+		const definition = MODEL_DEFINITIONS.find(row => row.id === (entry?.provider ?? entry?.id));
+		return keyEnvNames(entry?.keyEnv ?? definition?.keyEnv);
 	}
 }

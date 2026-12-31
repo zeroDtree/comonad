@@ -17,6 +17,8 @@ export interface CommandSurface {
 
 export interface CommandOutcome {
 	done: boolean;
+	/** A new chat created by this command that should receive its confirmation. */
+	createdSessionId?: string;
 	/** Replacement prompt for a normal turn. */
 	text?: string;
 	/** Policy overrides for the turn. */

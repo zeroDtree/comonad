@@ -154,6 +154,6 @@ export function lastReplyIndex(messages: readonly Message[]): number {
 /** Human label for a tool call's most telling argument, used in previews. */
 export function preview(args: string, limit = 120): string {
 	const parsed = safeParse(args) as Record<string, unknown>;
-	const value = parsed.command ?? parsed.path ?? parsed.url ?? parsed.query ?? parsed.prompt ?? args;
+	const value = parsed?.command ?? parsed?.path ?? parsed?.url ?? parsed?.query ?? parsed?.prompt ?? args;
 	return clip(typeof value === 'string' ? value : args, limit);
 }

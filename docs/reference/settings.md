@@ -8,18 +8,26 @@ Settings live in Comonad's own files, not in VS Code's configuration:
 | **Workspace** | `<workspace>/.comonad/settings.json` | This workspace only; provider entries override the same ids |
 | **Session** | The active chat record (`sessions/<id>.json`) | This chat only; sparse overrides over User/Workspace |
 
-The Settings panel's scope selector chooses where a save lands, and a newly opened panel starts on
-**Workspace** when a folder is open and trusted and on **User** otherwise. Scalar keys are resolved
-in the order **User → Workspace → Session**; a Session value only exists when this chat has
-explicitly overridden that key. Keys are stored bare (`model`, not `comonad.model`).
+Open **Comonad: Open Settings** and choose where to save with **Scope**. A fresh panel starts
+on **Workspace** in a trusted folder and **User** otherwise. A multi-root workspace uses the
+first folder. The panel reads and writes workspace settings only while the folder is trusted.
+Use bare keys such as `model` in the file.
+
+Expand **Compare values** under the scope selector to check the target file or chat and compare
+the values for this page. A setting follows **User → Workspace → Session**. For example, if
+User sets Read, Workspace sets Edit and this chat sets Plan, editing User shows Read while
+**Next turn** shows Plan. **Inherit** removes one override from the selected scope.
+In **Session**, **Clear this chat’s settings overrides…** lists and clears all overrides for
+the named chat. Messages and files are preserved. If the active chat changes during a
+confirmation, check the new title and try again.
 
 **Session scope is for conversation behavior only.** It covers `model`, `reasoningEffort`,
 `contextWindow`, `contextForm`, `mode`, `approval`, `dangerousCommands`, `approvalResponse`,
 `network`, `sandboxMode`, `workingDirectory`, `commandTimeout`, `commandTimeoutOverride`,
 `denyReadPaths`, `planDirectory`, `budget`, `permissions`, `compactionHeadroom` and
-`compactionRetainPercent`. Providers, MCP servers, tools, prompts, subagents, plugins and other
-machine-level resources remain User/Workspace settings; the Settings panel disables those pages
-while Session is selected.
+`compactionRetainPercent`. In Session, edit these on **Agent**, **Policies** and **Models**.
+Shared pages remain readable. Switch to **User** or **Workspace** to edit providers, routes,
+MCP servers, tools, prompts, subagents, plugins or display settings.
 
 Provider entries are the exception: they are a **per-id overlay**. The effective list is the user
 layer first, then the workspace layer; a workspace entry replaces the same id in place, and a new
@@ -27,20 +35,22 @@ id appends. `null` disables that provider in the scope that declares it. **There
 providers**: with two empty layers there is nothing to run until you add one. The Advanced JSON box
 edits the selected scope's raw layer, not the effective list; `{}` means no overrides in that layer.
 
-Picks made in the chat composer — **Model**, **Reasoning**, **Context window**, and the **Mode**,
-**Tool approval** and **Sandbox** pills, including the plan card's **Build** — are written to the
-active chat's **Session** layer by default. A new chat starts from the User/Workspace values, and
-a fork carries its source chat's Session values. The Add Provider flow and key/env controls still
-write to the scope selected in Settings, because providers are shared resources. Two windows on
-different projects therefore keep their own picks. In a multi-root workspace the first folder is
-the workspace. Use **Reset chat** in the Session scope to clear every override for the active
-chat.
+The chat composer and the plan card's **Build** save choices in **Session**. A new chat inherits
+the file defaults. A fork copies the source chat's overrides. The [provider wizard](/guide/models#add-a-provider)
+lets you choose whether to change the model while saving a provider. Use `/model` for this chat
+and `/model default` to change the inherited default.
 
-The workspace file is read and written only in a trusted workspace. The Model, display and policy
-tabs save each control as it changes, and a running turn keeps the policy it started with, so a
-change applies from the next message. Tool declarations are stable for the session: switching Work
-mode changes the runtime authorization and mode guidance, not the request's tool definitions or
-system prompt, so it starts no new prompt-cache prefix.
+### Saving and finding a setting
+
+- Model selection, display and policy controls save as you change them. A running turn keeps
+  the policy it started with. Changes apply on the next turn. Switching work mode keeps the
+  tool definitions stable for the session.
+- Provider and MCP editors, model routing, prompts and tool layouts have explicit Save buttons.
+  When leaving an unsaved editor in the panel, choose **Save and continue**,
+  **Discard changes** or **Keep editing**. A failed save leaves the draft open.
+  Edits made during a save still need saving. Save before closing or reloading the panel.
+- Use search to jump to a setting, including controls inside collapsed groups. Each page keeps
+  its scroll position. With the scope selector focused, use the arrow keys to switch scopes.
 
 This page lists the keys you are likely to change. The Settings panel documents each control; the
 JSON files hold the same names.
@@ -49,10 +59,10 @@ JSON files hold the same names.
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `model` | `auto` | `auto` prefers a key-ready local provider, then a key-ready remote provider; or a scoped ref: `local/<provider>[:<model>]` / `remote/<provider>[:<model>]`. A bare `provider[:model]` means the remote host. With no providers, `auto` is not runnable |
+| `model` | `auto` | `auto` prefers a local model with a key, then the first local model. With no local models it uses the workspace host. For a specific model use `local/<provider>[:<model>]` / `remote/<provider>[:<model>]`. A bare `provider[:model]` means the remote host. With no providers, `auto` is not runnable |
 | `providers` | `{}` | Remote-host providers: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. `"wire"` pins one of the provider's API families; otherwise the model catalog's family selects it. `"timeouts": { "connectMs", "idleMs", "progressMs" }` overrides the liveness clocks. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. Local providers use their own file below. See [Models](/guide/models) |
 | `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook, dangerReview}`, each a scoped ref or `auto`). A `local/...` route runs on the local host; absent uses the chat's own model |
-| `reasoningEffort` | `auto` | Thinking effort: `auto`, `none` (Off), or any rung the model's catalogue entry declares (`minimal`…`max`); a pick above the ladder is trimmed to the nearest rung and the composer shows the trim (`Max → High`). Settings → Models and the chat model menu both edit it |
+| `reasoningEffort` | `auto` | Use `auto`, `none` (Off) when supported, or an available level. The saved preference stays in place if the model uses another level (`Max → High`). Settings → Models and the chat model menu both edit it |
 | `contextWindow` | `0` | Override the model's input window; `0` uses the provider. The menu offers the declared window and the fixed sizes below it. Settings → Models and the chat model menu both edit it |
 
 > Changing this value (or a provider's `thinkingDisplay`) mid-conversation invalidates the
@@ -71,9 +81,10 @@ publishes them. Three sources are folded **field by field**, highest first:
 
 A field that is absent says nothing: an endpoint that mentions only "thinking is supported" does not
 erase the rungs a table spelled out. When the endpoint and the table disagree the endpoint wins, and
-the disagreement is written to the `Comonad` output channel rather than silently dropped. A model
-nobody described has no facts at all — the composer then shows the documented fallback window and the
-thinking rungs this build knows, never a number it invented.
+the disagreement is written to the `Comonad` output channel rather than silently dropped.
+
+The menu distinguishes unknown support from a model that explicitly has no selectable effort levels. For unconfirmed models it identifies any levels inferred from
+the protocol. **Off** appears only when the model can disable reasoning.
 
 Legacy `profiles` arrays and old per-profile key ids are not read or migrated; provider entries live in `providers` and keys are endpoint-scoped.
 
@@ -84,7 +95,7 @@ remote host.
 
 ### Provider presets
 
-Presets appear in **Add provider** and create a provider entry only after you add one.
+Choose a preset in **Add provider…**. The wizard creates the entry when you confirm.
 The full table is in [Models](/guide/models#presets).
 
 ## Context compaction
@@ -101,7 +112,7 @@ The full table is in [Models](/guide/models#presets).
 | `displayForm` | `rendered` | `rendered`, `token` or `raw` for the whole transcript |
 | `contextForm` | `rendered` | What a chat sends back to the model |
 | `toolCard` | `collapsed` | Tool card starts as `collapsed`, `preview` or `open` |
-| `autoCollapseProcess` | `false` | Hide a settled turn's thinking and tool calls behind a **› Process** anchor above the answer |
+| `autoCollapseProcess` | `false` | Fold thinking and successful tool calls under **Process** above a completed answer. Calls needing attention and plan cards stay visible |
 | `promptFoldLines` | `10` | Lines a long prompt keeps before it folds; **Show more** opens the rest. 3–40 |
 | `chatWindow` | `false` | Open the chat in its own floating window |
 | `excludeGitignoredFromReferences` | `true` | Leave files and folders matched by the workspace's `.gitignore` out of the `@` picker and folder overview. An explicit `@path` still resolves |
@@ -177,6 +188,16 @@ The keys themselves are in the policy table above.
 | Key | Default | Purpose |
 | --- | --- | --- |
 | `mcpServers` | `{}` | Map of server id to `{ command, args, env }` or `{ url, headers }`. Optional fields: `enabled`, `capability`, `writeTools`, `exclude`, `overrides`, `timeoutMs`. See [Extending](/guide/extend#mcp) |
+
+A Workspace `mcpServers` value replaces the **entire** User list, including when it is `{}`.
+To start from inherited servers, use **Copy User list to Workspace…**. Review the draft for
+environment values and HTTP headers before saving to the workspace file. **Use User server list**
+removes the Workspace override.
+
+The form preserves extra fields in **Advanced JSON** when you edit one setting. Check the
+fields listed for removal before changing transport. If a save succeeds but the server fails
+to start, check **Running servers** and click **Reload** to retry the saved active list.
+Reload keeps unsaved edits in the panel.
 
 ## Skills
 

@@ -3,6 +3,7 @@ import { clip, describe, preview, scopeOf } from '@comonad/harness/host';
 import { type ApprovalDecision, type TextAttachment } from '@comonad/harness';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
+import { approvalDialog } from './approval-dialog';
 
 /** `@comonad` inside VS Code's chat view. The standalone panel lives in chat-panel.ts. */
 
@@ -70,15 +71,7 @@ export function participant(ctx: Context): void {
 				if (approval.surface !== surface) {
 					return next();
 				}
-				const detail = approval.calls.map((call) => `• ${call.name} ${preview(call.arguments, 160)}`).join('\n');
-				const picked = await vscode.window.showWarningMessage(
-					`Comonad needs approval (${approval.reason}).\n\n${detail}`,
-					{ modal: true, detail: 'Always allow adds a rule to the settings that already hold your permissions.' },
-					'Allow',
-					'Always allow',
-					'Deny',
-				);
-				return picked === 'Allow' ? 'allow' : picked === 'Always allow' ? 'always' : 'deny';
+				return approvalDialog(approval, ctx.sessions.get(approval.sessionId)?.title);
 			}),
 		];
 

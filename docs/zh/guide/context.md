@@ -29,9 +29,9 @@ Context usage 卡片的底部显示会话用量，例如
 
 ## 上下文卡片
 
-输入框右下角、**Generate** 左侧的小圆环显示上下文占比：弧长随上一次请求占窗口的比例“充能”。
-悬停显示 `Show context usage · 12% · 119K / 1M` 这样的提示；点击在输入框上方打开 **Context usage**
-卡片。
+发送控件旁的小圆环显示上一次请求占用的窗口比例。点圆环打开 **Context usage**。
+在当前聊天中，点 **Adjust compaction…** 可定位到 **Settings → Session → Agent → Summarize headroom**。
+其下方的 **Keep after summarizing** 可调整这个聊天在摘要后保留多少最近原文。在卡片内按 `Esc` 可返回圆环。
 
 卡片的分类沿用 Prompts 页的块名——Identity、Tools、Work modes、Instructions、Memory、Skills、Orchestration——
 再加上 Runtime（历史中携带的每轮运行时快照）、Tool definitions、MCP tools 与 Conversation。总数是
@@ -88,9 +88,9 @@ provider 尚未测量该聊天时，圆环与卡片都还是本地估算：卡�
 
 **Display** 设置（设置 → UI → Display）只改变你看到的内容；Context 改变模型收到的内容。
 
-**设置 → Prompts → Messages** 会以按消息类型着色的列表显示当前会话组装后的完整消息序列：system prompt、
-压缩摘要、runtime 快照，以及按发送顺序排列的模型可见历史。点击单条消息可查看完整提示词。它是自动压缩
-和工具输出裁剪之前的预览，接近窗口上限的请求在实际发送时可能被缩短。
+**Settings → Prompts → Preview this chat** 按发送顺序显示用已保存设置组装的消息。
+点一条可查看文本，附件仅显示元数据。保存模板时会刷新这份只读预览。聊天内容更新后可点 **Refresh** 重新查看。
+自动压缩和工具输出裁剪可能会缩短最终发出的请求。
 
 ## 引用与附件
 

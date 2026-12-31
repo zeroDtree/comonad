@@ -21,7 +21,8 @@
 | `/permissions` | 能力与完整策略：用户规则、审批策略和 Sandbox mode |
 | `/clean [--all] [--dry-run]` | 清理过期会话 scratch；`--all` 忽略保留期，`--dry-run` 只报告 |
 | `/audit [call_id]` | 最近终态事件，或某个工具调用的授权路径 |
-| `/model` | 切换当前模型 |
+| `/model` | 选择当前聊天下一轮的模型，保留原默认值 |
+| `/model default` | 有受信任的文件夹时选择 Workspace 默认模型，否则选择 User 默认模型。已单独指定模型的聊天保留原选择 |
 | `/continue` | 续写最后一条消息 |
 | `/impersonate` | 替你写下一句话 |
 | `/swipe` | 为最后一条回复生成另一版 |
@@ -29,7 +30,7 @@
 | `/quiet [text]` | 生成回复但不写入转录；回复以可复制的历史卡片保存在聊天内，附带思考过程、只读工具调用与工具图片，每张可单独关闭，刷新后仍在 |
 | `/init` | 创建 `COMONAD.md` 项目指令文件 |
 | `/export` | 把会话导出为 Markdown |
-| `/resume` | 恢复挂起（等待审批）的回合 |
+| `/resume` | 恢复挂起的回合。若模型请求的结果未知，重试前需再次确认，服务端可能重复收到请求 |
 | `/skills [name]` | 浏览 skill：列出可提及的，或查看单个的元数据 |
 
 ## Skills

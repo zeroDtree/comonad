@@ -4,8 +4,10 @@ Comonad ships its own chat. Open it with **Comonad: Open Chat** (`Cmd+Alt+C` / `
 lives in the Secondary Side Bar on the right. The same sessions are available from the `@comonad`
 participant in VS Code's built-in chat view.
 
-With no runnable provider, the empty chat offers **Add provider**. A model turn is refused until a
-provider with a key is configured; slash commands such as `/help` still run.
+If a model cannot run, chat offers a next step based on the cause. **Configure model** starts setup.
+**Set key** or **Set local key** opens the affected provider. **Reconnect** keeps your local model
+selected, and **Switch model** lets you replace an unavailable choice. You can still use `/help`.
+After a repair, review the draft and press **Send** when ready.
 
 ## Sessions
 
@@ -20,11 +22,19 @@ The title bar has four controls: **Recent Chats**, **Select Messages**, **Settin
 - **Recent chats** also offers **Rename**, **Fork** and **Delete** on each row.
 - Forks are numbered (`Title (fork 1)`, …) and start with a fresh checkpoint identity.
 
+**Recent chats** marks other chats with unsent messages as **Draft**.
+Unsent drafts stay in the open view. Switch chats and back to recover text, the selection,
+references and attachments. The side bar and a separate chat window each keep their own drafts.
+If a send is refused after you have started another draft, **Restore unsent draft** switches
+between the two versions. Save important text elsewhere before closing or reloading the view.
+
 ## Composer
 
 Type a prompt, a slash command, or `@` to open the reference picker. Typing `/` at the start of a
 prompt opens the command picker — the same list, keys and filters as the `@` picker, with each
-command's description and argument hint. `Enter` sends; `Shift+Enter` adds a line.
+command's description and argument hint. Outside the picker, `Enter` sends and `Shift+Enter`
+adds a line. While a reference search is pending, `Enter` has no effect. Use `↑` and
+`↓` to highlight a result, `Enter` to select it, or `Esc` to return to the prompt.
 
 A pick goes into the prompt itself as a **pill**: the `@query` you typed becomes the pick's notation
 at that spot, so the reference sits in the sentence that talks about it. A pill is one unit —
@@ -38,31 +48,25 @@ stays fast; removing the chip drops the block. After the message is sent, its **
 opens the stored block in a read-only tab. A paste is never a pick: its text stays text, `@` signs
 included, and it never becomes a pill. A shorter paste stays inline as text.
 
-The model pill opens one menu with three controls:
+The model menu applies these choices to the current chat. **Manage defaults…** opens **Settings → Models**.
 
 | Control | What it does |
 | --- | --- |
-| **Reasoning** | Thinking effort: Auto, Off, and the rungs the model's catalogue entry declares |
-| **Context window** | Auto is the model's own window; a fixed size overrides it for this chat |
-| **Model** | The model for new turns; local and remote catalogues are merged |
+| **Reasoning** | Auto follows the provider. Off and individual effort levels appear when available |
+| **Context window** | Auto uses the model's own window. A fixed size overrides it for this chat |
+| **Model** | Selects the model for the next turn. Search by name, model ID, provider or host |
 
-Model rows are grouped as **Local** and **Remote**; each row carries a `local`/`remote` badge and
-the provider's **Default model** carries a `default` badge. The model id remains the stored ref.
-The search field filters by display name, model id, provider and scope, so typing `local` finds the
-local models. With no providers configured, the menu only offers setup rows — add a remote provider
-with **Comonad: Configure Model Provider** or a local one with **Comonad Local: Open Model
-Settings**. A remote setup row opened here writes its provider and model to the workspace file (when
-the folder is trusted), matching the rest of the composer.
+Model rows are grouped by **Local** or **Remote** and provider. To add a provider, open **Model**
+and select **Configure a provider…** at the end of the list. The [setup wizard](/guide/models#add-a-provider)
+separates the host and provider settings from the model you want to use in this chat.
 
 A provider's local or remote **Default model** is used only when that provider is selected without
 an explicit model; it does not restrict the provider's other models.
 
-**Max** asks for the deepest thinking the model's catalogue entry accepts. Both the rungs and
-their names come from that entry, not from a fixed list: `minimal` and `xhigh` are real rungs, a
-model that declares no ladder offers only **Auto** (and **Off**, where it can be turned off), and
-a pick the model cannot reach is trimmed to the nearest rung it can — the menu then reads the pick
-as `Max → High`. A signed thinking block is replayed on the next request, so a tool loop keeps the
-reasoning it already paid for.
+The menu distinguishes a model with no selectable effort levels from a model with unknown support.
+When the requested level exceeds the model's range, the menu shows your saved preference and the
+level the model can use, such as `Max → High`. Switching models keeps your preference.
+A signed thinking block is replayed on the next request so a tool loop keeps its reasoning.
 
 **Context window** offers the model's declared window and the fixed sizes below it; a model whose
 window is not a round number gets its own row (`200K`). A pick above the declared window is kept —
@@ -77,15 +81,14 @@ Below the input:
 | **Tool approval** | What happens to a call no rule matched |
 | **Sandbox** | The OS-enforced read and write range |
 
-Every pick in the chat composer is saved to the active chat's **Session** scope, not to a
-settings file. The Model, Reasoning and Context window menus, the Mode, Tool approval and Sandbox
-pills, and the plan card's **Build** all follow this rule. A new chat starts from the current
-User/Workspace values; a fork copies its source chat's Session values. Use **Settings → Scope →
-Session → Reset chat** to clear every override for the active chat.
+The composer controls and the plan card's **Build** save overrides in **Session**. A new chat
+inherits User and Workspace defaults. A fork copies its source chat's overrides.
+Open **Settings → Session → Compare values** to see what the next turn will use. **Inherit** removes one override.
+**Clear this chat’s settings overrides…** removes them all and keeps the messages and files.
 
-**Context** is set under **Agent**; set it while the Session scope is selected to change it for this
-chat, or in User/Workspace to change the default for new chats. **Display** is under **UI** and
-**Network** under **Policies** (or with **Comonad: Toggle Network**).
+For one chat, select **Session** and change **Context** under **Agent** or **Network** under
+**Policies**. **Display** under **UI** is shared. The Command Palette's **Comonad: Toggle Network**
+changes the defaults in the file shown by the picker. See [Settings](/reference/settings).
 
 **Tool cards** is the `toolCard` setting. Change it in Comonad's **Settings** panel, or in
 `~/.comonad/settings.json` and `<workspace>/.comonad/settings.json`. Its three modes:
@@ -96,10 +99,10 @@ chat, or in User/Workspace to change the default for new chats. **Display** is u
 | `preview` | Folded, with the first five output lines |
 | `open` | Open, with the command and full output |
 
-Changing the mode redraws the transcript and resets per-card toggles. A click still toggles one card.
-**Auto-collapse thinking & tool calls** (Settings → UI) makes the process fold away when a reply
-finishes, while **Hide process** in a turn footer does the same for one turn; once folded, a small
-**› Process** anchor above the answer opens it again.
+The **Process** row above a completed answer shows the tool count and duration when available.
+Use it to fold or expand that turn's thinking and successful calls. Failed or denied calls and
+plan cards stay visible. The gear opens **Settings → UI**, where **Auto-collapse thinking & tool calls**
+sets the default for completed answers in Rendered view.
 
 ## Transcript
 
@@ -108,19 +111,26 @@ order. A live turn and the same turn after a reload use the same renderer, so a 
 its shape.
 
 While the transcript is at the bottom, it follows the streaming reply. Scrolling up stops that
-follow; scrolling back to the bottom, pressing **End**, or clicking **Latest** resumes it.
+follow. Return to the bottom, press **End** or click **Latest** to resume.
+Switching back to a chat in the same view restores the first visible turn if it still matches.
+If that turn is on an earlier page, use **Load older messages to resume reading** to load one page at a time.
+When an approval or
+question is out of view, a count replaces **Latest**. Select it to focus the pending card.
+If you switch chats while answering, this view keeps your unfinished text and checked options
+until the question is answered or withdrawn. Reopening the chat never submits an answer or an approval.
+[Approvals](/guide/safety#_5-approval-response-policy) apply to all the calls listed on that card.
+
+**Review calls** reopens an interrupted approval. **Retry request** retries a paused model request.
+If the outcome is unknown, the provider may already have received the original request.
+Read any details under **Reason** before confirming.
 
 - **Thinking** is folded into a *Thought* line; it reads *Thinking…* while the model is still
   reasoning and settles on a duration.
 - **Tool cards** show the model's one-line description as the title, the utilities the command used
-  (`ls, echo, find, sort`), the duration, and a preview or the full command and output. A hover `…`
-  menu copies the command/arguments or the output. Failed calls are outlined in the error color.
+  (`ls, echo, find, sort`), the duration and the result. Use **…** to copy arguments or output.
 - **Step timers** climb live and settle on the duration the extension measured.
-- **Turn footer** shows *Worked for 12s · 3 tools*, or *Working…* / *Stopped*, plus copy, fork and
-  regenerate actions. A finished turn with thoughts or tool calls also offers **Hide process**;
-  **Show process** in that same footer button, or the **› Process** anchor above the answer, brings
-  them back. **Settings → UI → Auto-collapse thinking & tool calls** makes hiding the default once a
-  reply finishes.
+- **Turn footer** shows *Worked for 12s · 3 tools*, *Working…* or *Stopped*, plus copy, fork and
+  regenerate actions.
 - **The Task Graph** is a pill beside the model picker whenever the chat has a graph.
   Clicking it opens the task map: one card per task, chips for worker and verifier children, and
   **Stop** / **Stop all** / **Resume**.

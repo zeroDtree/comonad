@@ -55,10 +55,13 @@ The mode is a hard ceiling: an explicit capability set can only narrow it. A Pla
 explicit `rw` still cannot write project files. The mode is a setting; each turn merges the current
 setting into the chat's policy.
 
-The mode does not set approval, network or sandbox. To start a plan, select the Plan mode (chat mode
-pill, `Comonad: Select Mode`, or Settings → Policies → Work mode) and ask for it. A plan file also
-needs a sandbox that permits writes and an approval policy that runs `rw_plan` (or an allow rule);
-otherwise `write_plan` and `edit_plan` are hidden or refused and the plan stays in the summary.
+For a plan in this chat, pick **Plan** in the composer. **View this chat’s policies…** opens
+**Settings → Session → Policies**. Check approval, network and sandbox separately. A plan file
+needs a sandbox that permits writes and an approval policy or rule that allows `rw_plan`.
+Otherwise `write_plan` and `edit_plan` are hidden or refused and the plan stays in the summary.
+
+Command Palette actions such as **Comonad: Select Mode** change the defaults in the files
+shown by the picker. Existing chat overrides stay in place.
 
 ## 2. Network access policy
 
@@ -113,10 +116,18 @@ sandbox, and a subagent never inherits it — its dangerous commands stay `ask` 
   request is denied; it never falls open.
 - `never` denies every confirmation without showing it.
 
-Approvals pause the turn. **Always allow** adds an allow rule. **Stop** cancels the turn for real:
-a foreground shell command is killed with its process tree, and a pending approval is withdrawn and
-denied. Background tasks started with `start_shell` keep running; stop them from the Tasks view or
-with `stop_shell`.
+When an approval pauses the turn, review each numbered call and its arguments. **Allow once**
+and **Deny** apply to the whole list. Answering in one chat view retires the controls in the other.
+
+When Comonad can propose a rule, expand **Remember a rule for this chat…**. Check the exact rule,
+the call numbers it matches and how widely it may match future calls. **Allow and remember in this chat**
+allows **all** calls in this request now, even if the saved rule matches only some of them.
+Use **View or remove in Policies** or open **Settings → Session → Policies → Allow** to remove the rule.
+User and Workspace defaults stay unchanged.
+
+**Stop** kills the foreground shell command with its process tree and withdraws any pending
+approval as denied. Background tasks started with `start_shell` keep running. Stop those in the
+Tasks view or with `stop_shell`.
 
 ## 6. Sandbox mode
 

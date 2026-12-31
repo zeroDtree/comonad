@@ -94,10 +94,13 @@ function pricedFor(ctx: Context, model: string | undefined): boolean {
 	return isPriced(ctx.model.modelInfo(model ?? ctx.settings.get().model)?.pricing);
 }
 import { reviewedPaths } from '../shared/review-model';
-import { isChatGuestMessage, type ChatGuestMessage } from '../shared/chat-protocol';
+import { parseSetupRef, type ProviderSave, repairModelKey } from './model-setup';
+import { isChatGuestMessage, type ChatGuestMessage, type ModelSetup } from '../shared/chat-protocol';
 import { ChatWebviewAssets, type ChatAssetSpec } from './chat-assets';
+import { rememberHint } from './approval-dialog';
 import { explainDirty, restoreTo, unsavedPaths } from './journal-actions';
 import { WorkspaceFileCache, mentionResults } from './mentions';
+import { modelDestination, modelFacts } from './model-facts';
 import { registerCommand } from './register';
 
 /** Bounds for a model-authored question and the untrusted answer it can receive. */
@@ -268,6 +271,8 @@ interface PanelRun {
 	streamed: boolean;
 	stopped: boolean;
 	quietTrace: QuietTrace | null;
+	/** Attachment reads and slash commands have no live turn in the transcript. */
+	preparing?: boolean;
 	pendingPrompt?: PendingPrompt;
 }
 
@@ -285,16 +290,23 @@ export function chatPanel(ctx: Context): void {
 	/** Composer picks are a chat choice: they belong to the active Session, not a settings file. */
 	const sessionTarget = (): Session => ctx.sessions.active() ?? ctx.sessions.ensureActive(ctx.agent.policyFor());
 	const saveSessionSettings = (patch: Record<string, unknown>): void => {
-		ctx.sessions.updateSettings(sessionTarget(), patch);
+		const blank = !ctx.sessions.active();
+		const session = sessionTarget();
+		if (blank) {
+			post({ type: 'session-created', sessionId: session.id });
+		}
+		ctx.sessions.updateSettings(session, patch);
 	};
 	const clients = new Set<vscode.Webview>();
 	const readyClients = new Set<vscode.Webview>();
 	const listeners = new Map<vscode.Webview, vscode.Disposable>();
 	let view: vscode.WebviewView | null = null;
 	let panel: vscode.WebviewPanel | null = null;
+	let disposed = false;
 	/** Last key check for the active chat's model. `known()` is sync; the key read is not. */
-	let cachedModelReady: boolean | undefined;
-	let cachedSetupHint = '';
+	let checkedDestination: string | undefined;
+	let checkedChat: string | undefined;
+	let cachedSetup: ModelSetup | undefined;
 	/** One panel-owned turn per session; Agent may run other sessions at the same time. */
 	const runs = new Map<string, PanelRun>();
 	const runFor = (sessionId: string | undefined): PanelRun | undefined =>
@@ -314,7 +326,10 @@ export function chatPanel(ctx: Context): void {
 		return trigger !== undefined && trigger !== 'quiet' && trigger !== 'impersonate';
 	};
 	/** References picked in the editor before the chat webview finished loading, with their display text. */
-	let pendingReferences: { reference: ReferenceRequest; notation: string }[] = [];
+	type ReferenceTarget = vscode.Webview | 'sidebar';
+	let pendingReferences: {
+		reference: ReferenceRequest; notation: string; target: ReferenceTarget; sessionId: string | null;
+	}[] = [];
 	/** A title-bar delete-mode request waiting for the chat webview to load, as a session id. */
 	let pendingDeleteMode: string | null = null;
 	/** The picker's file list, shared by every client and invalidated by a short TTL. */
@@ -336,6 +351,37 @@ export function chatPanel(ctx: Context): void {
 		resolve(answers: string[]): void;
 	}
 	const questions = new Map<string, PendingQuestion>();
+	// A second panel can still have the previous retry button while the new pause is published.
+	const pauses = new WeakMap<NonNullable<Session['cursor']>, string>();
+	const pausedTurn = (session?: Session) => {
+		if (!session?.cursor || sessionRunning(session.id)) {
+			return;
+		}
+		const info = ctx.agent.pausedTurn(session);
+		if (!info) {
+			return;
+		}
+		const pauseId = pauses.get(session.cursor) ?? `pause-${++seq}`;
+		pauses.set(session.cursor, pauseId);
+		return { ...info, pauseId };
+	};
+	/** Other chats get counts only. Questions and tool arguments stay in the requesting chat. */
+	const decisionCounts = () => {
+		const counts = new Map<string, { approvals: number; questions: number }>();
+		const count = (id: string, key: 'approvals' | 'questions') => {
+			const row = counts.get(id) ?? { approvals: 0, questions: 0 };
+			row[key]++;
+			counts.set(id, row);
+		};
+		for (const entry of approvals.values()) {
+			count(entry.sessionId, 'approvals');
+		}
+		for (const entry of questions.values()) {
+			count(entry.sessionId, 'questions');
+		}
+		return Object.fromEntries(counts);
+	};
+	const publishDecisions = (): void => post({ type: 'decision-counts', waiting: decisionCounts() });
 	/** The subagent conversation each guest has open over the chat, if any. */
 	const subagentViews = new Map<vscode.Webview, string>();
 	/** The Task Graph modal each guest has open, with the chat it belongs to. */
@@ -483,6 +529,7 @@ export function chatPanel(ctx: Context): void {
 	const detach = (webview: vscode.Webview): void => {
 		clients.delete(webview);
 		readyClients.delete(webview);
+		pendingReferences = pendingReferences.filter(item => item.target !== webview);
 		focusedClients.delete(webview);
 		subagentViews.delete(webview);
 		taskGraphViews.delete(webview);
@@ -515,10 +562,11 @@ export function chatPanel(ctx: Context): void {
 	const state = (session = ctx.sessions.active()): Record<string, unknown> => {
 		const config = ctx.settings.get(session);
 		const activeRunning = sessionRunning(session?.id);
+		const checked = checkedChat === session?.id && checkedDestination === modelDestination(ctx, config.model);
 		const all = ctx.sessions.list().filter(inHistory);
 		const effort = config.reasoningEffort;
 		// One resolver decides what this model can be asked for and what the pick becomes.
-		const thinking = ctx.model.thinkingFor(config.model, effort);
+		const { thinking, modelWindow, reasoningEffortResolved } = modelFacts(ctx, config);
 		// Until the provider measures this chat, the card carries the last estimate the agent handed us, still
 		// marked provisional, so a mid-request refresh or a resync does not drop it.
 		const priced = pricedFor(ctx, config.model);
@@ -526,6 +574,12 @@ export function chatPanel(ctx: Context): void {
 			type: 'state',
 			card: cardOf(session, priced),
 			suspended: Boolean(session?.cursor),
+			pause: pausedTurn(session),
+			waiting: decisionCounts(),
+			// A hidden view may have missed an answer, even when a new request has the same count.
+			pendingDecisionIds: [...approvals, ...questions]
+				.filter(([, item]) => item.sessionId === session?.id)
+				.map(([id]) => id),
 			running: activeRunning,
 			runningSessionId: activeRunning ? session?.id ?? null : null,
 			sessionId: session?.id ?? null,
@@ -543,13 +597,14 @@ export function chatPanel(ctx: Context): void {
 			reasoningEffort: effort,
 			// What the endpoint will actually run, when its ceiling is below the pick: the menu reads
 			// `Max → high` rather than claiming a level the provider does not have.
-			reasoningEffortResolved: thinking.mode === 'level' ? thinking.level : effort,
+			reasoningEffortResolved,
+			thinking,
 			contextWindow: config.contextWindow,
 			// The window this chat's requests are measured against, which is what the model menu's
 			// `Auto (…)` reads out.
 			windowTokens: session ? ctx.agent.windowFor(session) : 0,
 			// The catalog window, before any per-chat override: the context ladder is bounded by it.
-			modelWindow: ctx.model.modelInfo(config.model)?.contextWindow ?? 0,
+			modelWindow,
 			modes: splitChoices(MODE_LABELS),
 			approvals: splitChoices(APPROVAL_LABELS),
 			sandboxes: splitChoices(SANDBOX_LABELS),
@@ -566,8 +621,9 @@ export function chatPanel(ctx: Context): void {
 			})),
 			model: config.model,
 			modelLabel: ctx.model.describe(config.model),
-			modelReady: cachedModelReady ?? ctx.model.known(config.model),
-			setupHint: cachedSetupHint,
+			modelReady: checked ? !cachedSetup : ctx.model.known(config.model),
+			setup: checked ? cachedSetup : undefined,
+			setupHint: checked ? cachedSetup?.hint : '',
 			// The active chat may pin its own model; the disconnect hint follows that one, not the
 			// global default the composer pill shows.
 			sessionModel: config.model,
@@ -579,7 +635,10 @@ export function chatPanel(ctx: Context): void {
 			sessionTotal: all.length,
 			sessions: all
 				.slice(0, 60)
-				.map((item) => ({ id: item.id, title: item.title, active: item.id === session?.id, updatedAt: item.updatedAt })),
+				.map((item) => ({
+					id: item.id, title: item.title, active: item.id === session?.id, updatedAt: item.updatedAt,
+					running: sessionRunning(item.id),
+				})),
 			todos: session ? ctx.agent.todos(session.id).map((todo) => ({ status: todo.status, text: todo.text })) : [],
 			taskBoard: session ? ctx.orchestrator.board(session) : undefined,
 		};
@@ -660,7 +719,8 @@ export function chatPanel(ctx: Context): void {
 	// renders live turns and replayed turns with the same code, so the two always look the same.
 	const stepPayload = (step: Step, session?: Session): unknown => ({
 		kind: step.kind,
-		text: step.text === undefined ? undefined : clip(step.text, 40_000),
+		// Preserve Markdown indentation and the entire answer across settlement and reload.
+		text: step.kind === 'text' || step.text === undefined ? step.text : clip(step.text, 40_000),
 		id: step.id,
 		name: step.name,
 		args: step.args === undefined ? undefined : clip(step.args, 2_000),
@@ -742,6 +802,17 @@ export function chatPanel(ctx: Context): void {
 			.slice(pending.fromLength)
 			.some((message) => message.role === 'user' && message.content === pending.text);
 
+	// The shared public payload clips long previews. Preserve the resolver's separate clipping
+	// decision so a shortened tooltip is never reported as missing model context.
+	const promptAttachmentMeta = (attachments?: readonly AttachmentPart[]) =>
+		ctx.attachments.publicAttachments(attachments)?.map((part, index) => {
+			const stored = attachments?.[index];
+			if (part.kind !== 'text' || stored?.kind !== 'text' || stored.origin !== 'reference') {
+				return part;
+			}
+			return { ...part, referenceTruncated: stored.truncated === true, previewTruncated: part.text !== stored.text };
+		});
+
 	const history = (session: Session | undefined, before?: number, limit = 60) => {
 		if (!session) {
 			return { turns: [] as unknown[], summary: undefined, firstTurnIndex: undefined, totalTurns: 0, hasMore: false };
@@ -774,7 +845,7 @@ export function chatPanel(ctx: Context): void {
 		// A quiet turn streams into a bubble of its own and an impersonation into the composer: neither
 		// is a turn of the transcript, so a redraw must never re-arm the last persisted turn for them.
 		const liveIndex =
-			run && run.trigger !== 'quiet' && run.trigger !== 'impersonate'
+			run && !run.preparing && run.trigger !== 'quiet' && run.trigger !== 'impersonate'
 				? all[all.length - 1]?.index
 				: undefined;
 		return {
@@ -790,7 +861,7 @@ export function chatPanel(ctx: Context): void {
 				...(turn.synthetic ? { synthetic: true } : {}),
 				...(turn.origin ? { origin: turn.origin } : {}),
 				...(turn.notice ? { notice: turn.notice } : {}),
-				promptAttachments: ctx.attachments.publicAttachments(turn.promptAttachments),
+				promptAttachments: promptAttachmentMeta(turn.promptAttachments),
 				references: turn.references,
 				// The pills of the stored prompt, so a redrawn turn paints what the composer wrote.
 				referenceSpans: turn.promptSpans,
@@ -817,7 +888,7 @@ export function chatPanel(ctx: Context): void {
 	 * including the transcript boundary (`at`) a later summary may cover.
 	 */
 	const settledTurn = (
-		session: Session | undefined = ctx.sessions.active(),
+		session: Session | undefined,
 	): { steps: unknown[]; at?: number; startedAt?: number; endedAt?: number; files?: boolean } => {
 		const turns = turnsOf(session?.transcript ?? [], 0, session?.notes ?? []);
 		const last = turns[turns.length - 1];
@@ -1007,7 +1078,7 @@ export function chatPanel(ctx: Context): void {
 	const refreshModels = (refreshLocal = false): void => {
 		// A guest that just (re)attached gets the list known now instead of waiting for a read.
 		postModels();
-		if (!clients.size) {
+		if (disposed || !clients.size) {
 			return;
 		}
 		if (modelsInFlight) {
@@ -1024,10 +1095,14 @@ export function chatPanel(ctx: Context): void {
 					// The chat's one setup entry is the "⚙ Configure a provider…" row at the end of the
 					// menu; per-vendor setup rows belong to Settings → Models, not to the model list.
 					lastSetup = [];
-				} while (modelsDirty);
-				postModels();
+				} while (modelsDirty && !disposed);
+				if (!disposed) {
+					postModels();
+				}
 			} catch (error) {
-				ctx.log.message(`model list failed: ${describe(error)}`);
+				if (!disposed) {
+					ctx.log.message(`model list failed: ${describe(error)}`);
+				}
 			} finally {
 				modelsInFlight = null;
 			}
@@ -1035,6 +1110,9 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	const refresh = (): void => {
+		if (disposed) {
+			return;
+		}
 		if (assetsDirty && !runs.size) {
 			rebuildAssets();
 		}
@@ -1088,47 +1166,111 @@ export function chatPanel(ctx: Context): void {
 		return streamed ? null : { type: 'command', text: text || '(no reply)' };
 	};
 
-	const setupStatus = async (session = ctx.sessions.active()): Promise<{ ready: boolean; hint: string }> => {
-		const config = ctx.settings.get(session);
-		const model = config.model;
-		const known = ctx.model.known(model);
-		const keyed = known ? await ctx.model.keyReady(model) : false;
-		if (known && keyed) {
-			return { ready: true, hint: '' };
+	/** Provider presence, catalog freshness and an API key are different checks. None of them
+	 * proves a model call succeeded. The guest gets one next action for the first failing check. */
+	const setupStatus = async (session = ctx.sessions.active()): Promise<ModelSetup | undefined> => {
+		const model = ctx.settings.get(session).model;
+		const resolved = ctx.model.resolveRoute(model).model;
+		const local = resolved.startsWith('local/');
+		if (local) {
+			const bridge = ctx.model.localStatus();
+			if (bridge.state === 'missing' || bridge.state === 'incompatible') {
+				const missing = bridge.state === 'missing';
+				return {
+					action: 'extension',
+					hint: missing ? 'Install Comonad Local on this machine to use this model.' : 'Comonad Local needs a compatible version.',
+					label: missing ? 'Find extension' : 'Check for updates',
+				};
+			}
+			if (bridge.state === 'connecting') {
+				return { action: 'wait', hint: 'Connecting to Comonad Local…', label: '' };
+			}
+			if (bridge.state !== 'ready' || bridge.stale) {
+				return { action: 'reconnect', hint: 'Local model host unavailable. Your selection is kept.', label: 'Reconnect' };
+			}
 		}
-		if (!known) {
-			return {
-				ready: false,
-				hint:
-					model === 'auto'
-						? 'No provider is configured — add one to start chatting.'
-						: `Model "${model}" is unavailable — add a provider or pick another model.`,
-			};
+		const unavailable: ModelSetup = {
+			action: 'switch', hint: `Model “${resolved}” is unavailable. Choose another model for this chat.`, label: 'Switch model',
+		};
+		if (!ctx.model.known(model)) {
+			return model === 'auto'
+				? { action: 'configure', hint: 'Choose where to run a model to start chatting.', label: 'Configure model' }
+				: unavailable;
 		}
-		return { ready: false, hint: `${ctx.model.describe(model)} has no API key.` };
+		if (await ctx.model.keyReady(model)) {
+			return undefined;
+		}
+		const providerId = ctx.model.providerIdFor(model);
+		if (local) {
+			const row = ctx.model.localProviders().find((item) => item.id === providerId);
+			return row?.needsKey
+				? { action: 'local-key', providerId, hint: `The local provider ${providerId} needs a key.`, label: 'Set local key' }
+				: unavailable;
+		}
+		const entry = ctx.model.providerFor(model);
+		if (!entry) {
+			return unavailable;
+		}
+		const scope = entry.origin === 'workspace' ? 'workspace' : 'user';
+		const info = await ctx.model.keyInfo(providerId);
+		if (info.error) {
+			return { action: 'settings', providerId, scope, hint: `Check the configuration for ${providerId}.`, label: 'Review provider' };
+		}
+		return { action: 'remote-key', providerId, scope, hint: `The ${scope} provider ${providerId} needs a key.`, label: 'Set key' };
 	};
 
+	// Discard slow lookups captured before a chat, provider or model change.
+	let modelCheck = 0;
 	const refreshModelReady = (session = ctx.sessions.active()): void => {
-		void setupStatus(session).then((status) => {
-			if (status.ready === cachedModelReady && status.hint === cachedSetupHint) {
+		const version = ++modelCheck;
+		const destination = modelDestination(ctx, ctx.settings.get(session).model);
+		void setupStatus(session).catch((): ModelSetup => ({
+			action: 'settings', hint: 'Could not check model credentials.', label: 'Open Models',
+		})).then((status) => {
+			if (disposed || version !== modelCheck) {
 				return;
 			}
-			cachedModelReady = status.ready;
-			cachedSetupHint = status.hint;
-			refreshState(session);
+			const current = ctx.sessions.active();
+			if (current?.id !== session?.id || destination !== modelDestination(ctx, ctx.settings.get(current).model)) {
+				return;
+			}
+			if (checkedDestination === destination && checkedChat === current?.id && JSON.stringify(status) === JSON.stringify(cachedSetup)) {
+				return;
+			}
+			checkedDestination = destination;
+			checkedChat = current?.id;
+			cachedSetup = status;
+			post(state(current));
 		});
 	};
 
-	const refuseIfModelMissing = async (source?: vscode.Webview, text?: string): Promise<boolean> => {
-		const status = await setupStatus();
-		cachedModelReady = status.ready;
-		cachedSetupHint = status.hint;
-		if (status.ready) {
+	const targetChanged = (sessionId: string | null, source?: vscode.Webview): boolean => {
+		if (disposed) {
+			return true;
+		}
+		if ((ctx.sessions.active()?.id ?? null) === sessionId) {
 			return false;
 		}
-		post({ type: 'notice', text: status.hint }, source);
-		post({ type: 'send-refused', ...(text ? { text } : {}) }, source);
+		post({ type: 'notice', text: 'Chat changed. Your draft stays in its original chat. Try again there.' }, source);
 		return true;
+	};
+
+	const refuseIfModelMissing = async (source?: vscode.Webview): Promise<boolean> => {
+		const session = ctx.sessions.active();
+		const destination = modelDestination(ctx, ctx.settings.get(session).model);
+		const status = await setupStatus(session);
+		if (targetChanged(session?.id ?? null, source)) {
+			return true;
+		}
+		if (destination !== modelDestination(ctx, ctx.settings.get(session).model)) {
+			post({ type: 'notice', text: 'The selected model changed. Check the model and send again.' }, source);
+			return true;
+		}
+		if (status) {
+			post({ type: 'notice', text: status.hint }, source);
+			refreshModelReady(session);
+		}
+		return Boolean(status);
 	};
 
 	const refreshState = (session = ctx.sessions.active()): void => {
@@ -1219,7 +1361,7 @@ export function chatPanel(ctx: Context): void {
 			}
 		}
 		if (run === changesRun) {
-			post({ type: 'changes', files, reviewed });
+			post({ type: 'changes', sessionId: session?.id ?? null, files, reviewed });
 		}
 	};
 	let changesTimer: NodeJS.Timeout | undefined;
@@ -1414,7 +1556,7 @@ export function chatPanel(ctx: Context): void {
 		if (ref.surface === SURFACE && activeSession(ref.sessionId)) {
 			postForSession(ref.sessionId, {
 				type: 'attachments',
-				attachments: ctx.attachments.publicAttachments(attachments),
+				attachments: promptAttachmentMeta(attachments),
 			});
 		}
 	});
@@ -1579,6 +1721,7 @@ export function chatPanel(ctx: Context): void {
 		}, 50);
 	};
 	ctx.on('sessions/changed', scheduleSessionRefresh);
+	ctx.on('sessions/deleted', (sessionId) => post({ type: 'session-deleted', sessionId }));
 	ctx.on('settings/changed', () => {
 		mentionFiles.clear();
 		refreshSoon();
@@ -1613,9 +1756,11 @@ export function chatPanel(ctx: Context): void {
 				id,
 				sessionId: request.sessionId,
 				reason: request.reason,
-				// The approval is a decision about the whole call, so the prompt keeps the argument
-				// that matters (a shell command, a path) in full; 8k is a display bound, not a summary.
-				calls: request.calls.map((call) => ({ name: call.name, args: preview(call.arguments, 8_000) })),
+				rule: request.remember?.rule,
+				ruleHint: rememberHint(request),
+				calls: request.calls.map((call) => ({
+					name: call.name, args: preview(call.arguments, 8_000), details: call.arguments,
+				})),
 			};
 			const pending: PendingApproval = {
 				sessionId: request.sessionId,
@@ -1624,6 +1769,7 @@ export function chatPanel(ctx: Context): void {
 					request.signal.removeEventListener('abort', withdraw);
 					approvals.delete(id);
 					resolvePromise(answer);
+					publishDecisions();
 				},
 			};
 			const withdraw = (): void => {
@@ -1634,8 +1780,10 @@ export function chatPanel(ctx: Context): void {
 				request.signal.removeEventListener('abort', withdraw);
 				resolvePromise('deny');
 				post({ type: 'approval-withdraw', ids: [id] });
+				publishDecisions();
 			};
 			approvals.set(id, pending);
+			publishDecisions();
 			request.signal.addEventListener('abort', withdraw, { once: true });
 			// A card belongs to the chat that asked; a switch away keeps it pending for the way back.
 			if (request.sessionId === ctx.sessions.active()?.id) {
@@ -1680,6 +1828,7 @@ export function chatPanel(ctx: Context): void {
 					request.signal.removeEventListener('abort', withdraw);
 					questions.delete(id);
 					resolvePromise(answers);
+					publishDecisions();
 				},
 			};
 			const withdraw = (): void => {
@@ -1690,8 +1839,10 @@ export function chatPanel(ctx: Context): void {
 				request.signal.removeEventListener('abort', withdraw);
 				resolvePromise([]);
 				post({ type: 'question-withdraw', ids: [id] });
+				publishDecisions();
 			};
 			questions.set(id, pending);
+			publishDecisions();
 			request.signal.addEventListener('abort', withdraw, { once: true });
 			// A card belongs to the chat that asked; a switch away keeps it pending for the way back.
 			if (request.sessionId === ctx.sessions.active()?.id) {
@@ -1825,6 +1976,13 @@ export function chatPanel(ctx: Context): void {
 		return { attachments, problem: problems.length ? `Attachment(s) skipped: ${problems.join('; ')}.` : undefined };
 	};
 
+	interface SendReceipt {
+		requestId: string;
+		sessionId: string | null;
+		accepted?: boolean;
+		refused?: boolean;
+	}
+
 	/**
 	 * Runs one composer prompt. `references` is what the resolver reads and `spans` is where those
 	 * picks sit in `text`: both are the composer's, so a command that takes the turn over drops them
@@ -1836,19 +1994,25 @@ export function chatPanel(ctx: Context): void {
 		references: ReferenceRequest[],
 		spans: ReferenceSpan[],
 		source?: vscode.Webview,
+		receipt?: SendReceipt,
 	): Promise<void> => {
 		const active = ctx.sessions.active();
-		if (active && sessionRunning(active.id)) {
-			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' }, source);
-			post({ type: 'send-refused' }, source);
+		const destination = modelDestination(ctx, ctx.settings.get(active).model);
+		const targetId = active?.id ?? null;
+		// Slash commands such as /help still run with no provider.
+		if (!slashName(text.trim()) && (await refuseIfModelMissing(source))) {
 			return;
 		}
-		// Slash commands such as `/help` still run with no provider. A model turn does not.
-		if (!slashName(text.trim()) && (await refuseIfModelMissing(source))) {
+		if (targetChanged(targetId, source)) {
+			return;
+		}
+		if (active && sessionRunning(active.id)) {
+			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' }, source);
 			return;
 		}
 		const run: PanelRun = {
 			sessionId: active?.id ?? '',
+			preparing: true,
 			trigger: 'normal',
 			controller: new AbortController(),
 			streamed: false,
@@ -1864,16 +2028,22 @@ export function chatPanel(ctx: Context): void {
 		let rewrite = false;
 		let refused = false;
 		let quietTurn = false;
-		const restoreText = text.trim();
 		let settled: ReturnType<typeof deliver> = null;
 		try {
 			const input = text.trim();
 			const { attachments, problem } = await ingestAttachments(incoming);
-			if (run.controller.signal.aborted) {
+			if (run.controller.signal.aborted || targetChanged(targetId, source)) {
+				return;
+			}
+			if (destination !== modelDestination(ctx, ctx.settings.get(active).model) || (active && ctx.agent.isRunning(active.id))) {
+				post({ type: 'notice', text: 'The model or active turn changed while attaching files. Check the draft and send again.' }, source);
 				return;
 			}
 			if (problem) {
 				post({ type: 'notice', text: problem }, source);
+				if (Array.isArray(incoming) && attachments.length !== incoming.length) {
+					return;
+				}
 			}
 			if (!input && !attachments.length && !references.length) {
 				return;
@@ -1883,9 +2053,9 @@ export function chatPanel(ctx: Context): void {
 			// transcript redraw during the turn could not re-attach the live stream, leaving every later
 			// tool result as a loose notice. Resolving it here also marks the chat published, so the
 			// sessions/changed this creation emits cannot hand the panels a second transcript mid-turn.
-			const opened = ctx.sessions.active();
-			const session = opened ?? ctx.sessions.ensureActive(ctx.agent.policyFor());
-			if (!opened) {
+			const session = active ?? ctx.sessions.ensureActive(ctx.agent.policyFor());
+			if (!active) {
+				post({ type: 'session-created', sessionId: session.id });
 				for (const client of clients) {
 					published.set(client, {
 						id: session.id,
@@ -1894,13 +2064,15 @@ export function chatPanel(ctx: Context): void {
 					});
 				}
 			}
-			if (run.sessionId && run.sessionId !== session.id && runs.get(run.sessionId) === run) {
-				runs.delete(run.sessionId);
-			}
 			run.sessionId = session.id;
 			runs.set(session.id, run);
 			turnSession = session.id;
 			started = true;
+			if (receipt) {
+				receipt.sessionId = session.id;
+				receipt.accepted = true;
+				post({ type: 'send-accepted', requestId: receipt.requestId }, source);
+			}
 			post({
 				type: 'turn-start',
 				text: input,
@@ -1913,17 +2085,17 @@ export function chatPanel(ctx: Context): void {
 			// would wipe an answer that was already on screen. The answers are held back until the
 			// command is through; its progress is shown as it goes.
 			const answers: string[] = [];
-			const flush = (): void => {
+			const flush = (sessionId = session.id): void => {
 				for (const answer of answers.splice(0)) {
-					postForSession(turnSession ?? '', { type: 'command', text: answer });
+					postForSession(sessionId, { type: 'command', text: answer });
 				}
 			};
 			const surface = {
 				markdown: (markdown: string) => answers.push(markdown),
-				progress: (markdown: string) => postForSession(turnSession ?? '', { type: 'notice', text: markdown }),
+				progress: (markdown: string) => postForSession(session.id, { type: 'notice', text: markdown }),
 			};
-			const before = ctx.sessions.active()?.transcript.length ?? 0;
-			const beforeSummary = ctx.sessions.active()?.modelContext?.version;
+			const before = session.transcript.length;
+			const beforeSummary = session.modelContext?.version;
 			// Skill picks load their skills into the turn text before the command layer or the
 			// model reads the prompt. `input` stays the text the composer measured its pills against —
 			// `turn-start` already displayed it — while `prompt` is what runs. A slash input is never
@@ -1962,25 +2134,42 @@ export function chatPanel(ctx: Context): void {
 			}
 			if (handled.done) {
 				handledByCommand = true;
-				// A command can rewrite the chat itself, or move only the model context (`/compact`).
-				// Either way the panel is handed the new page before the command's own answer.
-				const active = ctx.sessions.active();
-				turnSession = active?.id ?? turnSession;
-				if (active && (active.transcript.length !== before || active.modelContext?.version !== beforeSummary)) {
-					publishTurns(active);
+				// A tab switch during /compact is not a command result. Only a command that
+				// created a chat may move its confirmation. Its turn still ends where it began.
+				const target = ctx.sessions.get(handled.createdSessionId ?? session.id);
+				if (!target) {
+					return;
 				}
-				flush();
+				if (activeSession(target.id)) {
+					if (target.id !== session.id) {
+						refreshState(target);
+					} else if (target.transcript.length !== before || target.modelContext?.version !== beforeSummary) {
+						publishTurns(target);
+					}
+				}
+				flush(target.id);
 				if (handled.result && !run.streamed) {
-					postForSession(turnSession ?? '', { type: 'command', text: handled.result });
+					postForSession(target.id, { type: 'command', text: handled.result });
 				}
 				if (attachments.length) {
-					post({ type: 'notice', text: 'Commands do not use attachments; the attachment(s) were not sent.' }, source);
+					postForSession(target.id, { type: 'notice', text: 'Commands do not use attachments; the attachment(s) were not sent.' }, source);
 				}
 				// A command answers the prompt itself: the picks it cannot read are dropped here — with
 				// the pills that place them — not resolved against a turn the command already took over.
 				if (references.length || spans.length) {
-					post({ type: 'notice', text: 'Commands do not use references; the reference(s) were not sent.' }, source);
+					postForSession(target.id, { type: 'notice', text: 'Commands do not use references; the reference(s) were not sent.' }, source);
 				}
+				return;
+			}
+			// A custom command can wait on a file or shell expansion. Recheck its
+			// destination at the last boundary before the prompt reaches the model.
+			if (targetChanged(session.id, source)) {
+				refused = true;
+				return;
+			}
+			if (destination !== modelDestination(ctx, ctx.settings.get(session).model)) {
+				refused = true;
+				postForSession(session.id, { type: 'notice', text: 'The model changed while preparing the prompt. Check the draft and send again.' }, source);
 				return;
 			}
 			// A command that hands the turn over (`/review`) says what it printed first, and then
@@ -2019,6 +2208,7 @@ export function chatPanel(ctx: Context): void {
 					fromLength: session.transcript.length,
 				};
 			}
+			run.preparing = false;
 			const result = await ctx.agent.runTurn({
 				text: turnText,
 				attachments,
@@ -2042,14 +2232,14 @@ export function chatPanel(ctx: Context): void {
 			if (runs.get(run.sessionId) === run) {
 				runs.delete(run.sessionId);
 			}
-			const settledSession = ctx.sessions.get(turnSession ?? '') ?? ctx.sessions.active();
+			const settledSession = turnSession ? ctx.sessions.get(turnSession) : undefined;
 			const quietSteps = settled?.type === 'quiet-reply' ? finishQuietTrace(run) : undefined;
 			// Persist before `turn-end`: a reload between the two messages must still find the card.
 			const stored =
 				settled?.type === 'quiet-reply' && turnSession
 					? ctx.sessions.addQuietReply(turnSession, { text: settled.text, at: Date.now(), steps: quietSteps })
 					: undefined;
-			if (rewrite || refused) {
+			if ((rewrite || refused) && settledSession && activeSession(settledSession.id)) {
 				publishTurns(settledSession);
 			}
 			if (started) {
@@ -2062,10 +2252,9 @@ export function chatPanel(ctx: Context): void {
 					command: handledByCommand,
 					...(quietTurn ? { quiet: true } : settledTurn(settledSession)),
 				});
-			} else {
-				// Nothing was accepted (empty input, attachment failure, or a stop before turn-start):
-				// tell the guest its pending send is over; the text is still in the composer.
-				post({ type: 'send-refused' }, source);
+			}
+			if (receipt) {
+				receipt.refused = refused;
 			}
 			// After the redraw: a notice, a quiet reply and a draft have nowhere else to be read.
 			if (settled) {
@@ -2080,36 +2269,30 @@ export function chatPanel(ctx: Context): void {
 							: {}),
 					});
 				} else {
-					postForSession(settledSession?.id ?? turnSession ?? '', settled);
+					postForSession(settledSession?.id ?? turnSession ?? '', settled, settled.type === 'draft' ? source : undefined);
 				}
-			}
-			if (refused && (restoreText || references.length)) {
-				// A refused prompt keeps the text it was typed with, the picks it carries and the pills
-				// that place them, so sending again is one keystroke and not a second trip through the
-				// picker.
-				postForSession(settledSession?.id ?? turnSession ?? '', {
-					type: 'draft',
-					text: restoreText,
-					references,
-					referenceSpans: spans,
-				});
 			}
 			refresh();
 		}
 	};
 
 	/** The generation types the composer's ▾ menu offers: upstream's own list, in its order. */
-	const generate = async (trigger: GenerationTrigger, text = ''): Promise<void> => {
+	const generate = async (
+		trigger: GenerationTrigger,
+		text = '',
+		source?: vscode.Webview,
+		receipt?: SendReceipt,
+	): Promise<void> => {
 		const session = ctx.sessions.active();
 		if (!session) {
+			post({ type: 'notice', text: 'Start a chat before using this generation type.' }, source);
+			return;
+		}
+		if (await refuseIfModelMissing(source) || targetChanged(session.id, source)) {
 			return;
 		}
 		if (sessionRunning(session.id)) {
-			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' });
-			post({ type: 'send-refused', ...(trigger === 'quiet' && text ? { text } : {}) });
-			return;
-		}
-		if (await refuseIfModelMissing(undefined, trigger === 'quiet' ? text : undefined)) {
+			post({ type: 'notice', text: 'A turn is already running in this chat — Stop it or wait for it to finish.' }, source);
 			return;
 		}
 		const turns = turnsOf(session.transcript);
@@ -2147,15 +2330,20 @@ export function chatPanel(ctx: Context): void {
 		const continues = trigger === 'continue' ? last?.index : undefined;
 		// An impersonation is not a turn of its own either: it is written into the composer, the way
 		// upstream's own button does, so the webview streams it there instead of into the chat.
+		if (receipt) {
+			receipt.accepted = true;
+			post({ type: 'send-accepted', requestId: receipt.requestId }, source);
+		}
 		post({
 			type: 'turn-start',
+			requestId: receipt?.requestId,
 			text,
 			sessionId: session.id,
 			replaces,
 			continues,
 			draft: trigger === 'impersonate',
 			// A swipe or a regenerate replaces the reply in place; the prompt's attachments stay with it.
-			attachments: ctx.attachments.publicAttachments(replaces !== undefined ? last?.promptAttachments : undefined),
+			attachments: promptAttachmentMeta(replaces !== undefined ? last?.promptAttachments : undefined),
 		});
 		let settled: ReturnType<typeof deliver> = null;
 		let refused = false;
@@ -2204,11 +2392,11 @@ export function chatPanel(ctx: Context): void {
 						...(stored ? { id: stored.id, anchor: stored.anchor, steps: quietSteps?.map((step) => stepPayload(step, session)) } : {}),
 					});
 				} else {
-					postForSession(session.id, settled);
+					postForSession(session.id, settled, settled.type === 'draft' ? source : undefined);
 				}
 			}
-			if (refused && trigger === 'quiet' && text) {
-				postForSession(session.id, { type: 'draft', text });
+			if (receipt) {
+				receipt.refused = refused;
 			}
 			refresh();
 		}
@@ -2229,7 +2417,7 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	/** Runs a turn again, dropping the reply it produced (the Regenerate button on the last turn). */
-	const regenerate = async (turn: number | undefined): Promise<void> => {
+	const regenerate = async (turn: number | undefined, source: vscode.Webview, receipt?: SendReceipt): Promise<void> => {
 		const session = ctx.sessions.active();
 		if (!session || sessionRunning(session.id)) {
 			return;
@@ -2256,7 +2444,7 @@ export function chatPanel(ctx: Context): void {
 				'Regenerate',
 				'Regenerate and restore files',
 			);
-			if (!answer) {
+			if (!answer || targetChanged(session.id, source) || sessionRunning(session.id)) {
 				return;
 			}
 			if (answer === 'Regenerate and restore files') {
@@ -2274,7 +2462,9 @@ export function chatPanel(ctx: Context): void {
 				}
 			}
 		}
-		await generate('regenerate');
+		if (!targetChanged(session.id, source)) {
+			await generate('regenerate', '', source, receipt);
+		}
 	};
 
 	/**
@@ -2299,7 +2489,7 @@ export function chatPanel(ctx: Context): void {
 			return;
 		}
 		if (session.cursor) {
-			post({ type: 'notice', text: 'This session has a suspended tool call. Resume or stop it before editing a prompt.' });
+			post({ type: 'notice', text: 'Resolve the paused turn before editing a prompt.' });
 			return;
 		}
 		const turn = turnsOf(session.transcript).find((item) => item.index === turnIndex);
@@ -2402,7 +2592,7 @@ export function chatPanel(ctx: Context): void {
 						text: input,
 						sessionId: session.id,
 						replacesFrom: turnIndex,
-						attachments: ctx.attachments.publicAttachments(visible),
+						attachments: promptAttachmentMeta(visible),
 						references,
 						referenceSpans: spans,
 					});
@@ -2463,7 +2653,7 @@ export function chatPanel(ctx: Context): void {
 			return;
 		}
 		if (session.cursor) {
-			refuse('This chat has a suspended tool call. Resume or stop it before deleting messages.');
+			refuse('Resolve the paused turn before deleting messages.');
 			return;
 		}
 		if (hasActiveWork(session)) {
@@ -2537,10 +2727,33 @@ export function chatPanel(ctx: Context): void {
 		);
 	};
 
-	const resume = async (): Promise<void> => {
+	const confirmingRetries = new Set<string>();
+	const resume = async (sessionId: string, pauseId: string, source: vscode.Webview): Promise<void> => {
 		const session = ctx.sessions.active();
-		if (!session?.cursor || sessionRunning(session.id)) {
+		const pause = pausedTurn(session);
+		if (!session || session.id !== sessionId || !pause || pause.pauseId !== pauseId) {
+			post(state(), source);
 			return;
+		}
+		if (pause.kind === 'model' && pause.outcome === 'unknown') {
+			if (confirmingRetries.has(pauseId)) {
+				return;
+			}
+			confirmingRetries.add(pauseId);
+			try {
+				const choice = await vscode.window.showWarningMessage(
+					`Retry the request in “${trimTitle(session.title)}”?`,
+					{ modal: true, detail: 'The outcome is unknown. The model may have received the original request. Retrying could send it twice.' },
+					'Retry request',
+				);
+				const current = ctx.sessions.active();
+				if (choice !== 'Retry request' || current?.id !== sessionId || pausedTurn(current)?.pauseId !== pauseId) {
+					post(state());
+					return;
+				}
+			} finally {
+				confirmingRetries.delete(pauseId);
+			}
 		}
 		const run: PanelRun = {
 			sessionId: session.id,
@@ -2733,7 +2946,33 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	const handle = async (message: ChatGuestMessage, source: vscode.Webview): Promise<void> => {
+		const receipt: SendReceipt | undefined = message.type === 'send' || message.type === 'generate'
+			? { requestId: message.requestId, sessionId: message.sessionId }
+			: undefined;
 		try {
+			switch (message.type) {
+				case 'send':
+				case 'generate':
+				case 'editPrompt':
+				case 'regenerate':
+				case 'setSwipe':
+				case 'fork':
+				case 'review':
+				case 'keepAll':
+				case 'undoAll':
+				case 'openFile':
+				case 'setModel':
+				case 'setMode':
+				case 'setApproval':
+				case 'setSandboxMode':
+				case 'setReasoningEffort':
+				case 'setContextWindow':
+					if (targetChanged(message.sessionId, source)) {
+						refresh();
+						return;
+					}
+					break;
+			}
 			switch (message.type) {
 				case 'ready':
 					readyClients.add(source);
@@ -2750,10 +2989,16 @@ export function chatPanel(ctx: Context): void {
 					}
 					postPendingApprovals();
 					postPendingQuestions();
-					// References picked before the composer loaded are finally in place to receive them.
-					for (const pending of pendingReferences.splice(0)) {
-						post({ type: 'addReference', reference: pending.reference, notation: pending.notation }, source);
-					}
+					// A ready sibling must not drain references intended for this editor.
+					pendingReferences = pendingReferences.filter(({ reference, notation, target, sessionId }) => {
+						if (target !== source && !(target === 'sidebar' && view?.webview === source)) {
+							return true;
+						}
+						if (!targetChanged(sessionId, source)) {
+							post({ type: 'addReference', reference, notation, sessionId }, source);
+						}
+						return false;
+					});
 					// A reloaded guest forgot its overlay: hand it back, marked as an unsolicited open.
 					{
 						const viewed = subagentViews.get(source);
@@ -2804,7 +3049,7 @@ export function chatPanel(ctx: Context): void {
 					const raw = message.referenceSpans;
 					const trimmed = trimWithSpans(String(message.text ?? ''), Array.isArray(raw) ? raw : undefined);
 					const spans = asReferenceSpans(trimmed.spans, trimmed.text, references, 'ingest');
-					await send(trimmed.text, message.attachments, references, spans, source);
+					await send(trimmed.text, message.attachments, references, spans, source, receipt);
 					break;
 				}
 				case 'attachment': {
@@ -2877,20 +3122,25 @@ export function chatPanel(ctx: Context): void {
 				case 'approve': {
 					const id = String(message.id ?? '');
 					const pending = approvals.get(id);
-					approvals.delete(id);
-					const decision = message.decision === 'allow' || message.decision === 'always' ? message.decision : 'deny';
-					pending?.resolve(decision);
+					if (!pending || pending.sessionId !== message.sessionId || !activeSession(message.sessionId)) {
+						break;
+					}
+					const decision = message.decision === 'allow' || (message.decision === 'always' && pending.payload.rule)
+						? message.decision
+						: 'deny';
+					pending.resolve(decision);
+					post({ type: 'approval-withdraw', ids: [id], decision });
 					break;
 				}
 				case 'answer': {
 					const id = String(message.id ?? '');
 					const pending = questions.get(id);
-					if (!pending || !Array.isArray(message.answers)) {
+					if (!pending || pending.sessionId !== message.sessionId || !activeSession(message.sessionId) || !Array.isArray(message.answers)) {
 						break;
 					}
 					pending.resolve(sanitizeQuestionAnswers(message.answers, pending.options, pending.multi, message.manual));
 					// Another panel showing the same card is done with it too.
-					post({ type: 'question-withdraw', ids: [id] });
+					post({ type: 'question-withdraw', ids: [id], answered: true });
 					break;
 				}
 				case 'newSession':
@@ -3012,14 +3262,43 @@ export function chatPanel(ctx: Context): void {
 					post({ type: 'mentionResults', id, kind, query, ...result }, source);
 					break;
 				}
-				case 'openSettings':
-					await vscode.commands.executeCommand('comonad.openSettings', 'session');
+				case 'openSettings': {
+					if (message.sessionId !== undefined && targetChanged(message.sessionId, source)) {
+						break;
+					}
+					const fallback = workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted());
+					const scope = message.scope ?? (message.tab === 'ui' || message.tab === 'models' ? fallback : 'session');
+					await vscode.commands.executeCommand('comonad.openSettings', scope, {
+						tab: message.tab,
+						field: message.field,
+						sessionId: message.sessionId,
+						providerId: message.providerId,
+					});
 					break;
-				case 'configureModel':
-					await vscode.commands.executeCommand('comonad.configureModel');
+				}
+				case 'openLocalModels':
+					await vscode.commands.executeCommand('comonad.openLocalModelSettings', message.id);
 					break;
+				case 'showLocalExtension':
+					await vscode.commands.executeCommand('workbench.extensions.search', '@id:zeroDtree.comonad-local');
+					break;
+				case 'configureModel': {
+					const sessionId = message.sessionId === undefined ? ctx.sessions.active()?.id ?? null : message.sessionId;
+					if (targetChanged(sessionId, source)) {
+						break;
+					}
+					const saved = await vscode.commands.executeCommand<ProviderSave>('comonad.configureModel', { sessionId });
+					if (targetChanged(saved?.createdSessionId ?? sessionId, source)) {
+						break;
+					}
+					if (saved?.createdSessionId) {
+						post({ type: 'session-created', sessionId: saved.createdSessionId });
+					}
+					post({ type: 'focus' }, source);
+					break;
+				}
 				case 'resume':
-					await resume();
+					await resume(message.sessionId, message.pauseId, source);
 					break;
 				case 'reconnectLocal':
 					await vscode.commands.executeCommand('comonad.reconnectLocalModelHost');
@@ -3070,7 +3349,7 @@ export function chatPanel(ctx: Context): void {
 									boundary.blocked === 'missing'
 										? 'That message is no longer in this chat.'
 										: session.cursor
-											? 'This turn is waiting on a tool call — resume or stop it, or fork from an earlier turn.'
+											? 'Resolve the paused turn or fork from an earlier turn.'
 											: 'This reply is still running — wait for it to finish or fork from an earlier turn.',
 							},
 							source,
@@ -3081,7 +3360,7 @@ export function chatPanel(ctx: Context): void {
 					break;
 				}
 				case 'regenerate':
-					await regenerate(Number.isFinite(Number(message.turn)) ? Number(message.turn) : undefined);
+					await regenerate(Number.isFinite(Number(message.turn)) ? Number(message.turn) : undefined, source);
 					break;
 				case 'editPrompt': {
 					// A missing set is not the same as an empty one: the editor sends nothing when it
@@ -3108,9 +3387,9 @@ export function chatPanel(ctx: Context): void {
 					// The Generate menu's Regenerate is the same action as the footer button: it must
 					// ask about restoring files before it replays the last prompt.
 					if (trigger === 'regenerate') {
-						await regenerate(undefined);
+						await regenerate(undefined, source, receipt);
 					} else {
-						await generate(trigger, String(message.text ?? ''));
+						await generate(trigger, String(message.text ?? ''), source, receipt);
 					}
 					break;
 				}
@@ -3150,39 +3429,31 @@ export function chatPanel(ctx: Context): void {
 					break;
 				case 'setModel': {
 					const model = String(message.model ?? 'auto');
-					// A setup row is not a ref: provider configuration is a workspace/user resource.
 					if (model.startsWith('__setup:')) {
-						const rest = model.slice('__setup:'.length);
-						const colon = rest.indexOf(':');
-						const providerId = colon < 0 ? rest : rest.slice(0, colon);
-						const presetModel = colon < 0 ? undefined : rest.slice(colon + 1) || undefined;
-						const before = ctx.settings.get().model;
-						await vscode.commands.executeCommand('comonad.configureModel', {
-							providerId,
-							model: presetModel,
-							scope: workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
+						const saved = await vscode.commands.executeCommand<ProviderSave>('comonad.configureModel', {
+							...parseSetupRef(model), sessionId: message.sessionId,
 						});
-						const after = ctx.settings.get().model;
-						if (after !== before) {
-							saveSessionSettings({ model: after });
+						if (targetChanged(saved?.createdSessionId ?? message.sessionId, source)) {
+							break;
 						}
+						if (saved?.createdSessionId) {
+							post({ type: 'session-created', sessionId: saved.createdSessionId });
+						}
+						post({ type: 'focus' }, source);
 						break;
 					}
-					if (!(await ctx.model.keyReady(model))) {
-						const action = await vscode.window.showWarningMessage(
-							`Comonad: ${ctx.model.describe(model)} has no API key for its endpoint.`,
-							'Configure provider…',
-						);
-						if (action) {
-							const before = ctx.settings.get().model;
-							await vscode.commands.executeCommand('comonad.configureModel', {
-								scope: workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
-							});
-							const after = ctx.settings.get().model;
-							if (after !== before) {
-								saveSessionSettings({ model: after });
-							}
-						}
+					const initial = modelDestination(ctx, ctx.settings.get(ctx.sessions.active()).model);
+					const candidate = modelDestination(ctx, model);
+					const ready = ctx.model.known(model) && await ctx.model.keyReady(model);
+					if (targetChanged(message.sessionId, source)) {
+						break;
+					}
+					if (initial !== modelDestination(ctx, ctx.settings.get(ctx.sessions.active()).model) || candidate !== modelDestination(ctx, model)) {
+						post({ type: 'notice', text: 'The selected model changed. Review it and choose again.' }, source);
+						break;
+					}
+					if (!ready || !ctx.model.known(model)) {
+						await repairModelKey(ctx, model, message.sessionId);
 						break;
 					}
 					saveSessionSettings({ model });
@@ -3216,7 +3487,22 @@ export function chatPanel(ctx: Context): void {
 			}
 		} catch (error) {
 			ctx.log.message(`chat panel error: ${describe(error)}`);
-			post({ type: 'notice', text: `Error: ${describe(error)}` });
+			const notice = { type: 'notice', text: `Error: ${describe(error)}` };
+			if (receipt?.sessionId) {
+				postForSession(receipt.sessionId, notice, source);
+			} else {
+				post(notice, source);
+			}
+			if (receipt) {
+				receipt.refused = true;
+			}
+		} finally {
+			// Receipts must never clear a sibling panel's draft, even when the chat is the same.
+			if (receipt?.accepted) {
+				post({ type: 'send-finished', requestId: receipt.requestId, refused: receipt.refused }, source);
+			} else if (receipt) {
+				post({ type: 'send-refused', requestId: receipt.requestId }, source);
+			}
 		}
 	};
 
@@ -3440,14 +3726,14 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
-	const openPanel = (options: { popOut?: boolean } = {}): void => {
+	const openPanel = (options: { popOut?: boolean } = {}): vscode.WebviewPanel => {
 		if (panel) {
 			panel.reveal();
 			focusGuest(panel.webview);
 			if (options.popOut) {
 				void popOut();
 			}
-			return;
+			return panel;
 		}
 		const created = vscode.window.createWebviewPanel('comonad.chat', 'Comonad', vscode.ViewColumn.Active, {
 			enableScripts: true,
@@ -3482,6 +3768,7 @@ export function chatPanel(ctx: Context): void {
 		if (options.popOut || ctx.settings.get().chatWindow) {
 			void popOut();
 		}
+		return created;
 	};
 
 	// The chat view lives in the Secondary Side Bar, Cursor-style.
@@ -3520,12 +3807,13 @@ export function chatPanel(ctx: Context): void {
 		return () => disposable.dispose();
 	});
 
-	const openChat = async (): Promise<void> => {
+	const openChat = async (): Promise<ReferenceTarget> => {
 		if (panel) {
 			// The chat was popped out on purpose: bring it back where the user put it.
+			const target = panel.webview;
 			panel.reveal();
-			focusGuest(panel.webview);
-			return;
+			focusGuest(target);
+			return target;
 		}
 		try {
 			await vscode.commands.executeCommand(`${VIEW_ID}.focus`);
@@ -3533,12 +3821,15 @@ export function chatPanel(ctx: Context): void {
 			try {
 				await vscode.commands.executeCommand(CONTAINER_ID);
 			} catch {
-				openPanel();
+				const created = openPanel();
+				return created.webview;
 			}
 		}
 		if (view) {
 			focusGuest(view.webview);
+			return view.webview;
 		}
+		return 'sidebar';
 	};
 
 	/** Starts the SillyTavern-style selection that deletes a turn and every later one. */
@@ -3560,7 +3851,7 @@ export function chatPanel(ctx: Context): void {
 			return;
 		}
 		if (session.cursor) {
-			inform('this chat has a suspended tool call. Resume or stop it before deleting messages.');
+			inform('resolve the paused turn before deleting messages.');
 			return;
 		}
 		if (hasActiveWork(session)) {
@@ -3588,14 +3879,16 @@ export function chatPanel(ctx: Context): void {
 	 * Put a structured reference in the composer of the chat the command just revealed. `notation`
 	 * is the display text; a caller without one gets it derived from the request.
 	 */
-	const insertReference = (reference: ReferenceRequest, notation = formatReference(reference)): void => {
-		const target = panel?.webview ?? view?.webview;
-		if (target && readyClients.has(target)) {
-			post({ type: 'addReference', reference, notation }, target);
+	const insertReference = (reference: ReferenceRequest, target: ReferenceTarget, sessionId: string | null): void => {
+		if (targetChanged(sessionId) || (target !== 'sidebar' && !clients.has(target))) {
 			return;
 		}
-		// The composer has not loaded yet: the next ready message puts it in.
-		pendingReferences.push({ reference, notation });
+		const notation = formatReference(reference);
+		if (target !== 'sidebar' && readyClients.has(target)) {
+			post({ type: 'addReference', reference, notation, sessionId }, target);
+			return;
+		}
+		pendingReferences.push({ reference, notation, target, sessionId });
 	};
 
 	// The focus handoff in openChat is async: `editorTextFocus` stays true for a few frames after
@@ -3621,7 +3914,9 @@ export function chatPanel(ctx: Context): void {
 		}
 		// Prefer the chat's workspace; an outside file keeps its absolute path and the resolver's
 		// policy decides whether it can be read.
-		const workspace = ctx.sessions.active()?.policy.workingDirectory || ctx.settings.workspace();
+		const session = ctx.sessions.active();
+		const sessionId = session?.id ?? null;
+		const workspace = session?.policy.workingDirectory || ctx.settings.workspace();
 		const relativePath = workspace ? relative(workspace, editor.document.uri.fsPath).split(sep).join('/') : '';
 		const path = relativePath && !relativePath.startsWith('..') ? relativePath : editor.document.uri.fsPath;
 		const start = editor.selection.start.line + 1;
@@ -3630,11 +3925,17 @@ export function chatPanel(ctx: Context): void {
 			end -= 1;
 		}
 		const reference: ReferenceRequest = { kind: 'file', path, range: { start, end: Math.max(start, end) } };
-		await openChat();
-		insertReference(reference);
+		const target = await openChat();
+		insertReference(reference, target, sessionId);
 	};
 
 	ctx.effect(() => () => {
+		disposed = true;
+		changesRun++;
+		clearTimeout(sessionRefreshTimer);
+		clearTimeout(refreshTimer);
+		clearTimeout(changesTimer);
+		clearTimeout(taskGraphTimer);
 		panel?.dispose();
 		panel = null;
 		view = null;
@@ -3646,9 +3947,9 @@ export function chatPanel(ctx: Context): void {
 		syncFocus();
 		syncActive();
 	});
-	registerCommand(ctx, 'comonad.openChat', () => openChat());
+	registerCommand(ctx, 'comonad.openChat', async () => { await openChat(); });
 	registerCommand(ctx, 'comonad.referenceSelection', () => referenceSelection());
-	registerCommand(ctx, 'comonad.openChatWindow', () => openPanel({ popOut: true }));
+	registerCommand(ctx, 'comonad.openChatWindow', () => { openPanel({ popOut: true }); });
 	// The title-bar icons are commands; the chat list itself lives in the webview.
 	registerCommand(ctx, 'comonad.toggleHistory', () => post({ type: 'toggleHistory' }));
 	registerCommand(ctx, 'comonad.selectMessages', () => selectMessages());
@@ -3735,14 +4036,7 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 	<!-- Floats at the bottom of the transcript, above every footer row, whenever the reader has
 	     scrolled away from the newest message. -->
 	<button id="jump-latest" type="button" hidden data-tip="Jump to the newest message">↓ Latest</button>
-	<div id="todos" hidden>
-		<button id="todos-toggle" type="button" aria-expanded="true" data-tip="Collapse the todo list">
-			<span id="todos-chevron" aria-hidden="true">▾</span>
-			<span id="todos-title" class="todo-head"></span>
-		</button>
-		<button id="todos-new" type="button" class="ghost" data-tip="Start a new todo list">New list</button>
-		<div id="todos-list"></div>
-	</div>
+	<span id="decision-status" role="status" aria-live="polite" aria-atomic="true"></span>
 	<div id="delete-bar" hidden role="region" aria-label="Delete messages" aria-describedby="delete-hint">
 		<span id="delete-hint" aria-live="polite"></span>
 		<span id="delete-count" aria-live="polite"></span>
@@ -3752,21 +4046,32 @@ ${assetStyles.map((src) => `<link rel="stylesheet" href="${escapeAttribute(src)}
 		</span>
 	</div>
 	<div id="composer-shell">
-		<div id="changes-panel" hidden>
-			<div id="changes-head">
-				<button id="changes-toggle" type="button" class="ghost" data-tip="Collapse the changed files" aria-expanded="true">▾</button>
-				<span id="changes-title"></span>
-				<span id="changes-actions">
-					<button id="changes-undo" type="button" class="ghost">Undo</button>
-					<button id="changes-keep" type="button" class="ghost">Keep</button>
-					<button id="changes-review" type="button" class="primary">Review</button>
-				</span>
+		<div id="composer-context">
+			<div id="todos" hidden>
+				<button id="todos-toggle" type="button" aria-expanded="true" aria-controls="todos-list" data-tip="Collapse the todo list">
+					<span id="todos-chevron" aria-hidden="true">▾</span>
+					<span id="todos-title" class="todo-head"></span>
+				</button>
+				<button id="todos-new" type="button" class="ghost" data-tip="Start a new todo list">New list</button>
+				<div id="todos-list"></div>
 			</div>
-			<div id="changes-list"></div>
+			<button id="attachments-toggle" class="ghost" type="button" aria-expanded="true" aria-controls="composer-pastes composer-images" hidden></button>
+			<div id="composer-pastes" class="composer-pastes" hidden></div>
+			<div id="composer-images" class="composer-images" hidden></div>
+			<div id="changes-panel" hidden>
+				<div id="changes-head">
+					<button id="changes-toggle" type="button" class="ghost" data-tip="Collapse the changed files" aria-expanded="true" aria-controls="changes-list" aria-label="Collapse the changed files">▾</button>
+					<span id="changes-title"></span>
+					<span id="changes-actions">
+						<button id="changes-undo" type="button" class="ghost">Undo</button>
+						<button id="changes-keep" type="button" class="ghost">Keep</button>
+						<button id="changes-review" type="button" class="primary">Review</button>
+					</span>
+				</div>
+				<div id="changes-list"></div>
+			</div>
 		</div>
 		<div id="editor">
-		<div id="composer-pastes" class="composer-pastes" hidden></div>
-		<div id="composer-images" class="composer-images" hidden></div>
 		<!-- The editor is the composer bundle's mount: it draws CodeMirror inside this div, so a pick
 		     is an inline pill in the prompt rather than a chip in a row of its own. -->
 		<div id="input" class="composer-input" role="textbox" aria-multiline="true" aria-label="Message Comonad" spellcheck="false" autocorrect="off" autocapitalize="off" data-placeholder="Ask Comonad…  @ to reference context · / for commands · $ for skills"></div>

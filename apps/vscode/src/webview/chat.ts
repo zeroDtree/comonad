@@ -2,8 +2,10 @@
 /**
  * Comonad chat panel. Runs inside the VS Code webview and talks to the extension over postMessage.
  */
-import type { ChatGuestMessage, ChatHostMessage } from '../shared/chat-protocol';
+import type { ChatGuestMessage, ChatHostMessage, ModelSetup } from '../shared/chat-protocol';
 import { messageTime } from '../shared/message-time';
+import { effortLabel, effortOptions, effortValue } from '../shared/reasoning-options';
+import { foldableStep, popupBounds, toolOutcome } from './chat-layout';
 
 declare function acquireVsCodeApi(): {
 	postMessage(message: ChatGuestMessage): void;
@@ -66,7 +68,9 @@ declare global {
 
 	function showTip(target?: any) {
 		const text = target.dataset.tip;
-		if (!text) {
+		if (!text || target.getAttribute('aria-expanded') === 'true' ||
+			(target.closest('.pill-menu') && (!modelFlyout.hidden || window.innerWidth < 580))) {
+			hideTip();
 			return;
 		}
 		tipFor = target;
@@ -131,6 +135,11 @@ declare global {
 		if (target) {
 			showTip(target);
 		}
+		for (const entry of pills.values()) {
+			if (!entry.menu.hidden && !entry.root.contains(event.target) && !modelFlyout.contains(event.target)) {
+				closeMenu(entry);
+			}
+		}
 	});
 	document.addEventListener('focusout', (event?: any) => {
 		const target = event.target.closest?.('[data-tip]');
@@ -161,7 +170,7 @@ declare global {
 	});
 	window.addEventListener('blur', () => {
 		hideTip();
-		hideFlyout();
+		closeMenus();
 		closePlanMenu(false);
 		closeChats();
 		dismissMention();
@@ -174,15 +183,80 @@ declare global {
 
 	const pills = new Map();
 
+	/** Use the webview's viewport, not the free space to the right of the trigger. Menus
+	 * live inside wrapping rows and can move when a list or a notice appears. */
+	function placePopup(menu: HTMLElement, trigger: HTMLElement, preferAbove = true) {
+		menu.style.maxHeight = '';
+		const bounds = popupBounds(
+			{ width: window.innerWidth, height: window.innerHeight },
+			trigger.getBoundingClientRect(),
+			{ width: menu.offsetWidth, height: menu.offsetHeight },
+			preferAbove,
+		);
+		menu.style.maxHeight = bounds.height + 'px';
+		menu.style.left = bounds.left + 'px';
+		menu.style.top = bounds.top + 'px';
+	}
+
+	function positionMenus() {
+		for (const entry of pills.values()) {
+			if (!entry.menu.hidden) {
+				placePopup(entry.menu, entry.trigger);
+			}
+		}
+		if (flyoutPage && !modelFlyout.hidden) {
+			const row = modelPill.menu.querySelector('[data-page="' + flyoutPage + '"]');
+			if (row) {
+				placeFlyout(row);
+			}
+		}
+		const box = $('context-card');
+		if (box && !box.hidden) {
+			placePopup(box, $('context-ring'));
+		}
+	}
+
+	function focusChoice(menu: HTMLElement, key: string) {
+		const choices = [...menu.querySelectorAll<HTMLButtonElement>('button.pill-choice:not(:disabled)')];
+		if (!choices.length) {
+			return;
+		}
+		const current = choices.findIndex((item) => item === document.activeElement);
+		let index = key === 'End' || (key === 'ArrowUp' && current === -1) ? choices.length - 1 : 0;
+		if (current >= 0 && (key === 'ArrowUp' || key === 'ArrowDown')) {
+			index = (current + choices.length + (key === 'ArrowDown' ? 1 : -1)) % choices.length;
+		}
+		choices[index].focus();
+	}
+
 	function setupPill(control?: any, send?: any) {
 		const root = document.querySelector('.pill[data-control="' + control + '"]');
 		const trigger = root.querySelector('.pill-trigger');
-		const menu = root.querySelector('.pill-menu');
+		const menu = root.querySelector<HTMLElement>('.pill-menu');
 		const entry = { root, trigger, menu, send, current: '' };
 		pills.set(control, entry);
-		trigger.addEventListener('click', () => {
+		menu.id = control + '-choices';
+		menu.setAttribute('role', 'group');
+		menu.setAttribute('aria-label', trigger.getAttribute('aria-label'));
+		trigger.setAttribute('aria-controls', menu.id);
+		root.addEventListener('keydown', (event: KeyboardEvent) => {
+			if (event.isComposing || event.defaultPrevented) {
+				return;
+			}
+			if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+				event.preventDefault();
+				if (menu.hidden) {
+					openMenu(entry);
+				}
+				focusChoice(menu, event.key);
+			}
+		});
+		trigger.addEventListener('click', (event: MouseEvent) => {
 			if (menu.hidden) {
 				openMenu(entry);
+				if (!event.detail) {
+					(menu.querySelector('.pill-choice.is-on:not(:disabled)') || menu.querySelector('.pill-choice:not(:disabled)'))?.focus();
+				}
 			} else {
 				closeMenu(entry);
 			}
@@ -192,22 +266,30 @@ declare global {
 
 	function openMenu(entry?: any) {
 		closeMenus();
+		hideTip();
+		closeContextCard();
+		dismissMention();
 		entry.menu.hidden = false;
 		entry.trigger.setAttribute('aria-expanded', 'true');
 		entry.onOpen?.();
+		placePopup(entry.menu, entry.trigger);
 	}
 
 	function closeMenu(entry?: any) {
 		entry.menu.hidden = true;
 		entry.trigger.setAttribute('aria-expanded', 'false');
-		hideFlyout();
+		hideFlyout(true);
+		hideTip();
 	}
 
-	function closeMenus() {
+	function closeMenus(returnFocus = false) {
 		let closed = false;
 		for (const entry of pills.values()) {
 			if (!entry.menu.hidden) {
 				closeMenu(entry);
+				if (returnFocus) {
+					entry.trigger.focus({ preventScroll: true });
+				}
 				closed = true;
 			}
 		}
@@ -218,6 +300,7 @@ declare global {
 		entry.current = current;
 		entry.trigger.querySelector('.pill-label').textContent = choiceLabel(items, current);
 		entry.trigger.dataset.tip = purpose + '\nCurrent: ' + choiceTitle(items, current);
+		entry.trigger.setAttribute('aria-label', purpose + '. Current: ' + choiceTitle(items, current));
 		entry.menu.innerHTML = '';
 		for (const item of items || []) {
 			const row = document.createElement('button');
@@ -238,11 +321,25 @@ declare global {
 					return;
 				}
 				closeMenu(entry);
+				entry.trigger.focus({ preventScroll: true });
 				if (item.id !== entry.current) {
 					entry.send(item.id);
 				}
 			});
 			entry.menu.appendChild(row);
+		}
+		const field = { mode: 'mode', approval: 'approval', sandbox: 'sandbox-mode' }[entry.root.dataset.control];
+		if (field && state?.sessionId) {
+			const explain = document.createElement('button');
+			explain.type = 'button';
+			explain.className = 'pill-choice';
+			explain.textContent = 'View this chat’s policies…';
+			explain.onclick = () => {
+				closeMenu(entry);
+				entry.trigger.focus({ preventScroll: true });
+				post({ type: 'openSettings', tab: 'policies', field, sessionId: state.sessionId, scope: 'session' });
+			};
+			entry.menu.append(explain);
 		}
 	}
 
@@ -252,7 +349,7 @@ declare global {
 			state.mode = mode;
 		}
 		syncPlanCards();
-		post({ type: 'setMode', mode });
+		post({ type: 'setMode', mode, sessionId: state?.sessionId ?? null });
 	});
 	// The generation menu is not a setting: every entry runs a generation of that type. The host owns
 	// the list (and its wording).
@@ -265,19 +362,10 @@ declare global {
 		quiet: 'a private reply with read-only tools, never added to the chat',
 	};
 	const generationPill = setupPill('generate', () => undefined);
-	const approvalPill = setupPill('approval', (approval?: any) => post({ type: 'setApproval', approval }));
-	const sandboxPill = setupPill('sandbox', (sandboxMode?: any) => post({ type: 'setSandboxMode', sandboxMode }));
+	const approvalPill = setupPill('approval', (approval?: any) => post({ type: 'setApproval', approval, sessionId: state?.sessionId ?? null }));
+	const sandboxPill = setupPill('sandbox', (sandboxMode?: any) => post({ type: 'setSandboxMode', sandboxMode, sessionId: state?.sessionId ?? null }));
 
 	/* The model pill: Reasoning effort, Context budget and Model, Cursor-style. */
-
-	/**
-	 * The rung's name, from the endpoint's own word. We do not keep a table of levels: the
-	 * catalog can say `minimal` or something no build has seen, and the menu must spell it the
-	 * way the endpoint does.
-	 */
-	function effortLabel(id?: any) {
-		return id === 'xhigh' ? 'XHigh' : String(id).charAt(0).toUpperCase() + String(id).slice(1);
-	}
 
 	/** One line about a rung. Known words get a sentence; an unknown word says what it is. */
 	const EFFORT_NOTES = {
@@ -291,10 +379,6 @@ declare global {
 	function effortNote(id?: any) {
 		return EFFORT_NOTES[id] || "the provider's own level";
 	}
-
-	// The fallback ladder, used only when a model published no facts: these are the words this
-	// build knows, which is all we can honestly offer without a catalog entry.
-	const EFFORT_FALLBACK = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 	// The window the model is treated as having. Auto takes the model's own, which is the only setting
 	// that stays right when the model changes; the rest override it for a model whose window is not what
@@ -310,14 +394,14 @@ declare global {
 
 	const modelPill: any = setupPill('model', (value?: any) => {
 		if (value && typeof value === 'object') {
-			post(value);
+			post({ ...value, sessionId: state?.sessionId ?? null });
 		} else {
 			// The card's build default follows the pick at once; the next host state confirms it.
 			if (state && typeof value === 'string') {
 				state.model = value;
 			}
 			syncPlanCards();
-			post({ type: 'setModel', model: value });
+			post({ type: 'setModel', model: value, sessionId: state?.sessionId ?? null });
 		}
 	});
 
@@ -337,6 +421,19 @@ declare global {
 	// Hovering Reasoning / Context / Model expands the choices in a flyout on the right.
 	const modelFlyout = document.createElement('div');
 	modelFlyout.className = 'pill-menu pill-flyout';
+	modelFlyout.id = 'model-submenu';
+	modelFlyout.addEventListener('keydown', (event) => {
+		if (event.isComposing || event.defaultPrevented || event.target instanceof HTMLInputElement) {
+			return;
+		}
+		if (event.key === 'ArrowLeft') {
+			event.preventDefault();
+			backFromFlyout();
+		} else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+			event.preventDefault();
+			focusChoice(modelFlyout, event.key);
+		}
+	});
 	modelFlyout.hidden = true;
 	document.body.append(modelFlyout);
 	let flyoutPage = '';
@@ -442,21 +539,49 @@ declare global {
 		}
 	}
 
-	function placeFlyout(row?: any) {
+	// The second level sits alongside its parent when both fit. In a sidebar it replaces the
+	// first level and exposes an explicit Back button instead of obscuring half the choices.
+	function fitsBesideModelMenu() {
+		const bounds = modelPill.menu.getBoundingClientRect();
+		return Math.max(window.innerWidth - bounds.right, bounds.left) >= 234;
+	}
+
+	function backFromFlyout() {
+		const row = modelPill.menu.querySelector('[data-page="' + flyoutPage + '"]');
+		hideFlyout(true);
+		(row || modelPill.trigger).focus({ preventScroll: true });
+	}
+
+	function placeFlyout(row: HTMLElement) {
 		const menu = modelPill.menu.getBoundingClientRect();
-		const rect = row.getBoundingClientRect();
-		const width = modelFlyout.offsetWidth;
-		const height = modelFlyout.offsetHeight;
-		let left = menu.right + 6;
-		if (left + width > window.innerWidth - 8) {
-			left = Math.max(8, window.innerWidth - 8 - width);
+		const stacked = !fitsBesideModelMenu();
+		modelPill.menu.classList.toggle('is-covered', stacked);
+		modelFlyout.classList.toggle('is-stacked', stacked);
+		let back = modelFlyout.querySelector<HTMLButtonElement>('.pill-back');
+		if (stacked && !back) {
+			back = document.createElement('button');
+			back.type = 'button';
+			back.className = 'pill-back';
+			back.addEventListener('click', backFromFlyout);
+			modelFlyout.prepend(back);
 		}
-		// Align with the row, but never reach past the menu's bottom — a flyout that
-		// is taller than the rest of the menu grows upward instead.
-		let top = Math.min(rect.top - 4, menu.bottom - height);
-		top = Math.max(8, Math.min(top, window.innerHeight - 8 - height));
-		modelFlyout.style.left = left + 'px';
-		modelFlyout.style.top = top + 'px';
+		if (back) {
+			back.hidden = !stacked;
+			back.textContent = '‹ Back · ' + row.querySelector('.pill-choice-label').textContent;
+		}
+		if (stacked) {
+			modelFlyout.style.width = '';
+			placePopup(modelFlyout, modelPill.trigger);
+			return;
+		}
+		const right = window.innerWidth - menu.right >= menu.left;
+		const space = (right ? window.innerWidth - menu.right : menu.left) - 14;
+		const width = Math.min(space, 340);
+		modelFlyout.style.width = width + 'px';
+		modelFlyout.style.left = (right ? menu.right + 6 : menu.left - width - 6) + 'px';
+		modelFlyout.style.maxHeight = '';
+		const top = Math.min(row.getBoundingClientRect().top - 4, menu.bottom - modelFlyout.offsetHeight);
+		modelFlyout.style.top = Math.max(8, Math.min(top, window.innerHeight - 8 - modelFlyout.offsetHeight)) + 'px';
 	}
 
 	/** Every whitespace token must appear in the label, id or hint: "deepseek flash" works. */
@@ -515,8 +640,7 @@ declare global {
 				}
 				renderModelList();
 			} else {
-				hideFlyout(true);
-				modelPill.trigger.focus();
+				backFromFlyout();
 			}
 		}
 	}
@@ -550,8 +674,7 @@ declare global {
 				}
 			} else if (event.key === 'Escape') {
 				event.preventDefault();
-				hideFlyout(true);
-				modelPill.trigger.focus();
+				backFromFlyout();
 			}
 		});
 		modelFlyout.append(modelSearch, modelList);
@@ -620,7 +743,7 @@ declare global {
 		// The way out when nothing is configured yet: the wizard writes the provider and its key.
 		modelList.append(
 			choiceRow(
-				{ id: '__configure', label: '⚙ Configure a provider…', description: 'add an OpenAI-compatible endpoint' },
+				{ id: '__configure', label: '⚙ Configure a provider…', description: 'choose a host, provider and endpoint' },
 				'',
 				() => modelPill.send({ type: 'configureModel' }),
 				modelPill,
@@ -651,6 +774,9 @@ declare global {
 		clearTimeout(flyoutHideTimer);
 		hideTip();
 		flyoutPage = page;
+		for (const item of modelPill.menu.querySelectorAll('[data-page]')) {
+			item.setAttribute('aria-expanded', String(item === row));
+		}
 		fillFlyout(page);
 		modelFlyout.hidden = false;
 		placeFlyout(row);
@@ -659,16 +785,25 @@ declare global {
 			if (input) {
 				input.focus();
 			}
+		} else if (focusSearch) {
+			const selected = modelFlyout.querySelector<HTMLButtonElement>('button.is-on:not(:disabled), button.pill-choice:not(:disabled)');
+			selected?.focus();
 		}
 	}
 
 	function scheduleFlyout(page?: any, row?: any) {
+		if (!fitsBesideModelMenu()) {
+			return;
+		}
 		clearTimeout(flyoutHideTimer);
 		clearTimeout(flyoutShowTimer);
 		flyoutShowTimer = setTimeout(() => showFlyout(page, row), 80);
 	}
 
 	function scheduleHideFlyout(delay: any = 180) {
+		if (modelPill.menu.classList.contains('is-covered')) {
+			return;
+		}
 		clearTimeout(flyoutShowTimer);
 		clearTimeout(flyoutHideTimer);
 		flyoutHideTimer = setTimeout(hideFlyout, delay);
@@ -688,6 +823,10 @@ declare global {
 		modelList = null;
 		modelFlyout.hidden = true;
 		modelFlyout.innerHTML = '';
+		modelPill.menu.classList.remove('is-covered');
+		for (const row of modelPill.menu.querySelectorAll('[data-page]')) {
+			row.setAttribute('aria-expanded', 'false');
+		}
 	}
 
 	modelPill.menu.addEventListener('mouseleave', (event?: any) => {
@@ -736,6 +875,7 @@ declare global {
 			// setting that stays open for the next one.
 			hideFlyout(true);
 			closeMenu(entry);
+			entry.trigger.focus({ preventScroll: true });
 			pick(item.id);
 		});
 		return row;
@@ -745,6 +885,15 @@ declare global {
 		const row = document.createElement('button');
 		row.type = 'button';
 		row.className = 'pill-choice pill-choice-section';
+		row.dataset.page = page;
+		row.setAttribute('aria-expanded', String(flyoutPage === page));
+		row.setAttribute('aria-controls', 'model-submenu');
+		row.addEventListener('keydown', (event) => {
+			if (event.key === 'ArrowRight') {
+				event.preventDefault();
+				showFlyout(page, row, true);
+			}
+		});
 		row.innerHTML =
 			'<span class="pill-choice-label">' +
 			esc(label) +
@@ -753,43 +902,21 @@ declare global {
 			'</span><span class="pill-choice-arrow">›</span>';
 		row.addEventListener('mouseenter', () => scheduleFlyout(page, row));
 		row.addEventListener('click', () => {
-			if (flyoutPage === page && !modelFlyout.hidden) {
-				hideFlyout(true);
-			} else {
-				showFlyout(page, row, page === 'model');
-			}
+			showFlyout(page, row, true);
 		});
 		return row;
 	}
 
-	/**
-	 * The rungs this model offers, spelled the way the endpoint spells them. `Auto` is always a
-	 * choice and `Off` only appears where thinking can actually be turned off; the levels are the
-	 * model's own ladder, so a pick can never name a rung nobody accepts. With no facts, the
-	 * fallback is the words this build knows — and it says as much.
-	 */
 	function reasoningItems() {
-		const thinking = modelState.thinking;
-		const auto = {
-			id: 'auto',
-			label: 'Auto',
-			// The endpoint names the rung it runs when nobody picks; saying it is cheaper than guessing.
-			description: thinking && thinking.defaultEffort ? `the model's own default (${effortLabel(thinking.defaultEffort)})` : 'use the provider default',
-		};
-		const off = { id: 'none', label: 'Off', description: 'answer without extra thinking, where the model allows it' };
-		const rungs = (thinking && thinking.efforts && thinking.efforts.length ? thinking.efforts : EFFORT_FALLBACK).map((id?: any) => ({
-			id,
-			label: effortLabel(id),
-			description: effortNote(id),
-		}));
-		return thinking && !thinking.canDisable ? [auto, ...rungs] : [auto, off, ...rungs];
+		const options = effortOptions(modelState.thinking);
+		const auto = { id: 'auto', label: 'Auto', description: options.provider + ' ' + options.hint };
+		const off = { id: 'none', label: 'Off', description: 'Answer without extra thinking' };
+		const rungs = options.levels.map((id) => ({ id, label: effortLabel(id), description: effortNote(id) }));
+		return options.canDisable ? [auto, off, ...rungs] : [auto, ...rungs];
 	}
 
-	/** The Reasoning value, plus the rung the endpoint actually runs when the pick was trimmed. */
 	function reasoningValue() {
-		const label = effortLabel(modelState.reasoningEffort);
-		const resolved = modelState.reasoningEffortResolved;
-		return resolved && resolved !== modelState.reasoningEffort && resolved !== 'auto' ? label + ' → ' + effortLabel(resolved) : label;
+		return effortValue(modelState.reasoningEffort, modelState.reasoningEffortResolved);
 	}
 
 	function renderModelMenu() {
@@ -798,6 +925,16 @@ declare global {
 		menu.append(flyoutRow('reasoning', 'Reasoning', reasoningValue()));
 		menu.append(flyoutRow('context', 'Context window', formatLimit(modelState.contextWindow)));
 		menu.append(flyoutRow('model', 'Model', modelState.modelLabel));
+		const defaults = document.createElement('button');
+		defaults.type = 'button';
+		defaults.className = 'pill-choice';
+		defaults.textContent = 'Manage defaults…';
+		defaults.onclick = () => {
+			closeMenu(modelPill);
+			modelPill.trigger.focus({ preventScroll: true });
+			post({ type: 'openSettings', tab: 'models', field: 'model', sessionId: state?.sessionId ?? null });
+		};
+		menu.append(defaults);
 		const note = document.createElement('div');
 		note.className = 'pill-flyout-note';
 		note.textContent = 'These picks apply only to this chat.';
@@ -808,17 +945,12 @@ declare global {
 		// The pill reads out the two things the menu picks at a glance: which model, and how hard
 		// it is asked to think. The effort is secondary, so it is dimmed rather than merged into
 		// the model name.
-		const effort = effortLabel(modelState.reasoningEffort);
-		const resolved = modelState.reasoningEffortResolved;
-		// A trimmed pick says so on the pill, not only inside the menu.
-		const shown =
-			resolved && resolved !== modelState.reasoningEffort && resolved !== 'auto'
-				? effort + ' → ' + effortLabel(resolved)
-				: effort;
+		const shown = reasoningValue();
 		modelPill.trigger.querySelector('.pill-label').innerHTML =
 			esc(modelState.modelLabel) + '<span class="pill-effort">· ' + esc(shown) + '</span>';
 		modelPill.trigger.dataset.tip =
 			'Model — the model for new turns\nCurrent: ' + modelState.modelLabel + ' · Reasoning: ' + shown;
+		modelPill.trigger.setAttribute('aria-label', modelPill.trigger.dataset.tip);
 		if (!modelPill.menu.hidden) {
 			renderModelMenu();
 		}
@@ -844,6 +976,7 @@ declare global {
 	/** A stop was requested and the host has not settled the turn yet. */
 	let stopping = false;
 	let pinned = true;
+	const pendingCards = new Map<string, HTMLElement>();
 	/** Tool step per call id, so a result can be written back into the step that asked for it. */
 	const toolCards = new Map();
 	/** Explicit per-card open state by call id, so a redraw or a settled step keeps it. */
@@ -851,6 +984,7 @@ declare global {
 	/** The subagent conversation requested or on screen, if any. */
 	let subagentView: any = null;
 	let subagentWanted: any = null;
+	let subagentOpener: HTMLButtonElement | null = null;
 	/** Tool cards opened in the overlay, so a step update does not fold them again. */
 	const subagentOpen = new Map();
 	/** The overlay always renders the full work process, whatever the chat's display form is. */
@@ -938,15 +1072,53 @@ declare global {
 		paintJump();
 	}
 
-	/** The way back: shown exactly when the transcript has stopped following the end. */
+	function decisionLabel(approvals: number, questions: number) {
+		return [
+			approvals ? approvals + (approvals === 1 ? ' approval' : ' approvals') : '',
+			questions ? questions + (questions === 1 ? ' question' : ' questions') : '',
+		].filter(Boolean).join(' · ');
+	}
+
+	/** Reuse the way back to the transcript. An incoming decision never steals focus or scrolls
+	 * a reader away from older output. Very tall cards can begin above even a pinned viewport. */
 	function paintJump() {
-		jumpButton.hidden = pinned;
+		if (!pendingCards.size && !jumpButton.classList.contains('has-decision')) {
+			const announcement = $('decision-status');
+			if (announcement?.textContent) {
+				announcement.textContent = '';
+			}
+			jumpButton.hidden = pinned;
+			return;
+		}
+		const cards = [...pendingCards.values()].filter((card) => card.isConnected);
+		const approvals = cards.filter((card) => card.classList.contains('approval')).length;
+		const label = decisionLabel(approvals, cards.length - approvals);
+		const announcement = $('decision-status');
+		if (announcement && announcement.textContent !== label) {
+			announcement.textContent = label;
+		}
+		const bounds = messagesEl.getBoundingClientRect();
+		const target = cards.find((card) => {
+			const rect = card.getBoundingClientRect();
+			return rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1;
+		});
+		const above = target && target.getBoundingClientRect().top < bounds.top - 1;
+		const offscreen = Boolean(target);
+		jumpButton.dataset.decision = target?.dataset.id || '';
+		const text = offscreen ? (above ? '↑ ' : '↓ ') + label : '↓ Latest';
+		jumpButton.classList.toggle('has-decision', offscreen);
+		if (jumpButton.textContent !== text) {
+			jumpButton.textContent = text;
+			jumpButton.dataset.tip = offscreen ? 'Jump to the pending decision' : 'Jump to the newest message';
+		}
+		jumpButton.hidden = pinned && !offscreen;
 	}
 
 	messagesEl.addEventListener('scroll', () => {
 		if (planMenuState) {
 			closePlanMenu(false);
 		}
+		closeToolMenus();
 		const top = messagesEl.scrollTop;
 		if (requestedTop >= 0 && Math.abs(top - requestedTop) <= 1) {
 			requestedTop = -1;
@@ -963,7 +1135,10 @@ declare global {
 	// The footer (todos, the changes panel) and the panel's own size take room from the transcript
 	// without scrolling it: a reader at the end keeps seeing the end.
 	if (typeof ResizeObserver === 'function') {
-		const follow = new ResizeObserver(() => scroll());
+		const follow = new ResizeObserver(() => {
+			scroll();
+			positionMenus();
+		});
 		follow.observe(messagesEl);
 		const footerEl = document.querySelector('footer');
 		if (footerEl) {
@@ -1338,6 +1513,8 @@ declare global {
 	let pageInfo = { firstTurnIndex: undefined, totalTurns: 0, hasMore: false };
 	/** An impersonation is being written into the composer rather than into a turn of the chat. */
 	let draft = false;
+	let impersonation: string | undefined;
+	let writingDraft = false;
 	/** The open prompt editor's restore function, if one is open. */
 	let editing: any = null;
 
@@ -1659,9 +1836,19 @@ declare global {
 		return steps.length ? steps[steps.length - 1].text : '';
 	}
 
-	/** A turn's process is its thoughts and ordinary tool calls; plan cards are output, not process. */
+	const TOOL_STATUS_LABELS = { ok: 'Done', error: 'Failed', running: 'Running', denied: 'Denied', stopped: 'Stopped' };
+
+	/** Plan cards, background tasks and calls needing attention stay beside the answer. */
 	function turnHasProcess(turn?: any) {
-		return (turn.steps || []).some((step?: any) => step.kind === 'thought' || (step.kind === 'tool' && !step.plan));
+		return (turn.steps || []).some(foldableStep);
+	}
+
+	function processSummary(turn?: any) {
+		const tools = turnTools(turn);
+		const seconds = turn.startedAt && turn.endedAt ? Math.max(0, Math.round((turn.endedAt - turn.startedAt) / 1000)) : 0;
+		return ['Process', tools ? tools + (tools === 1 ? ' tool' : ' tools') : '', seconds ? seconds + 's' : '']
+			.filter(Boolean)
+			.join(' · ');
 	}
 
 	/** A turn with prose has an answer to keep visible when its process folds away. */
@@ -1717,7 +1904,7 @@ declare global {
 		return button;
 	}
 
-	/** Paints the turn class, the footer action and the in-flow anchor from one decision. */
+	/** Keep one stable in-flow control for both the summary and the fold action. */
 	function applyProcessState(turn?: any) {
 		if (!turn || !turn._root || !turn._steps) {
 			return;
@@ -1725,14 +1912,14 @@ declare global {
 		const canFold = processActionVisible(turn, Boolean(live && live.turn === turn));
 		const hidden = canFold && processHidden(turn);
 		turn._root.classList.toggle('process-hidden', hidden);
-		// The footer toggle is permanent for a settled process; its label and ARIA state follow.
-		const button = turn._foot && turn._foot.querySelector('[data-act="process"]');
-		if (button) {
-			const tip = hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls';
-			button.textContent = hidden ? 'Show process' : 'Hide process';
-			button.setAttribute('aria-expanded', String(!hidden));
-			button.setAttribute('aria-label', tip);
-			button.dataset.tip = tip;
+		if (turn.stopped) {
+			for (const card of turn._steps.querySelectorAll('.tool-card[data-status="running"]')) {
+				card.dataset.status = 'stopped';
+				const label = card.querySelector('.tool-status');
+				if (label) {
+					label.textContent = TOOL_STATUS_LABELS.stopped;
+				}
+			}
 		}
 		if (!turn._anchor) {
 			return;
@@ -1740,16 +1927,31 @@ declare global {
 		turn._anchor.hidden = !canFold;
 		if (!canFold) {
 			turn._anchor.remove();
+			turn._processSettings?.remove();
 			return;
 		}
 		const tip = hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls';
 		turn._anchor.setAttribute('aria-expanded', String(!hidden));
-		turn._anchor.setAttribute('aria-label', tip);
+		const summary = processSummary(turn);
+		turn._anchor.setAttribute('aria-label', summary + '. ' + tip);
 		turn._anchor.dataset.tip = tip;
-		turn._anchor.innerHTML = (hidden ? ICONS.chevronRight : ICONS.chevron) + '<span>Process</span>';
+		turn._anchor.innerHTML = (hidden ? ICONS.chevronRight : ICONS.chevron) + '<span>' + esc(summary) + '</span>';
 		// renderSteps() clears the step column on a redraw. The Process title is always the first
 		// row of that column, above every thought and tool call, folded or open.
 		turn._steps.prepend(turn._anchor);
+		if (!turn._processSettings) {
+			const settings = document.createElement('button');
+			settings.type = 'button';
+			settings.className = 'process-settings';
+			settings.dataset.tip = 'Adjust conversation display for all chats';
+			settings.setAttribute('aria-label', settings.dataset.tip);
+			settings.textContent = '⚙';
+			settings.addEventListener('click', () =>
+				post({ type: 'openSettings', tab: 'ui', field: 'display', sessionId: state?.sessionId ?? null }),
+			);
+			turn._processSettings = settings;
+		}
+		turn._anchor.after(turn._processSettings);
 	}
 
 	function toggleProcess(turn?: any) {
@@ -2491,6 +2693,64 @@ declare global {
 		return { views, pending };
 	}
 
+	/** Describe the stored result, including failures and limits, without reading today's file. */
+	function referenceDescription(parts: any[], turn?: any) {
+		const notes: string[] = [];
+		const part = parts.find((item) => item.form !== 'error' && item.form !== 'note');
+		if (part) {
+			const range = part.source?.range;
+			const lines = range?.unit === 'line' ? ' · Lines ' + range.start + '–' + range.end : '';
+			if (part.form === 'source') {
+				notes.push('Path and file metadata only. No contents attached.');
+			} else if (part.form === 'folder') {
+				notes.push('Folder overview');
+			} else if (part.kind === 'image') {
+				notes.push('Image attachment');
+			} else if (part.kind === 'document') {
+				notes.push(part.textUnavailable ? 'PDF text unavailable' : 'PDF document');
+			} else {
+				notes.push((part.form === 'symbol' ? 'Symbol snapshot' : lines ? 'Snapshot of selected lines' : 'File snapshot') + lines);
+			}
+			const clipped = parts.some((item) => {
+				const requested = item.source?.request?.range;
+				const actual = item.source?.range;
+				return (item.referenceTruncated ?? item.truncated) ||
+					(requested && actual?.unit === 'line' && (requested.start < actual.start || requested.end > actual.end));
+			});
+			if (clipped) {
+				notes.push('Only part of the requested content was included.');
+			} else if (parts.some((item) => item.previewTruncated)) {
+				notes.push('Preview shortened.');
+			}
+			// The persisted time is the user message's time, not a file modification timestamp.
+			if (messageTime(turn?.startedAt)) {
+				notes.push('Saved with message ' + new Date(turn.startedAt).toLocaleString());
+			}
+		}
+		const issue = parts.find((item) => item.form === 'error' || item.form === 'note');
+		if (issue) {
+			notes.push(issue.form === 'error' ? 'Could not read this reference.' : 'Omitted from the prompt.');
+			if (issue.text) {
+				notes.push(String(issue.text).slice(0, 260));
+			}
+		}
+		return notes.join(' · ');
+	}
+
+	/** Even an omitted pick stays reachable by Tab. Only a real editor target is a link. */
+	function describeReference(node: HTMLElement, description: string, preview = '') {
+		const link = !!node.dataset.refPath;
+		const detail = link ? description + ' · Open in the editor' : description;
+		node.tabIndex = 0;
+		node.setAttribute('role', link ? 'link' : 'note');
+		node.setAttribute('aria-label', node.textContent + ' · ' + detail);
+		const excerpt = preview.trim().replace(/\s+/g, ' ');
+		node.dataset.tip = detail + (excerpt ? '\n' + (excerpt.length > 150 ? excerpt.slice(0, 150) + '…' : excerpt) : '');
+		if (tipFor === node) {
+			showTip(node);
+		}
+	}
+
 	/** One chip: a pick opens the first text file or symbol it resolved; a paste opens its block. */
 	function referenceChip(view?: any, turn?: any) {
 		const parts = view.parts;
@@ -2547,7 +2807,9 @@ declare global {
 			chip.setAttribute('role', 'link');
 		}
 		const preview = typeof first.text === 'string' ? first.text.slice(0, 2_000) : '';
-		if (preview) {
+		if (view.request || first.origin === 'reference') {
+			describeReference(chip, referenceDescription(parts, turn), target ? preview : '');
+		} else if (preview) {
 			chip.title = target
 				? 'Open in the editor\n\n' + preview
 				: canPaste
@@ -2562,11 +2824,12 @@ declare global {
 	}
 
 	/** A pick whose parts have not landed yet, with no pill of its own: its chip names what is read. */
-	function pendingChip(entry?: any) {
+	function pendingChip(entry?: any, turn?: any) {
 		const chip = document.createElement('span');
-		chip.className = 'ref pending';
+		const pending = live?.turn === turn || turn.live === true;
+		chip.className = pending ? 'ref pending' : 'ref';
 		chip.textContent = referenceGlyph(entry.reference) + entry.notation;
-		chip.title = 'Reading ' + entry.reference.path + '…';
+		describeReference(chip, pending ? 'Reading this reference…' : 'No snapshot recorded.');
 		return chip;
 	}
 
@@ -2594,14 +2857,15 @@ declare global {
 				groups.set(key, [part]);
 			}
 		}
-		const liveTurn = Boolean(live && live.turn === turn);
+		const liveTurn = live?.turn === turn || turn.live === true;
 		for (const pill of pills) {
 			const parts = groups.get(pill.dataset.refKey || '') || [];
 			if (!parts.length) {
 				// The pick's own path (written with the pill) still opens; only its state is pending.
-				pill.classList.toggle('pending', liveTurn);
+				const skill = pill.dataset.refKind === 'skill';
+				pill.classList.toggle('pending', liveTurn && !skill);
 				pill.classList.remove('error', 'omitted');
-				pill.title = liveTurn ? 'Reading this reference…' : pill.dataset.refPath || pill.textContent || '';
+				describeReference(pill, skill ? 'Skill' : liveTurn ? 'Reading this reference…' : 'No snapshot recorded.');
 				continue;
 			}
 			const failed = parts.every((part?: any) => part.form === 'error');
@@ -2628,22 +2892,12 @@ declare global {
 					delete pill.dataset.refStart;
 					delete pill.dataset.refEnd;
 				}
-				pill.tabIndex = 0;
-				pill.setAttribute('role', 'link');
-				const preview = typeof target.text === 'string' ? target.text.slice(0, 2_000) : '';
-				pill.title = preview ? 'Open in the editor\n\n' + preview : 'Open in the editor';
 			} else {
 				delete pill.dataset.refPath;
 				delete pill.dataset.refStart;
 				delete pill.dataset.refEnd;
-				pill.removeAttribute('tabindex');
-				pill.removeAttribute('role');
-				pill.title = failed
-					? 'This reference could not be read'
-					: omitted
-						? 'This reference was left out of the prompt'
-						: pill.textContent || '';
 			}
+			describeReference(pill, referenceDescription(parts, turn), target?.text?.slice(0, 2_000));
 		}
 	}
 
@@ -2667,7 +2921,7 @@ declare global {
 			box.appendChild(referenceChip(view, turn));
 		}
 		for (const entry of pending) {
-			box.appendChild(pendingChip(entry));
+			box.appendChild(pendingChip(entry, turn));
 		}
 		turn._bubble.appendChild(box);
 	}
@@ -2902,6 +3156,7 @@ declare global {
 			text.textContent = label;
 		}
 		trigger.dataset.tip = tip;
+		trigger.setAttribute('aria-label', tip);
 		trigger.classList.toggle('is-warning', Boolean(warning));
 	}
 
@@ -2935,6 +3190,7 @@ declare global {
 			build.disabled = Boolean(blocked);
 			build.dataset.tip =
 				blocked || 'Implement ' + step.plan.name + ' with ' + modelLabel + ' in ' + modeLabel + ' mode';
+			build.setAttribute('aria-label', 'Build plan · ' + build.dataset.tip);
 		}
 	}
 
@@ -3180,6 +3436,9 @@ declare global {
 	}
 
 	window.addEventListener('resize', () => {
+		hideTip();
+		closeToolMenus();
+		positionMenus();
 		if (planMenuState) {
 			closePlanMenu(false);
 		}
@@ -3190,11 +3449,21 @@ declare global {
 		const parsed = toolArgs(step);
 		const shell = SHELL_TOOL.test(step.name || '');
 		const command = shellCommandOf(step);
-		const failed = step.status === 'error' || /^Error:/.test(step.result || '');
-		const state = step.result === undefined ? 'running' : failed ? 'error' : 'ok';
-		const title = shell ? oneLine(shellDescriptionOf(step), 120) || humanToolName(step.name) : humanToolName(step.name);
-		const summary = shell ? shellUtilities(command) || oneLine(command, 100) : argSummary(step, parsed);
+		const state = toolOutcome(step);
+		const path = fileArgument(parsed);
+		const filename = path?.split(/[\\/]/).filter(Boolean).pop();
+		const action = shell ? oneLine(shellDescriptionOf(step), 120) || humanToolName(step.name) : humanToolName(step.name);
+		const title = filename ? action + ' · ' + filename : action;
+		const summary = shell ? shellUtilities(command) || oneLine(command, 100) : path || argSummary(step, parsed);
 		return { parsed, shell, command, state, title, summary };
+	}
+
+	function fileArgument(parsed?: any): string | undefined {
+		for (const value of [parsed?.path, parsed?.file_path, parsed?.file]) {
+			if (typeof value === 'string' && value.trim()) {
+				return value;
+			}
+		}
 	}
 
 	/** The copy menu shared by the first draw and an in-place update. */
@@ -3216,6 +3485,26 @@ declare global {
 		menu.className = 'tool-menu';
 		menu.setAttribute('role', 'menu');
 		menu.hidden = true;
+		menu.addEventListener('keydown', (event) => {
+			if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+				return;
+			}
+			const choices = [...menu.querySelectorAll('button')];
+			const current = choices.findIndex((item) => item === document.activeElement);
+			const next = event.key === 'Home' ? 0 : event.key === 'End' ? choices.length - 1 :
+				(current + choices.length + (event.key === 'ArrowDown' ? 1 : -1)) % choices.length;
+			event.preventDefault();
+			choices[next]?.focus();
+		});
+		const path = fileArgument(toolArgs(step));
+		if (path && !command) {
+			const copy = document.createElement('button');
+			copy.type = 'button';
+			copy.setAttribute('role', 'menuitem');
+			copy.dataset.copy = 'path';
+			copy.textContent = 'Copy path';
+			menu.appendChild(copy);
+		}
 		if (inputText) {
 			const copy = document.createElement('button');
 			copy.type = 'button';
@@ -3264,6 +3553,7 @@ declare global {
 		const card = document.createElement('div');
 		card.className = 'tool-card';
 		card.dataset.status = state;
+		card.classList.toggle('process-step', foldableStep(step));
 		if (step.name) {
 			card.dataset.tool = step.name;
 		}
@@ -3304,6 +3594,7 @@ declare global {
 			'</span>' +
 			(summary ? '<span class="tool-summary">' + esc(summary) + '</span>' : '') +
 			(openSubagent || delegationHtml) +
+			'<span class="tool-status">' + TOOL_STATUS_LABELS[state] + '</span>' +
 			'<span class="timer tool-time"></span></span>' +
 			(preview ? '<span class="tool-preview"></span>' : '');
 		if (preview) {
@@ -3406,9 +3697,14 @@ declare global {
 		}
 		const { parsed, command, state, title, summary } = toolCardParts(step);
 		card.dataset.status = state;
+		card.classList.toggle('process-step', foldableStep(step));
 		const head = details.querySelector('.tool-head');
 		if (!head) {
 			return false;
+		}
+		const statusEl = head.querySelector('.tool-status');
+		if (statusEl) {
+			statusEl.textContent = TOOL_STATUS_LABELS[state];
 		}
 		const titleEl = head.querySelector('.tool-title');
 		if (titleEl) {
@@ -3710,7 +4006,9 @@ declare global {
 	 * text it was created with — the whole thought lost because a tool call followed immediately.
 	 */
 	function flushOpen() {
-		paint(true);
+		if (live?.frame !== undefined || live?.markdownTimer !== undefined) {
+			paint(true);
+		}
 	}
 
 	function appendStep(turn?: any, step?: any, busy?: any) {
@@ -3769,6 +4067,7 @@ declare global {
 
 	/** The turn's dated footer: how long it worked, how many tools it used, what it offers. */
 	function renderFoot(turn?: any) {
+		const sessionId = state?.sessionId ?? null;
 		const foot = turn._foot;
 		if (!foot) {
 			return;
@@ -3782,17 +4081,18 @@ declare global {
 		meta.className = 'foot-meta';
 		if (busy) {
 			meta.textContent = workingLabel(turn);
-		} else {
+		} else if (turn.stopped) {
+			meta.textContent = 'Stopped';
+		} else if (!processActionVisible(turn, busy)) {
 			const tools = turnTools(turn);
 			const seconds = turn.startedAt && turn.endedAt ? Math.max(0, Math.round((turn.endedAt - turn.startedAt) / 1000)) : 0;
-			meta.textContent = [
-				turn.stopped ? 'Stopped' : seconds >= 1 ? 'Worked for ' + seconds + 's' : 'Worked',
-				tools ? tools + (tools === 1 ? ' tool' : ' tools') : '',
-			]
+			meta.textContent = [tools ? tools + (tools === 1 ? ' tool' : ' tools') : '', seconds ? seconds + 's' : '']
 				.filter(Boolean)
 				.join(' · ');
 		}
-		foot.appendChild(meta);
+		if (meta.textContent) {
+			foot.appendChild(meta);
+		}
 		// The reply's completion time; a running turn has no endedAt yet and keeps only Working…
 		if (!busy) {
 			const replied = messageTimeEl(turn.endedAt || turn.startedAt, 'Replied at');
@@ -3812,7 +4112,7 @@ declare global {
 				control.textContent = label;
 				control.disabled = disabled;
 				control.dataset.tip = tip;
-				control.addEventListener('click', () => post({ type: 'setSwipe', turn: turn.index, index: shown + delta }));
+				control.addEventListener('click', () => post({ type: 'setSwipe', sessionId, turn: turn.index, index: shown + delta }));
 				return control;
 			};
 			const count = document.createElement('span');
@@ -3835,24 +4135,15 @@ declare global {
 					? 'Wait for this turn to finish before forking from it'
 					: 'Fork chat from here — this turn and everything before it, as a new chat',
 				disabled: busy,
-				run: () => post({ type: 'fork', turn: turn.index }),
+				run: () => post({ type: 'fork', sessionId, turn: turn.index }),
 			},
 			{
 				key: 'again',
 				icon: 'again',
 				tip: 'Regenerate — run the last prompt again',
-				run: () => post({ type: 'regenerate', turn: turn.index }),
+				run: () => post({ type: 'regenerate', sessionId, turn: turn.index }),
 			},
 		];
-		if (processActionVisible(turn, busy)) {
-			const hidden = processHidden(turn);
-			actions.unshift({
-				key: 'process',
-				label: hidden ? 'Show process' : 'Hide process',
-				tip: hidden ? 'Show this turn’s thinking and tool calls' : 'Hide this turn’s thinking and tool calls',
-				run: () => toggleProcess(turn),
-			});
-		}
 		foot.appendChild(actionRow(actions));
 		applyProcessState(turn);
 	}
@@ -3957,6 +4248,7 @@ declare global {
 	 * the footer count says that before anything is sent; the host asks separately about files.
 	 */
 	function beginEdit(turn?: any) {
+		const sessionId = state?.sessionId ?? null;
 		if (deleteMode || running || (state && state.suspended) || turn.command || turn.notice || !turnHasPrompt(turn) || !window.__comonadComposer) {
 			return;
 		}
@@ -4048,7 +4340,7 @@ declare global {
 			const referenceSpans = legacy ? undefined : editComposer.getSpans();
 			editing = null;
 			restore();
-			post({ type: 'editPrompt', turn: turn.index, text, restoreFiles, references, referenceSpans });
+			post({ type: 'editPrompt', turn: turn.index, text, restoreFiles, references, referenceSpans, sessionId });
 			composer.focus();
 		}
 
@@ -4085,7 +4377,7 @@ declare global {
 			label.dataset.tip = 'Files the agent wrote since this prompt go back to their earlier content. Shell changes are not tracked.';
 			restoreBox = document.createElement('input');
 			restoreBox.type = 'checkbox';
-			label.append(restoreBox, document.createTextNode(' Restore files too'));
+			label.append(restoreBox, document.createTextNode(' Restore tracked files too (excludes shell changes)'));
 			bar.appendChild(label);
 		}
 
@@ -4149,12 +4441,12 @@ declare global {
 			}
 			return;
 		}
-		if (running || submitting) {
+		if (running || owner.pending) {
 			addNotice('A turn is still running in this chat — wait for it to finish or stop it before deleting messages.');
 			return;
 		}
 		if (state && state.suspended) {
-			addNotice('This chat has a suspended tool call. Resume or stop it before deleting messages.');
+			addNotice('Resolve the paused turn before deleting messages.');
 			return;
 		}
 		if (!state || !state.sessionId) {
@@ -4177,6 +4469,7 @@ declare global {
 		closeSubagentView();
 		closeTaskGraphView();
 		deleteMode = {
+			opener: document.activeElement,
 			sessionId: state.sessionId,
 			from: null,
 			at: undefined,
@@ -4252,8 +4545,8 @@ declare global {
 		const count = deleteMode.from === null ? 0 : Math.max(0, totalTurnsNow() - deleteMode.from);
 		deleteHint.textContent =
 			deleteMode.from === null
-				? 'Choose the first message to delete — it and every later turn will be removed.'
-				: 'The selected turn and every later turn will be deleted.';
+				? 'Choose where to delete messages from. Files stay unchanged.'
+				: 'Delete this turn and all later messages. Files stay unchanged.';
 		deleteCount.textContent = count ? count + (count === 1 ? ' turn' : ' turns') : '';
 		deleteConfirm.disabled = !count || deleteMode.busy;
 		deleteConfirm.textContent = deleteMode.busy ? 'Waiting…' : 'Delete…';
@@ -4262,6 +4555,7 @@ declare global {
 	/** Leaves the mode and restores the composer. Idempotent: a repaint may call it twice. */
 	function exitDeleteMode() {
 		const was = Boolean(deleteMode);
+		const opener = deleteMode?.sessionId === state?.sessionId ? deleteMode?.opener : null;
 		deleteMode = null;
 		messagesEl.classList.remove('selecting');
 		editor.classList.remove('deleting');
@@ -4277,7 +4571,9 @@ declare global {
 		for (const root of messagesEl.querySelectorAll('.turn')) {
 			root.classList.remove('selected');
 		}
-		if (was && window.__comonadComposer) {
+		if (opener?.isConnected && opener.matches('button:not(:disabled)') && !opener.closest('[hidden],[inert]')) {
+			opener.focus({ preventScroll: true });
+		} else if (was && window.__comonadComposer) {
 			composer.focus();
 		}
 	}
@@ -4291,14 +4587,70 @@ declare global {
 		post({ type: 'deleteMessages', sessionId: deleteMode.sessionId, turn: deleteMode.from });
 	}
 
+	function modelIssue(): ModelSetup | undefined {
+		if (!state) {
+			return;
+		}
+		if (state.setup) {
+			return state.setup;
+		}
+		// A synchronous connection update can arrive before the credential check finishes.
+		const local = state.localHost;
+		const selected = state.sessionModel || state.model || '';
+		if (selected.startsWith('local/') && local && local.state !== 'ready') {
+			if (local.state === 'connecting') {
+				return { action: 'wait', hint: 'Connecting to Comonad Local…', label: '' };
+			}
+			if (local.state === 'missing' || local.state === 'incompatible') {
+				return { action: 'extension', hint: 'Comonad Local needs to be installed or updated.', label: 'Find extension' };
+			}
+			return { action: 'reconnect', hint: 'Comonad Local is disconnected.', label: 'Reconnect' };
+		}
+		if (state.modelReady === false) {
+			return selected && selected !== 'auto'
+				? { action: 'switch', hint: state.setupHint || 'This model is unavailable.', label: 'Switch model' }
+				: { action: 'configure', hint: state.setupHint || 'Choose a model to start chatting.', label: 'Configure model' };
+		}
+	}
+
+	function fixModel() {
+		const issue = modelIssue();
+		const sessionId = state?.sessionId ?? null;
+		if (!issue) {
+			return;
+		}
+		switch (issue.action) {
+			case 'switch':
+				openMenu(modelPill);
+				showFlyout('model', modelPill.menu.querySelector('[data-page="model"]'), true);
+				break;
+			case 'configure':
+				post({ type: 'configureModel', sessionId });
+				break;
+			case 'local-key':
+				post({ type: 'openLocalModels', id: issue.providerId });
+				break;
+			case 'remote-key':
+			case 'settings':
+				post({ type: 'openSettings', tab: 'models', sessionId, scope: issue.scope, providerId: issue.providerId,
+					field: issue.action === 'remote-key' ? 'pe-set-key' : issue.providerId ? 'pe-base' : 'model' });
+				break;
+			case 'reconnect':
+				post({ type: 'reconnectLocal' });
+				break;
+			case 'extension':
+				post({ type: 'showLocalExtension' });
+				break;
+		}
+	}
+
 	function welcomeHtml() {
 		const workspace = (state && state.workspace) || '';
-		const setup =
-			state && state.modelReady === false
-				? '<div class="welcome-setup"><p>' +
-					esc(state.setupHint || 'Add a provider to start chatting.') +
-					'</p><button type="button" class="primary" data-setup="provider">Add provider</button></div>'
-				: '';
+		const issue = modelIssue();
+		const setup = issue
+			? '<div class="welcome-setup"><p>' + esc(issue.hint) + '</p>' +
+				(issue.label ? '<button type="button" class="primary" data-setup="provider">' + esc(issue.label) + '</button>' : '') + '</div>'
+			: '';
 		return (
 			'<div class="welcome-head"><span class="welcome-mark" aria-hidden="true">◉</span><h2>Comonad</h2></div>' +
 			'<div class="welcome-workspace"><span class="welcome-label">Workspace</span><code>' +
@@ -4316,7 +4668,11 @@ declare global {
 	function refreshWelcome() {
 		const card = messagesEl.querySelector('.msg.welcome');
 		if (card) {
+			const hadFocus = card.contains(document.activeElement);
 			card.innerHTML = welcomeHtml();
+			if (hadFocus) {
+				(card.querySelector('button') || modelPill.trigger).focus({ preventScroll: true });
+			}
 		}
 	}
 
@@ -4397,6 +4753,63 @@ declare global {
 		if (messagesEl.querySelector('.msg.quiet-reply')) {
 			renderQuietReplies(state && state.sessionId);
 		}
+	}
+
+	// Keep the first visible turn, not a transcript or its contents. Both the
+	// timestamp and the index must match after a rewrite, fork or deletion.
+	type ReadingPlace = { index: number; at: number; offset: number };
+	const readingPlaces = new Map<string, ReadingPlace>();
+	let earlierPlace: ReadingPlace | undefined;
+	function rememberReadingPlace() {
+		if (!renderedSession) {
+			return;
+		}
+		readingPlaces.delete(renderedSession);
+		if (pinned || distanceToEnd() < 8) {
+			return;
+		}
+		const first = firstVisibleTurn();
+		const turn = first?._turn;
+		if (Number.isFinite(turn?.index) && Number.isFinite(turn?.at)) {
+			readingPlaces.set(renderedSession, {
+				index: turn.index, at: turn.at,
+				offset: first.getBoundingClientRect().top - messagesEl.getBoundingClientRect().top,
+			});
+		}
+	}
+
+	/** A reader returning to older history can load one page at a time.
+	 * Never fetch the rest of a large transcript just to recover its position. */
+	function restoreReadingPlace(place?: ReadingPlace) {
+		if (!place) {
+			return false;
+		}
+		const original = turns.find(turn => turn.index === place.index && turn.at === place.at);
+		const node = original?._root;
+		const older = !node && pageInfo.hasMore && place.index < pageInfo.firstTurnIndex;
+		earlierPlace = older ? place : undefined;
+		if (older) {
+			const button = messagesEl.querySelector('.load-older button');
+			if (button) {
+				button.textContent = 'Load older messages to resume reading';
+				pinned = false;
+				requestedTop = -1;
+				messagesEl.scrollTop = 0;
+				paintJump();
+				return true;
+			}
+		}
+		if (!node || !node.getClientRects().length) {
+			return false;
+		}
+		const bounds = node.getBoundingClientRect();
+		const viewport = messagesEl.getBoundingClientRect();
+		const offset = Math.min(viewport.height - 16, Math.max(16 - bounds.height, place.offset));
+		requestedTop = -1;
+		messagesEl.scrollTop += bounds.top - viewport.top - offset;
+		pinned = distanceToEnd() < 8;
+		paintJump();
+		return true;
 	}
 
 	function renderLoadOlder() {
@@ -4497,6 +4910,9 @@ declare global {
 			messageEl.classList.add('no-anim');
 		}
 		syncDelegations();
+		if (earlierPlace && restoreReadingPlace(earlierPlace)) {
+			return;
+		}
 		if (pinned) {
 			scroll(true);
 		} else {
@@ -4518,6 +4934,25 @@ declare global {
 	let renderedView = '';
 	let renderedCard = '';
 
+	/** The same transcript boundary can hold a new swipe, a completed tool or a corrected tail. */
+	function sameStepContent(drawn: any[], reported: any[]) {
+		return drawn.length === reported.length && drawn.every((step, index) => {
+			const report = reported[index];
+			if (!report || step.kind !== report.kind || step.id !== report.id) {
+				return false;
+			}
+			if (step.kind === 'tool') {
+				return step.name === report.name && (step.args || '') === (report.args || '') &&
+					step.status === report.status && step.result === report.result && step.subagentId === report.subagentId &&
+					step.plan?.relative === report.plan?.relative && (step.images?.length || 0) === (report.images?.length || 0);
+			}
+			if (step.kind === 'note') {
+				return step.note?.summary === report.note?.summary;
+			}
+			return step.text === report.text;
+		});
+	}
+
 	function reusableTurns(sessionId?: any, list?: any) {
 		if (sessionId !== renderedSession || currentView() !== renderedView || toolCardMode() !== renderedCard) {
 			return false;
@@ -4532,6 +4967,9 @@ declare global {
 			if (!prev || !next || prev.index !== next.index || prev.prompt !== next.prompt || prev.at !== next.at) {
 				return false;
 			}
+			if (prev !== next && (prev.swipeId !== next.swipeId || prev.endedAt !== next.endedAt || !sameStepContent(prev.steps || [], next.steps || []))) {
+				return false;
+			}
 		}
 		return true;
 	}
@@ -4541,6 +4979,10 @@ declare global {
 		// A redraw of the chat the reader is already reading must hold their place. Only a new chat,
 		// a first draw or a reader still at the end follows the newest output.
 		const previousSession = renderedSession;
+		const returning = sessionId !== previousSession ? readingPlaces.get(sessionId) : undefined;
+		if (sessionId !== previousSession) {
+			earlierPlace = undefined;
+		}
 		const followEnd = pinned || sessionId !== previousSession;
 		const oldTop = messagesEl.scrollTop;
 		const anchorTurn = followEnd ? null : firstVisibleTurn();
@@ -4567,12 +5009,18 @@ declare global {
 		if (deleteMode && !keepDelete) {
 			exitDeleteMode();
 		}
-		live = null;
+		const reuse = !live && !runningHere && reusableTurns(sessionId, turns);
+		releaseLive(false);
 		// The editor's own DOM is about to be thrown away: destroy the instance before the redraw.
 		closeEdit();
-		const reuse = !runningHere && reusableTurns(sessionId, turns);
 		if (reuse) {
 			const nodes = [...messagesEl.querySelectorAll(':scope > .turn')];
+			// Reuse the objects those DOM nodes and action closures point at, too. A new array of
+			// payloads alone has no _root or _body for Continue and the next stream to write into.
+			for (let i = 0; i < nodes.length; i++) {
+				const prev = nodes[i]._turn;
+				turns[i] = Object.assign(prev, turns[i], { steps: prev.steps });
+			}
 			for (let i = nodes.length; i < turns.length; i++) {
 				turnEl(turns[i]);
 				renderSteps(turns[i]);
@@ -4612,6 +5060,13 @@ declare global {
 		renderLoadOlder();
 		// Quiet replies are nowhere else: the redraw that just emptied the transcript puts them back.
 		renderQuietReplies(sessionId);
+		if (runningHere && sessionId === previousSession) {
+			for (const card of pendingCards.values()) {
+				if (!card.isConnected && card.dataset.session === sessionId) {
+					mountDecision(card);
+				}
+			}
+		}
 		// The whole transcript is drawn at once on open and on a chat switch: the rise animation
 		// belongs to a message arriving during a turn, not to a replay of what was already there.
 		for (const message of messagesEl.querySelectorAll('.msg')) {
@@ -4619,8 +5074,10 @@ declare global {
 		}
 		syncDelegations();
 		if (followEnd) {
-			pinned = true;
-			scroll(true);
+			if (!restoreReadingPlace(returning)) {
+				pinned = true;
+				scroll(true);
+			}
 		} else {
 			pinned = false;
 			const anchored = anchorIndex === undefined ? null : turns.find((turn?: any) => turn.index === anchorIndex);
@@ -4668,13 +5125,13 @@ declare global {
 		if (!turn) {
 			return;
 		}
-		live = { turn, thought: null, text: null, think: '', pending: false };
+		releaseLive();
+		live = { turn, thought: null, text: null };
 		mapToolCards(turn);
 		const steps = turn.steps || [];
 		const last = steps[steps.length - 1];
 		if (last && last.kind === 'thought' && last._think) {
 			live.thought = last;
-			live.think = last.text || '';
 			if (last._summary) {
 				last._summary.textContent = 'Thinking…';
 			}
@@ -4764,6 +5221,9 @@ declare global {
 			return;
 		}
 		const wasHidden = view.hidden;
+		if (wasHidden && !subagentOpener && document.activeElement instanceof HTMLButtonElement) {
+			subagentOpener = document.activeElement;
+		}
 		view.hidden = false;
 		syncInert();
 		if (wasHidden) {
@@ -4869,10 +5329,16 @@ declare global {
 			view.hidden = true;
 		}
 		syncInert();
-		// Back goes to the map if it is still open underneath, otherwise to the composer.
-		const mapClose = taskGraphShown ? $('task-graph-close') : null;
-		if (mapClose) {
-			mapClose.focus();
+		// A task graph refresh may have replaced the button while the child was visible.
+		const parent = taskGraphShown ? $('task-graph-view') : messagesEl;
+		const id = subagentOpener?.dataset.subagent;
+		const target = subagentOpener?.isConnected ? subagentOpener :
+			id && [...parent.querySelectorAll('[data-subagent]')].find((item) => item.dataset.subagent === id && item.matches('button'));
+		subagentOpener = null;
+		if (target && !target.closest('[hidden],[inert]') && !target.disabled) {
+			target.focus({ preventScroll: true });
+		} else if (taskGraphShown) {
+			$('task-graph-close')?.focus({ preventScroll: true });
 		} else {
 			composer.focus();
 		}
@@ -5115,6 +5581,7 @@ declare global {
 	// that follows a tool call stays after it instead of being folded into one block.
 
 	function beginTurn(message?: any) {
+		releaseLive();
 		// A turn started anywhere means the last quiet turn's steps will never be consumed: its reply
 		// either already came or never will (a stop, a stream lost while hidden). Clear them so a
 		// later reply with the same chat id cannot attach a stale process to itself.
@@ -5130,10 +5597,7 @@ declare global {
 		// An impersonation is not a turn: upstream clears the composer and streams your next message
 		// into it, so the chat is left alone until you send it yourself.
 		if (message.draft) {
-			live = null;
-			// The impersonation writes the next user message into the box; a prompt left there and its
-			// pills belong to the previous draft and must not ride along with it.
-			composer.clear();
+			writingDraft = !!impersonation && message.requestId === impersonation && composer.isEmpty();
 			return;
 		}
 		// A continue is not a turn of its own: its reply is written into the message it carries on, so
@@ -5143,7 +5607,7 @@ declare global {
 		if (continuing) {
 			continuing.sessionId = continuing.sessionId || message.sessionId;
 			const grown = [...(continuing.steps || [])].reverse().find((step?: any) => step.kind === 'text' && step._body);
-			live = { turn: continuing, thought: null, text: grown ?? null, think: '', pending: false };
+			live = { turn: continuing, thought: null, text: grown ?? null };
 			renderFoot(continuing);
 			refreshActions();
 			scroll();
@@ -5172,6 +5636,9 @@ declare global {
 		// Only the empty chat's card goes: a quiet reply lives in `#messages` too, and it is the only
 		// copy of itself, so the first prompt of the chat must not take it with the welcome page.
 		messagesEl.querySelector('.msg.welcome')?.remove();
+		if (modelIssue()) {
+			renderChatNotice();
+		}
 		const last = turns.length ? turns[turns.length - 1] : null;
 		const turn = {
 			index: from !== undefined && Number.isFinite(from) ? from : last ? last.index + 1 : 0,
@@ -5200,7 +5667,7 @@ declare global {
 		turns.push(turn);
 		// The live marker goes up first: `turnEl` paints the picks as still being read, and the footer
 		// reads it to show "Working…" while the turn runs.
-		live = { turn, thought: null, text: null, think: '', pending: false };
+		live = { turn, thought: null, text: null };
 		turnEl(turn);
 		renderFoot(turn);
 		// Start the clock now: a turn that spends its first seconds resolving references or
@@ -5210,24 +5677,47 @@ declare global {
 		scroll(true);
 	}
 
+	function cancelPaint() {
+		if (live?.frame !== undefined) {
+			cancelAnimationFrame(live.frame);
+			live.frame = undefined;
+		}
+		if (live?.markdownTimer !== undefined) {
+			clearTimeout(live.markdownTimer);
+			live.markdownTimer = undefined;
+		}
+	}
+
+	/** Commit pending deltas synchronously unless the entire bubble is being removed. */
+	function releaseLive(commit = true) {
+		if (commit) {
+			flushOpen();
+		}
+		cancelPaint();
+		clearInterval(ticker);
+		ticker = 0;
+		live = null;
+	}
+
 	/** Writes the buffers of the open steps into the DOM; text is re-rendered as markdown. */
-	let lastMarkdownAt = 0;
-	let markdownTimer = 0;
-	function paint(forceMarkdown?: any) {
+	function paint(forceMarkdown = false) {
 		if (!live) {
 			return;
 		}
-		live.pending = false;
+		if (forceMarkdown) {
+			cancelPaint();
+		}
 		if (live.thought) {
 			const think = live.thought._think;
 			const thinkTop = think.scrollTop;
-			think.textContent = live.think;
+			think.textContent = live.thought.text;
 			think.scrollTop = thinkTop;
 			paintThoughtTokens(live.thought, true);
 		}
 		if (live.text) {
 			const now = Date.now();
-			if (forceMarkdown || now - lastMarkdownAt >= 50) {
+			const elapsed = now - (live.lastMarkdownAt ?? -Infinity);
+			if (forceMarkdown || elapsed >= 50 || elapsed < 0) {
 				// Replacing the live markdown destroys the nodes under the pointer. An unpinned
 				// reader must keep the offset they had, or the next wheel never reaches the end.
 				// A reader who has already reached the end is about to re-pin; growing the reply
@@ -5244,29 +5734,33 @@ declare global {
 						messagesEl.scrollTop = keepTop;
 					}
 				}
-				lastMarkdownAt = now;
-				clearTimeout(markdownTimer);
-				markdownTimer = 0;
-			} else if (!markdownTimer) {
-				markdownTimer = setTimeout(() => {
-					markdownTimer = 0;
-					paint(true);
-				}, 50);
+				live.lastMarkdownAt = now;
+				cancelPaint();
+			} else if (live.markdownTimer === undefined) {
+				const owner = live;
+				const timer = setTimeout(() => {
+					if (owner === live && owner.markdownTimer === timer) {
+						paint(true);
+					}
+				}, 50 - elapsed);
+				owner.markdownTimer = timer;
 			}
 		}
 		scroll();
 	}
 
 	function schedule() {
-		if (!live || live.pending) {
+		if (!live || live.frame !== undefined) {
 			return;
 		}
-		live.pending = true;
-		requestAnimationFrame(() => {
-			if (live) {
+		const owner = live;
+		const frame = requestAnimationFrame(() => {
+			if (owner === live && owner.frame === frame) {
+				owner.frame = undefined;
 				paint();
 			}
 		});
+		owner.frame = frame;
 	}
 
 	// One interval for the whole live turn: it walks the open timers so a slow call shows a number
@@ -5274,7 +5768,11 @@ declare global {
 	let ticker = 0;
 
 	function tick() {
+		const owner = live;
 		const paint2 = () => {
+			if (live !== owner) {
+				return;
+			}
 			const now = Date.now();
 			for (const step of live ? live.turn.steps : []) {
 				if (step.ms === undefined && step.startedAt !== undefined) {
@@ -5298,9 +5796,11 @@ declare global {
 		if (!live) {
 			return;
 		}
-		flushOpen();
-		freeze(live.thought);
-		live.thought = null;
+		if (live.thought) {
+			flushOpen();
+			freeze(live.thought);
+			live.thought = null;
+		}
 		if (!live.text) {
 			live.text = appendStep(live.turn, { kind: 'text', text: '', startedAt: Date.now(), at: Date.now() }, true);
 			live.turn.steps.push(live.text);
@@ -5314,16 +5814,17 @@ declare global {
 		if (!live) {
 			return;
 		}
-		flushOpen();
-		freeze(live.text);
-		live.text = null;
+		if (live.text) {
+			flushOpen();
+			freeze(live.text);
+			live.text = null;
+		}
 		if (!live.thought) {
 			live.thought = appendStep(live.turn, { kind: 'thought', text: '', startedAt: Date.now(), at: Date.now() }, true);
 			live.turn.steps.push(live.thought);
 			tick();
 		}
 		live.thought.text += text;
-		live.think += text;
 		schedule();
 	}
 
@@ -5462,6 +5963,11 @@ declare global {
 		// in place so an open `<details>` and the output's own scroll position survive the result.
 		step._open = (step._details && step._details.open) || step._open === true;
 		const card = step._card;
+		if (!card) {
+			// A resumed Raw or Token view has the step but no card. Its settled redraw will
+			// include the result that was just recorded.
+			return;
+		}
 		if (planMenuState && card.contains(planMenuState.trigger)) {
 			closePlanMenu(false);
 		}
@@ -5479,8 +5985,6 @@ declare global {
 	 * transcript and take the quiet card with it.
 	 */
 	function dropQuietTurn() {
-		clearInterval(ticker);
-		ticker = 0;
 		if (!live) {
 			return;
 		}
@@ -5498,13 +6002,14 @@ declare global {
 				toolCards.delete(step.id);
 			}
 		}
-		live = null;
+		releaseLive(false);
 		turn._root?.remove();
 		// Leaving it in `turns` would make the guest number the next turn one past the transcript's.
 		turns = turns.filter((item?: any) => item !== turn);
 		// The first quiet prompt of an empty chat took the welcome card away; the chat is empty again.
 		if (!turns.length && !messagesEl.querySelector('.msg.welcome') && !summaryInfo) {
 			messagesEl.insertBefore(welcome(), messagesEl.firstChild);
+			renderChatNotice();
 		}
 		refreshActions();
 		scroll();
@@ -5512,6 +6017,11 @@ declare global {
 
 	function endTurn(message?: any) {
 		if (!live) {
+			// A command such as /compact can replace the transcript before posting its
+			// confirmation. Replaying that page again would erase the command output.
+			if (message.command) {
+				return;
+			}
 			// The turn ended without this guest ever holding its live stream (a reload, a resync
 			// that raced it). The host has the settled transcript now, so draw that instead of
 			// leaving the reply missing.
@@ -5519,17 +6029,31 @@ declare global {
 			return;
 		}
 		const turn = live.turn;
-		paint();
-		clearInterval(ticker);
-		ticker = 0;
+		releaseLive();
+		turn.live = false;
 		// The host reports what each step actually cost, so a settled turn reads the same whether it
-		// was watched live or reloaded afterwards.
-		const settled = Array.isArray(message.steps) ? message.steps : [];
+		// was watched live or reloaded afterwards. A command or a stop before the prompt was
+		// committed can report the previous turn, whose reply must not be grafted onto this one.
+		const previousAt = turns[turns.indexOf(turn) - 1]?.at;
+		const belongs = !message.command && !(Number.isFinite(previousAt) && Number.isFinite(message.at) && message.at <= previousAt);
+		const settled = belongs && Array.isArray(message.steps) ? message.steps : [];
+		const keepPartial = message.stopped && settled.length < turn.steps.length;
 		turn.steps.forEach((step?: any, index?: any) => {
 			const report = settled[index];
 			if (report && report.kind === step.kind && (report.id ?? '') === (step.id ?? '')) {
 				step.ms = report.ms;
 				step.tokens = report.tokens;
+				// A missing delta changes neither the number nor the kind of steps. Correct it in
+				// place so an unrelated, expanded tool result keeps focus and its scroll position.
+				if (!keepPartial && typeof report.text === 'string' && report.text !== step.text) {
+					step.text = report.text;
+					if (step._body) {
+						step._body.innerHTML = md(step.text);
+						relayCodeblocks(step._body);
+					} else if (step._think) {
+						step._think.textContent = step.text;
+					}
+				}
 			}
 		});
 		const settledAt = Date.now();
@@ -5537,11 +6061,17 @@ declare global {
 			paintTimer(step, true, settledAt);
 		}
 		// The window too: the footer then reads the same whether it was watched or reloaded.
-		turn.startedAt = message.startedAt ?? turn.startedAt;
-		turn.endedAt = message.endedAt ?? settledAt;
+		turn.startedAt = belongs ? message.startedAt ?? turn.startedAt : turn.startedAt;
+		turn.endedAt = belongs ? message.endedAt ?? settledAt : settledAt;
+		// Refresh pending states and the recorded message time without replacing a focused pill.
+		if (turn._bubble?.querySelector('.refs .ref.pending')) {
+			renderPromptAttachments(turn);
+		} else {
+			updatePromptPills(turn);
+		}
 		// The host knows where the finished turn ends; that boundary is what lets a later summary
 		// fold this turn once it is no longer the newest.
-		if (Number.isFinite(message.at)) {
+		if (belongs && Number.isFinite(message.at)) {
 			turn.at = message.at;
 		}
 		turn.stopped = Boolean(message.stopped);
@@ -5572,17 +6102,26 @@ declare global {
 			}
 			return true;
 		});
-		live = null;
-		// A resync or a dropped message can leave the drawn turn short of the steps the host
-		// settled; the host's record is authoritative, so redraw it from there.
-		if (currentView() !== 'rendered') {
-			renderSteps(turn);
-		} else if (settled.length > turn.steps.length) {
+		// A dropped event can also change order or tool content without changing step count.
+		// Keep the local tail when Stop left it outside the persisted transcript.
+		const redraw = settled.length > 0 && !keepPartial && !sameStepContent(turn.steps, settled);
+		if (redraw) {
+			for (const step of turn.steps) {
+				if (step.kind === 'tool' && toolCards.get(step.id) === step) {
+					toolCards.delete(step.id);
+				}
+			}
 			turn.steps = settled;
+		}
+		if (redraw || currentView() !== 'rendered') {
+			const keepTop = messagesEl.scrollTop;
 			renderSteps(turn);
 			// The redraw built new step objects: re-register them, or a later result would settle a card
 			// that is no longer on screen.
 			mapToolCards(turn);
+			if (!pinned) {
+				messagesEl.scrollTop = keepTop;
+			}
 		}
 		renderFoot(turn);
 		refreshActions();
@@ -5591,60 +6130,130 @@ declare global {
 
 	/* ------------------------------------------------------------------ approvals */
 
-	function approval(message?: any) {
-		// A repost after a chat switch or a reload is the same card, not a second question.
-		if (document.querySelector('.approval[data-id="' + message.id + '"]')) {
-			return;
-		}
-		const calls = (message.calls || [])
-			.map((call?: any) => '<li><b>' + esc(call.name) + '</b><span>' + esc(call.args || '') + '</span></li>')
-			.join('');
-		const root = document.createElement('div');
-		root.className = 'msg approval';
-		root.dataset.id = message.id;
-		root.dataset.session = message.sessionId || '';
-		root.innerHTML = '<div class="approval-card"><div class="a-title">⚠ Approval required</div><div class="a-reason">' +
-			esc(message.reason || '') +
-			'</div><ul class="calls">' +
-			calls +
-			'</ul><div class="actions"><button class="primary" data-d="allow">Allow once</button><button data-d="always">Always allow</button><button class="ghost" data-d="deny">Deny</button></div><p class="a-hint">Always allow writes a rule to Settings → Policies → Allow.</p></div>';
-		// The question belongs to the turn that asked it, so it sits with that turn's steps.
-		if (live) {
-			live.turn._steps.appendChild(root);
+	/** Keep decisions outside the steps list. Repainting a tool, folding the process or changing
+	 * display modes must not remove an actionable card, or discard an answer being typed. */
+	function mountDecision(root: HTMLElement) {
+		if (live?.turn._foot?.isConnected) {
+			live.turn._foot.before(root);
 		} else {
 			messagesEl.appendChild(root);
 		}
-		// An approval belongs at the end of the turn, but it may not drag a reader there: the jump
-		// button says a question is waiting without taking the page from under them.
+	}
+
+	function presentDecision(message: ChatHostMessage, root: HTMLElement, label: string) {
+		root.dataset.id = message.id;
+		root.dataset.session = message.sessionId;
+		root.tabIndex = -1;
+		root.setAttribute('role', 'group');
+		root.setAttribute('aria-label', label);
+		pendingCards.set(message.id, root);
+		mountDecision(root);
 		scroll();
 	}
 
-	/** A stopped turn withdraws its question: the card stays as a record, but nothing can be chosen. */
-	function withdrawApprovals(ids?: any) {
+	function approval(message?: any) {
+		if (foreignSession(message) || pendingCards.has(message.id) || document.querySelector('.approval[data-id="' + message.id + '"]')) {
+			return;
+		}
+		const calls = (message.calls || [])
+			.map((call: any, index: number) => {
+				const details = call.details && call.details !== call.args
+					? '<details><summary>All arguments</summary><pre>' + esc(call.details) + '</pre></details>'
+					: '';
+				return '<li><b>#' + (index + 1) + ' ' + esc(call.name) + '</b><span>' + esc(call.args || '') + '</span>' + details + '</li>';
+			})
+			.join('');
+		const memory = message.rule && message.ruleHint
+			? '<details class="a-memory"><summary>Remember a rule for this chat…</summary><code>' +
+				esc(message.rule) + '</code><p>' + esc(message.ruleHint) +
+				'</p><button data-d="always">Allow and remember in this chat</button></details>'
+			: '';
+		const root = document.createElement('div');
+		root.className = 'msg approval';
+		const label = message.calls?.length > 1 ? 'Approval for all ' + message.calls.length + ' calls' : 'Approval required';
+		root.innerHTML = '<div class="approval-card"><div class="a-title">⚠ ' + label + '</div><div class="a-reason">' +
+			esc(message.reason || '') +
+			'</div><ul class="calls">' + calls +
+			'</ul><div class="actions"><button class="primary" data-d="allow">Allow once</button><button data-d="deny">Deny</button></div>' +
+			memory + '</div>';
+		presentDecision(message, root, label);
+	}
+
+	/** Answering one panel also retires the other panel's controls. Cancelling never grants. */
+	function withdrawApprovals(ids?: any, decision?: string) {
 		for (const id of ids || []) {
-			const card = document.querySelector('.approval[data-id="' + id + '"]');
-			if (!card) {
+			const card = pendingCards.get(id);
+			if (!card || !card.classList.contains('approval')) {
 				continue;
 			}
-			card.classList.add('withdrawn');
-			for (const button of card.querySelectorAll('button')) {
-				button.disabled = true;
+			pendingCards.delete(id);
+			card.classList.add(decision ? 'answered' : 'withdrawn');
+			const outcome = decision === 'always' ? 'Allowed · Remember in this chat'
+				: decision === 'allow' ? 'Allowed once' : decision === 'deny' ? 'Denied' : 'Cancelled';
+			const title = card.querySelector('.a-title');
+			const memory = card.querySelector('.a-memory');
+			if (title) {
+				title.textContent = outcome;
 			}
-			const actions = card.querySelector('.actions');
-			if (actions) {
-				actions.innerHTML = '<span class="a-cancelled">Cancelled</span>';
+			card.setAttribute('aria-label', outcome);
+			card.querySelector('.actions')?.remove();
+			if (decision === 'always' && memory) {
+				const rules = document.createElement('button');
+				rules.className = 'ghost';
+				rules.textContent = 'View or remove in Policies';
+				rules.onclick = () => post({
+					type: 'openSettings', tab: 'policies', field: 'rules-allow', scope: 'session', sessionId: card.dataset.session,
+				});
+				memory.querySelector('[data-d="always"]')?.replaceWith(rules);
+				memory.setAttribute('open', '');
+			} else {
+				memory?.remove();
 			}
 		}
+		paintJump();
 	}
 
 	/* ------------------------------------------------------------------ questions */
 
+	// Request IDs are unique across the host's chats. Retain only unanswered
+	// text and checkboxes in this view, never an authorization.
+	const questionDrafts = new Map<string, {
+		sessionId: string; question: string; checked: string[]; text: string; start: number; end: number;
+	}>();
+	function rememberQuestions() {
+		for (const [id, card] of pendingCards) {
+			const area = card.querySelector<HTMLTextAreaElement>('textarea.q-input');
+			if (!area || area.disabled || !card.dataset.session) {
+				continue;
+			}
+			const checked = [...card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked')].map(box => box.value);
+			if (area.value || checked.length) {
+				questionDrafts.set(id, {
+					sessionId: card.dataset.session,
+					question: card.querySelector('.q-text')?.textContent || '',
+					checked, text: area.value, start: area.selectionStart, end: area.selectionEnd,
+				});
+			}
+		}
+	}
+
+	const composingAnswers = new WeakSet<HTMLTextAreaElement>();
 	/** A one-row question textarea: the free-text answer, grown by the delegated input handler. */
 	function questionInput(placeholder?: any) {
 		const area = document.createElement('textarea');
 		area.className = 'q-input q-manual';
 		area.rows = 1;
 		area.placeholder = placeholder;
+		area.setAttribute('aria-label', 'Your answer');
+		let release: number;
+		area.addEventListener('compositionstart', () => {
+			window.clearTimeout(release);
+			composingAnswers.add(area);
+		});
+		area.addEventListener('compositionend', () => {
+			// Some IMEs commit before dispatching the final keydown.
+			release = window.setTimeout(() => composingAnswers.delete(area), 0);
+		});
 		return area;
 	}
 
@@ -5677,15 +6286,13 @@ declare global {
 
 	function question(message?: any) {
 		// A repost after a chat switch or a reload is the same card, not a second question.
-		if (document.querySelector('.question[data-id="' + message.id + '"]')) {
+		if (foreignSession(message) || pendingCards.has(message.id) || document.querySelector('.question[data-id="' + message.id + '"]')) {
 			return;
 		}
 		const options = Array.isArray(message.options) ? message.options : [];
 		const multi = options.length > 0 && message.multi === true;
 		const root = document.createElement('div');
 		root.className = 'msg question';
-		root.dataset.id = message.id;
-		root.dataset.session = message.sessionId || '';
 		const card = document.createElement('div');
 		card.className = 'question-card';
 		const title = document.createElement('div');
@@ -5725,7 +6332,8 @@ declare global {
 			card.appendChild(list);
 		}
 		// The user may always type an answer, whether or not the model offered options.
-		card.appendChild(questionInput(options.length ? 'Or type your own answer…' : 'Type your answer…'));
+		const area = questionInput(options.length ? 'Or type your own answer…' : 'Type your answer…');
+		card.appendChild(area);
 		const send = document.createElement('button');
 		send.className = 'primary';
 		send.dataset.q = 'send';
@@ -5739,14 +6347,18 @@ declare global {
 		actions.appendChild(skip);
 		card.appendChild(actions);
 		root.appendChild(card);
-		// The question belongs to the turn that asked it, so it sits with that turn's steps.
-		if (live) {
-			live.turn._steps.appendChild(root);
-		} else {
-			messagesEl.appendChild(root);
+		presentDecision(message, root, 'Question · ' + text.textContent);
+		const saved = questionDrafts.get(message.id);
+		questionDrafts.delete(message.id);
+		if (saved && saved.sessionId === message.sessionId && saved.question === text.textContent) {
+			for (const box of card.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+				box.checked = saved.checked.includes(box.value);
+			}
+			area.value = saved.text;
+			area.setSelectionRange(saved.start, saved.end);
+			area.style.height = Math.min(area.scrollHeight, 200) + 'px';
+			syncSend(card);
 		}
-		// A question belongs at the end of the turn, but it may not drag a reader there.
-		scroll();
 	}
 
 	function settleQuestion(card?: any, answers?: any, manual?: any) {
@@ -5765,17 +6377,21 @@ declare global {
 			done.textContent = shown.length ? shown.join(', ').slice(0, 200) : 'Skipped';
 			actions.replaceChildren(done);
 		}
-		post({ type: 'answer', id: card.dataset.id, answers, ...(manual ? { manual } : {}) });
+		post({ type: 'answer', id: card.dataset.id, answers, ...(manual ? { manual } : {}), sessionId: card.dataset.session });
+		pendingCards.delete(card.dataset.id);
+		paintJump();
 	}
 
 	/** A stopped turn withdraws its question: the card stays as a record, but nothing can be chosen. */
-	function withdrawQuestions(ids?: any) {
+	function withdrawQuestions(ids?: any, answered = false) {
 		for (const id of ids || []) {
-			const card = document.querySelector('.question[data-id="' + id + '"]');
-			if (!card || card.classList.contains('answered') || card.classList.contains('withdrawn')) {
+			questionDrafts.delete(id);
+			const card = pendingCards.get(id);
+			if (!card || !card.classList.contains('question')) {
 				continue;
 			}
-			card.classList.add('withdrawn');
+			pendingCards.delete(id);
+			card.classList.add(answered ? 'answered' : 'withdrawn');
 			for (const control of card.querySelectorAll('button, input, textarea')) {
 				control.disabled = true;
 			}
@@ -5783,10 +6399,11 @@ declare global {
 			if (actions) {
 				const cancelled = document.createElement('span');
 				cancelled.className = 'a-cancelled';
-				cancelled.textContent = 'Cancelled';
+				cancelled.textContent = answered ? 'Answered in another view' : 'Cancelled';
 				actions.replaceChildren(cancelled);
 			}
 		}
+		paintJump();
 	}
 
 	/* ------------------------------------------------------------------ event delegation */
@@ -5801,17 +6418,26 @@ declare global {
 			.catch(() => post({ type: 'copy', text }));
 	}
 
+	let toolMenuOpen = false;
 	function closeToolMenus() {
+		if (!toolMenuOpen) {
+			return false;
+		}
+		toolMenuOpen = false;
 		let closed = false;
 		for (const menu of document.querySelectorAll('#messages .tool-menu, #subagent-messages .tool-menu')) {
 			if (menu.hidden) {
 				continue;
 			}
+			const wasFocused = menu.contains(document.activeElement);
 			menu.hidden = true;
 			closed = true;
-			const more = menu.parentElement.querySelector('.tool-more');
+			const more = menu.parentElement.querySelector<HTMLButtonElement>('.tool-more');
 			if (more) {
 				more.setAttribute('aria-expanded', 'false');
+				if (wasFocused) {
+					more.focus({ preventScroll: true });
+				}
 			}
 		}
 		return closed;
@@ -5824,8 +6450,14 @@ declare global {
 		}
 		const open = menu.hidden;
 		closeToolMenus();
+		toolMenuOpen = open;
 		menu.hidden = !open;
 		button.setAttribute('aria-expanded', String(open));
+		if (open) {
+			hideTip();
+			placePopup(menu, button, false);
+			menu.querySelector('button')?.focus({ preventScroll: true });
+		}
 	}
 
 	function copyToolPart(item?: any) {
@@ -5833,8 +6465,9 @@ declare global {
 		if (!card) {
 			return;
 		}
-		const text =
-			item.dataset.copy === 'input'
+		const text = item.dataset.copy === 'path'
+			? card.querySelector('.tool-summary')?.textContent
+			: item.dataset.copy === 'input'
 				? (card.querySelector('.tool-command code')?.textContent ?? card.querySelector('.tool-args')?.textContent ?? '')
 				: (card.querySelector('.tool-out')?.textContent ?? '');
 		if (!text) {
@@ -5845,7 +6478,9 @@ declare global {
 		item.textContent = 'Copied';
 		setTimeout(() => {
 			item.textContent = label;
-			closeToolMenus();
+			if (item.isConnected && !item.closest('.tool-menu').hidden) {
+				closeToolMenus();
+			}
 		}, 700);
 	}
 
@@ -5914,6 +6549,9 @@ declare global {
 			event.stopPropagation();
 			const id = openSub.dataset.subagent;
 			if (id) {
+				if (!subagentView) {
+					subagentOpener = openSub;
+				}
 				subagentWanted = id;
 				post({ type: 'openSubagent', id });
 			}
@@ -6034,7 +6672,7 @@ declare global {
 
 	messagesEl.addEventListener('click', (event?: any) => {
 		if (event.target.closest?.('[data-setup="provider"]')) {
-			post({ type: 'configureModel' });
+			fixModel();
 			return;
 		}
 		if (handleRichClick(event)) {
@@ -6048,7 +6686,7 @@ declare global {
 			}
 			card.classList.add('answered');
 			decision.classList.add('chosen');
-			post({ type: 'approve', id: card.dataset.id, decision: decision.dataset.d });
+			post({ type: 'approve', id: card.dataset.id, decision: decision.dataset.d, sessionId: card.dataset.session });
 			return;
 		}
 		const control = event.target.closest('.question button[data-q]');
@@ -6075,13 +6713,17 @@ declare global {
 		if (!card || card.classList.contains('answered') || card.classList.contains('withdrawn')) {
 			return;
 		}
+		if (event.isComposing || event.keyCode === 229 || composingAnswers.has(event.target)) {
+			event.stopPropagation();
+			return;
+		}
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			event.stopPropagation();
 			settleQuestion(card, []);
 			return;
 		}
-		if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.target.classList.contains('q-input')) {
+		if (event.key === 'Enter' && !event.shiftKey && event.target.classList.contains('q-input')) {
 			event.preventDefault();
 			submitQuestion(card);
 		}
@@ -6287,6 +6929,10 @@ declare global {
 
 	function chatRow(item?: any) {
 		const active = item.id === (state && state.sessionId);
+		const waiting = state?.waiting?.[item.id];
+		const activity = waiting
+			? decisionLabel(waiting.approvals, waiting.questions)
+			: item.running ? 'Running' : '';
 		const row = document.createElement('div');
 		row.className = 'chat' + (active ? ' is-active' : '');
 		row.dataset.tip =
@@ -6296,11 +6942,11 @@ declare global {
 		open.className = 'chat-open';
 		open.innerHTML =
 			'<span class="text"><span class="name">' +
-			esc(item.title) +
+			(!active && hasDraft(drafts.get(item.id)) ? '<em>Draft · </em>' : '') + esc(item.title) +
 			'</span>' +
 			(item.snippet ? '<span class="snippet">' + esc(item.snippet) + '</span>' : '') +
 			'</span><span class="ago">' +
-			ago(item.updatedAt) +
+			(activity ? '<span class="chat-attention">' + esc(activity) + '</span>' : ago(item.updatedAt)) +
 			'</span>';
 		open.addEventListener('click', () => post({ type: 'switchSession', id: item.id }));
 		const actions = document.createElement('span');
@@ -6405,45 +7051,61 @@ declare global {
 		if (!state) {
 			return;
 		}
-		// A local pick whose bridge is down cannot run; this notice is the one place above the
-		// composer that carries the why and the way out without bringing back the old status line.
-		const local = state.localHost;
-		const current = String(state.sessionModel || state.model || '');
-		const localNote =
-			local && current.indexOf('local/') === 0 && local.state !== 'ready'
-				? '⚠ Comonad Local ' +
-					(local.state === 'missing'
-						? 'is not installed'
-						: local.state === 'connecting'
-							? 'is connecting'
-							: 'is disconnected') +
-					(local.error ? ' (' + local.error + ')' : '')
-				: '';
 		const node = $('chat-notice');
 		if (!node) {
 			return;
 		}
 		node.innerHTML = '';
-		const addAction = (text?: any, label?: any, type?: any) => {
+		if (state.suspended && !state.running && state.pause) {
+			renderPausedTurn(node, state.sessionId, state.pause);
+		}
+		const issue = modelIssue();
+		if (issue && !messagesEl.querySelector('.welcome-setup')) {
 			const line = document.createElement('span');
-			line.textContent = text + ' ';
-			const button = document.createElement('button');
-			button.type = 'button';
-			button.className = 'ghost';
-			button.textContent = label;
-			button.addEventListener('click', () => post({ type }));
-			node.append(line, button);
-		};
-		if (state.suspended) {
-			addAction('Waiting for approval.', 'Resume', 'resume');
-		}
-		if (localNote) {
-			addAction(localNote.replace(' — run "Comonad: Reconnect Local Model Host"', ''), 'Reconnect', 'reconnectLocal');
-		}
-		if (state.modelReady === false) {
-			addAction(state.setupHint || 'No runnable model.', 'Add provider', 'configureModel');
+			line.textContent = issue.hint;
+			node.append(line);
+			if (issue.label) {
+				const button = document.createElement('button');
+				button.type = 'button';
+				button.className = 'ghost';
+				button.textContent = issue.label;
+				button.addEventListener('click', fixModel);
+				node.append(button);
+			}
 		}
 		node.hidden = !node.childElementCount;
+	}
+
+	/** The cursor can be a tool gate, a request that never left the host, or one whose result
+	 * was lost. Only a click retries a request. The host confirms uncertain retries again. */
+	function renderPausedTurn(node: HTMLElement, sessionId: string, pause: any) {
+		const approval = pause.kind === 'approval';
+		const uncertain = pause.outcome === 'unknown';
+		const row = document.createElement('div');
+		row.className = 'paused-turn';
+		const summary = approval
+			? 'Tool approval was interrupted.'
+			: uncertain ? 'Outcome unknown. Retrying may send the request twice.' : 'Model request was not sent.';
+		const label = document.createElement('span');
+		label.textContent = summary;
+		row.append(label);
+		const button = document.createElement('button');
+		button.type = 'button';
+		button.className = 'ghost';
+		button.textContent = approval ? 'Review calls' : uncertain ? 'Retry request…' : 'Retry request';
+		button.onclick = () => {
+			button.disabled = true;
+			post({ type: 'resume', sessionId, pauseId: pause.pauseId });
+		};
+		row.append(button);
+		if (pause.message) {
+			const details = document.createElement('details');
+			const title = document.createElement('summary');
+			title.textContent = 'Reason';
+			details.append(title, document.createTextNode(pause.message));
+			row.append(details);
+		}
+		node.append(row);
 	}
 
 	/* ------------------------------------------------------------------ context usage */
@@ -6564,8 +7226,26 @@ declare global {
 		note.className = 'context-card-note';
 		note.textContent = card.note;
 		foot.append(session, windowLine, note);
+		if (state?.sessionId) {
+			const adjust = document.createElement('button');
+			adjust.type = 'button';
+			adjust.className = 'ghost';
+			adjust.textContent = 'Adjust compaction…';
+			adjust.onclick = () => {
+				closeContextCard();
+				post({ type: 'openSettings', tab: 'agent', field: 'compaction-headroom', scope: 'session', sessionId: state.sessionId });
+			};
+			foot.append(adjust);
+		}
 
+		const hadFocus = box.contains(document.activeElement);
 		box.replaceChildren(header, summary, bar, rows, foot);
+		if (!box.hidden) {
+			placePopup(box, $('context-ring'));
+			if (hadFocus) {
+				$('context-card-title')?.focus({ preventScroll: true });
+			}
+		}
 	}
 
 	function openContextCard() {
@@ -6622,7 +7302,10 @@ declare global {
 				exitDeleteMode();
 			}
 			// A query belongs to the session that was active when it was typed.
+			rememberQuestions();
 			shownSession = state.sessionId;
+			pendingCards.clear();
+			paintJump();
 			openToolCards.clear();
 			closeMention();
 			closePlanMenu(false);
@@ -6666,7 +7349,7 @@ declare global {
 		const cardsChanged = shownToolCard && shownToolCard !== cardMode;
 		const autoChanged = shownAutoCollapse !== null && shownAutoCollapse !== autoCollapse;
 		const foldChanged = shownFoldLines > 0 && shownFoldLines !== foldLines;
-		if ((viewChanged || cardsChanged || autoChanged || foldChanged) && !running && !live) {
+		if (renderedSession === state.sessionId && (viewChanged || cardsChanged || autoChanged || foldChanged) && !running && !live) {
 			if (cardsChanged) {
 				openToolCards.clear();
 				for (const turn of turns) {
@@ -6689,7 +7372,7 @@ declare global {
 		// The model list arrives on its own `models` message; the state only names the current pick.
 		modelState.model = state.model;
 		modelState.modelLabel =
-			state.modelReady === false ? 'Add a provider' : state.modelLabel || state.model || 'auto';
+			state.modelLabel || state.model || 'auto';
 		refreshWelcome();
 		modelState.reasoningEffort = state.reasoningEffort || 'auto';
 		modelState.reasoningEffortResolved = state.reasoningEffortResolved || '';
@@ -6721,8 +7404,54 @@ declare global {
 		setRunning(Boolean(state.running));
 	}
 
-	/** The pending or reviewed changes above the composer: a collapsible file list, Cursor-style. */
-	let changesOpen = true;
+	/** The pending or reviewed changes, attachments and todos share a height limit. */
+	// In short windows only one tray opens at a time. Keep this temporary choice independent
+	// of the reader's preference for a full-height view.
+	const shortWindow = window.matchMedia('(max-height: 680px)');
+	const attachmentToggle = $('attachments-toggle');
+	let attachmentsOpen = !shortWindow.matches;
+	let changesOpen = !shortWindow.matches;
+	let wideChangesOpen = true;
+	let wideTodosOpen = true;
+	let wideAttachmentsOpen = true;
+	function renderAttachmentsToggle() {
+		const count = composerPastesEl.childElementCount + composerImagesEl.childElementCount;
+		attachmentToggle.hidden = count === 0;
+		attachmentToggle.textContent = (attachmentsOpen ? '▾ ' : '▸ ') + count + (count === 1 ? ' attachment' : ' attachments');
+		attachmentToggle.setAttribute('aria-expanded', String(attachmentsOpen));
+		$('composer-context').classList.toggle('attachments-folded', !attachmentsOpen);
+	}
+	function syncTrays(opening?: 'changes' | 'todos' | 'attachments') {
+		if (shortWindow.matches) {
+			if (opening !== 'changes') {
+				changesOpen = false;
+			}
+			if (opening !== 'todos') {
+				todosOpen = false;
+			}
+			if (opening !== 'attachments') {
+				attachmentsOpen = false;
+			}
+		} else {
+			wideChangesOpen = changesOpen;
+			wideTodosOpen = todosOpen;
+			wideAttachmentsOpen = attachmentsOpen;
+		}
+		renderChanges(pendingChanges, reviewedChanges);
+		renderTodos();
+		renderAttachmentsToggle();
+	}
+	shortWindow.addEventListener('change', () => {
+		changesOpen = wideChangesOpen;
+		todosOpen = wideTodosOpen;
+		attachmentsOpen = wideAttachmentsOpen;
+		syncTrays();
+	});
+	attachmentToggle.addEventListener('click', () => {
+		attachmentsOpen = !attachmentsOpen;
+		syncTrays('attachments');
+	});
+
 	let pendingChanges = [];
 	let reviewedChanges = [];
 
@@ -6742,12 +7471,21 @@ declare global {
 		}
 		changesPanel.hidden = false;
 		editor.classList.add('has-changes');
-		changesTitle.textContent =
-			items.length + (items.length === 1 ? ' File' : ' Files') + (showingReviewed ? ' reviewed' : '');
+		const attention = items.filter((file?: any) => file.changedOutside || file.dirty).length;
+		const count = items.length + (items.length === 1 ? ' file' : ' files');
+		changesTitle.textContent = count + (showingReviewed ? ' reviewed' : '') + (attention ? ' · ' + attention + (attention === 1 ? ' needs review' : ' need review') : '');
+		changesTitle.classList.toggle('needs-review', attention > 0);
+		for (const action of ['undo', 'keep']) {
+			const button = $('changes-' + action);
+			const label = action === 'undo' ? 'Undo' : 'Keep';
+			button.textContent = label + ' ' + items.length;
+			button.setAttribute('aria-label', label + ' changes in ' + count);
+		}
 		changesActions.hidden = showingReviewed;
 		changesToggle.textContent = changesOpen ? '▾' : '▸';
 		changesToggle.setAttribute('aria-expanded', String(changesOpen));
 		changesToggle.dataset.tip = changesOpen ? 'Collapse the changed files' : 'Expand the changed files';
+		changesToggle.setAttribute('aria-label', (changesOpen ? 'Collapse ' : 'Expand ') + changesTitle.textContent);
 		changesList.hidden = !changesOpen;
 		changesList.innerHTML = '';
 		for (const file of items) {
@@ -6766,6 +7504,10 @@ declare global {
 				row.dataset.tip = flags.length ? file.path + ' — ' + flags.join(' · ') : file.path;
 				const kind = file.deleted ? 'D' : file.created ? 'A' : 'M';
 				const stats = [];
+				if (file.dirty || file.changedOutside) {
+					const issue = [file.dirty ? 'Unsaved' : '', file.changedOutside ? 'External edit' : ''].filter(Boolean).join(' · ');
+					stats.push('<span class="needs-review">' + issue + '</span>');
+				}
 				if (file.additions) {
 					stats.push('<span class="stat-add">+' + file.additions + '</span>');
 				}
@@ -6783,7 +7525,8 @@ declare global {
 					(stats.join('') || '<span class="muted">no line changes</span>') +
 					'</span>';
 			}
-			row.addEventListener('click', () => post({ type: 'openFile', path: file.path }));
+			row.setAttribute('aria-label', 'Review ' + row.dataset.tip);
+			row.addEventListener('click', () => post({ type: 'openFile', path: file.path, sessionId: state?.sessionId ?? null }));
 			changesList.appendChild(row);
 		}
 	}
@@ -6853,6 +7596,11 @@ declare global {
 		// No storage in this webview: leave the list open.
 	}
 
+	wideTodosOpen = todosOpen;
+	if (shortWindow.matches) {
+		todosOpen = false;
+	}
+
 	function renderTodos() {
 		const list = (state && state.todos) || [];
 		if (!list.length) {
@@ -6908,6 +7656,25 @@ declare global {
 		const message = event.data as ChatHostMessage;
 		switch (message.type) {
 			case 'state':
+				if (state?.sessionId && state.sessionId === renderedSession && state.sessionId !== message.sessionId) {
+					rememberReadingPlace();
+				}
+				switchComposer(message.sessionId ?? null, !state);
+				if (state && state.sessionId !== message.sessionId) {
+					renderChanges([], []);
+				}
+				if (Array.isArray(message.pendingDecisionIds)) {
+					for (const [id, saved] of questionDrafts) {
+						if (saved.sessionId === message.sessionId && !message.pendingDecisionIds.includes(id)) {
+							questionDrafts.delete(id);
+						}
+					}
+				}
+				if (state?.sessionId === message.sessionId && Array.isArray(message.pendingDecisionIds) && pendingCards.size) {
+					const stale = [...pendingCards.keys()].filter((id) => !message.pendingDecisionIds.includes(id));
+					withdrawApprovals(stale);
+					withdrawQuestions(stale);
+				}
 				state = message;
 				renderState();
 				// A plugin mounting or a command file changing repaints the open `/` or `$` menu in place.
@@ -6955,7 +7722,9 @@ declare global {
 				renderChats();
 				break;
 			case 'changes':
-				renderChanges(message.files || [], message.reviewed || []);
+				if (message.sessionId === undefined || message.sessionId === (state?.sessionId ?? null)) {
+					renderChanges(message.files || [], message.reviewed || []);
+				}
 				break;
 			case 'task-board':
 				if (state) {
@@ -7004,6 +7773,7 @@ declare global {
 						},
 						message.running === true,
 					);
+					renderChatNotice();
 				}
 				break;
 			case 'summary':
@@ -7020,12 +7790,14 @@ declare global {
 				}
 				break;
 			case 'mentionResults': {
-				if (!mention || mention.mode === 'categories') {
+				if (!mention?.pending) {
 					break;
 				}
 				if (Number(message.id) !== mention.id || message.kind !== mention.mode || String(message.query ?? '') !== mention.query) {
 					break;
 				}
+				clearTimeout(mention.timer);
+				mention.pending = false;
 				mention.items = Array.isArray(message.items) ? message.items : [];
 				mention.hint = typeof message.hint === 'string' ? message.hint : '';
 				mention.active = mention.items.length ? 0 : -1;
@@ -7102,19 +7874,50 @@ declare global {
 				if (foreignSession(message)) {
 					break;
 				}
-				acceptPendingSend();
 				runningSession = message.sessionId || runningSession;
 				setRunning(true);
 				beginTurn(message);
 				break;
+			case 'session-created':
+				adoptNewChat(message.sessionId);
+				break;
+			case 'session-deleted': {
+				readingPlaces.delete(message.sessionId);
+				for (const [id, saved] of questionDrafts) {
+					if (saved.sessionId === message.sessionId) {
+						questionDrafts.delete(id);
+					}
+				}
+				const deleted = drafts.get(message.sessionId);
+				if (deleted) {
+					drafts.delete(message.sessionId);
+					for (const [id, item] of pendingSends) {
+						if (item.target === deleted) {
+							pendingSends.delete(id);
+						}
+					}
+				}
+				break;
+			}
+			case 'send-accepted':
+				acceptPendingSend(message.requestId);
+				break;
+			case 'send-finished':
 			case 'send-refused':
-				refusePendingSend(message);
+				finishPendingSend(message.requestId, message.type === 'send-refused' || message.refused === true);
+				if (message.requestId === impersonation) {
+					impersonation = undefined;
+				}
 				break;
 			case 'turn-resume': {
 				if (foreignSession(message)) {
 					break;
 				}
 				runningSession = message.sessionId || runningSession;
+				$('chat-notice')?.querySelector('.paused-turn')?.remove();
+				if ($('chat-notice') && !$('chat-notice').childElementCount) {
+					$('chat-notice').hidden = true;
+				}
 				setRunning(true);
 				// A resumed turn is the same turn: keep appending its steps to the last one.
 				const turn = turns.length ? turns[turns.length - 1] : null;
@@ -7131,6 +7934,9 @@ declare global {
 				// A draft turn is being written into the composer, not into the transcript: the text
 				// grows at the end, and its end stays in view.
 				if (draft) {
+					if (!writingDraft) {
+						break;
+					}
 					composer.appendText(message.text || '');
 					// A streamed chunk ending in `@` is not a picker gesture: the user is watching an
 					// impersonation, not typing. The old direct value write never opened the menu.
@@ -7245,13 +8051,19 @@ declare global {
 				approval(message);
 				break;
 			case 'approval-withdraw':
-				withdrawApprovals(message.ids);
+				withdrawApprovals(message.ids, message.decision);
 				break;
 			case 'question':
 				question(message);
 				break;
 			case 'question-withdraw':
-				withdrawQuestions(message.ids);
+				withdrawQuestions(message.ids, message.answered);
+				break;
+			case 'decision-counts':
+				if (state) {
+					state.waiting = message.waiting;
+					renderChats();
+				}
 				break;
 			case 'stop-ack':
 				if (message.ok === false) {
@@ -7280,15 +8092,8 @@ declare global {
 				setRunning(false);
 				runningSession = null;
 				// Anything still unanswered in the DOM belongs to the turn that just ended.
-				for (const card of document.querySelectorAll('.approval:not(.answered):not(.withdrawn)')) {
-					card.classList.add('withdrawn');
-					for (const button of card.querySelectorAll('button')) {
-						button.disabled = true;
-					}
-				}
-				withdrawQuestions(
-					[...document.querySelectorAll('.question:not(.answered):not(.withdrawn)')].map((card?: any) => card.dataset.id),
-				);
+				withdrawApprovals([...pendingCards.keys()]);
+				withdrawQuestions([...pendingCards.keys()]);
 				if (mine) {
 					draft = false;
 					// A quiet turn never existed in the transcript: take its bubble out and leave the
@@ -7303,7 +8108,9 @@ declare global {
 			}
 			case 'addReference':
 				// Cmd+L (or a pick made before the panel loaded): the pill goes in at the caret.
-				insertComposerReference(message);
+				if (state && message.sessionId === (state.sessionId ?? null)) {
+					insertComposerReference(message);
+				}
 				break;
 			case 'focus':
 				composer.focus();
@@ -7318,15 +8125,32 @@ declare global {
 	// be open, and the arrow, Tab, Enter and Escape keys mean the same thing in both.
 
 	const MENTION_CATEGORIES = [
-		{ kind: 'mode', mode: 'file', label: 'Files', description: 'Search workspace files' },
-		{ kind: 'mode', mode: 'folder', label: 'Folders', description: 'Search workspace folders' },
-		{ kind: 'mode', mode: 'symbol', label: 'Symbols', description: 'Search code symbols' },
-		{ kind: 'mode', mode: 'selection', label: 'Current selection', description: 'Use the code selected in the editor' },
+		{ kind: 'mode', mode: 'file', label: 'Files', description: 'Path and metadata for text files' },
+		{ kind: 'mode', mode: 'folder', label: 'Folders', description: 'Folder overview' },
+		{ kind: 'mode', mode: 'symbol', label: 'Symbols', description: 'Symbol snapshot' },
+		{ kind: 'mode', mode: 'selection', label: 'Current selection', description: 'Snapshot of selected lines' },
 	];
 
 	const PICKER_LABELS = { command: 'Commands', skill: 'Skills', file: 'Files', folder: 'Folders', symbol: 'Symbols', selection: 'Selection' };
 	const PICKER_ICONS = { mode: '›', selection: '↔', skill: '$', file: 'F', folder: 'D', symbol: 'S' };
-	const PICKER_EMPTY = { command: 'No matching commands', skill: 'No matching skills', symbol: 'Type to search symbols' };
+	const PICKER_EMPTY = { command: 'No matching commands', skill: 'No matching skills', file: 'No matching files', folder: 'No matching folders', symbol: 'No matching symbols' };
+	// A request id belongs to this view, not the lifetime of a popup. An old answer for the same
+	// query must not become eligible again when the reader closes the picker and reopens it.
+	let nextMentionRequestId = 0;
+
+	function mentionDetail(item?: any) {
+		let scope = '';
+		if (item.kind === 'selection' || item.reference?.range) {
+			scope = 'Snapshot of selected lines';
+		} else if (item.kind === 'file') {
+			scope = item.badge === 'image' ? 'Image attachment' : item.badge === 'pdf' ? 'PDF document' : 'Path and metadata only';
+		} else if (item.kind === 'folder') {
+			scope = 'Folder overview';
+		} else if (item.kind === 'symbol') {
+			scope = 'Symbol snapshot';
+		}
+		return [scope, item.description].filter(Boolean).join(' · ');
+	}
 
 	/**
 	 * The `/` menu's rows. Commands arrive with `state`, so filtering is local: the list is small and
@@ -7392,8 +8216,12 @@ declare global {
 			return;
 		}
 		clearTimeout(mention.timer);
-		mention.id += 1;
 		mention = null;
+		const input = composerMount.querySelector('.cm-content');
+		input?.removeAttribute('aria-controls');
+		input?.removeAttribute('aria-autocomplete');
+		input?.removeAttribute('aria-activedescendant');
+		mentionEl.removeAttribute('aria-busy');
 		mentionEl.hidden = true;
 		mentionHead.hidden = true;
 		mentionList.innerHTML = '';
@@ -7405,6 +8233,7 @@ declare global {
 			mentionDismissed = {
 				start: mention.start,
 				kind: mention.mode === 'command' || mention.mode === 'skill' ? mention.mode : 'mention',
+				sessionId: state?.sessionId,
 			};
 		}
 		closeMention();
@@ -7414,12 +8243,33 @@ declare global {
 		return mention ? (mention.mode === 'categories' ? MENTION_CATEGORIES : mention.items) : [];
 	}
 
+	function selectMention(index: number, scroll = true) {
+		mention.active = index;
+		const input = composerMount.querySelector('.cm-content');
+		const rows = mentionList.querySelectorAll('.mention-row');
+		rows.forEach((row: HTMLElement, i: number) => {
+			row.classList.toggle('active', i === index);
+			row.setAttribute('aria-selected', String(i === index));
+		});
+		if (rows[index]) {
+			input?.setAttribute('aria-activedescendant', rows[index].id);
+			if (scroll) {
+				rows[index].scrollIntoView({ block: 'nearest' });
+			}
+		}
+	}
+
 	function renderMention() {
 		if (!mention) {
 			mentionEl.hidden = true;
 			return;
 		}
 		mentionEl.hidden = false;
+		const input = composerMount.querySelector('.cm-content');
+		input?.setAttribute('aria-controls', mentionEl.id);
+		input?.setAttribute('aria-autocomplete', 'list');
+		input?.removeAttribute('aria-activedescendant');
+		mentionEl.setAttribute('aria-busy', String(mention.pending));
 		mentionHead.hidden = mention.mode === 'categories';
 		if (mention.mode !== 'categories') {
 			mentionHead.textContent = PICKER_LABELS[mention.mode] + (mention.query ? ' · ' + mention.query : '');
@@ -7429,8 +8279,10 @@ declare global {
 		if (!rows.length) {
 			const empty = document.createElement('div');
 			empty.className = 'mention-hint';
-			const waiting = mention.mode === 'command' && !state ? 'Commands are still loading…' : PICKER_EMPTY[mention.mode];
-			empty.textContent = mention.hint || waiting || 'No matches';
+			empty.setAttribute('role', 'status');
+			const waiting = mention.pending ? 'Searching…' : mention.mode === 'command' && !state ? 'Commands are still loading…' : '';
+			const literal = mention.mode === 'command' || mention.mode === 'skill' ? '' : ' · Esc to use plain text';
+			empty.textContent = (waiting || mention.hint || PICKER_EMPTY[mention.mode] || 'No matches') + literal;
 			mentionList.appendChild(empty);
 			return;
 		}
@@ -7438,13 +8290,15 @@ declare global {
 		rows.forEach((item?: any, index?: any) => {
 			const row = document.createElement('button');
 			row.type = 'button';
-			row.className = 'mention-row' + (index === mention.active ? ' active' : '');
+			row.id = 'mention-option-' + mention.id + '-' + index;
+			row.tabIndex = -1;
+			row.className = 'mention-row';
 			row.setAttribute('role', 'option');
-			row.setAttribute('aria-selected', String(index === mention.active));
 			// A command's label already starts with `/`; it needs no icon column.
 			if (item.kind !== 'command') {
 				const icon = document.createElement('span');
 				icon.className = 'mention-icon';
+				icon.setAttribute('aria-hidden', 'true');
 				icon.textContent = PICKER_ICONS[item.kind] || 'S';
 				row.append(icon);
 			}
@@ -7453,28 +8307,20 @@ declare global {
 			label.textContent = item.label;
 			const detail = document.createElement('span');
 			detail.className = 'mention-detail';
-			detail.textContent = item.description || '';
+			detail.textContent = mentionDetail(item);
 			row.append(label, detail);
 			// The full row hovers: a label the width clamped is still readable in full.
-			row.title = item.label + '\n' + (item.description || '');
+			row.title = item.label + '\n' + detail.textContent;
 			row.addEventListener('mousedown', (event?: any) => event.preventDefault());
 			row.addEventListener('mouseenter', () => {
-				if (!mention) {
-					return;
-				}
-				mention.active = index;
-				for (const other of mentionList.querySelectorAll('.mention-row')) {
-					other.classList.toggle('active', other === row);
-					other.setAttribute('aria-selected', String(other === row));
+				if (mention && row.parentElement === mentionList) {
+					selectMention(index, false);
 				}
 			});
 			row.addEventListener('click', () => acceptMention(item));
 			mentionList.appendChild(row);
 		});
-		const active = mentionList.querySelector('.mention-row.active');
-		if (active) {
-			active.scrollIntoView({ block: 'nearest' });
-		}
+		selectMention(mention.active);
 	}
 
 	function requestMention(immediate?: any) {
@@ -7482,12 +8328,36 @@ declare global {
 			return;
 		}
 		clearTimeout(mention.timer);
+		// Invalidate the rows *before* the debounce. Even Enter in the next key event sees a
+		// pending query, never a stale reference or a momentarily empty send-through menu.
+		const id = ++nextMentionRequestId;
+		mention.id = id;
+		mention.pending = true;
+		mention.items = [];
+		mention.active = -1;
+		mention.hint = '';
+		// The host caps its query at REFERENCE_LIMITS.queryChars. A truncated answer cannot
+		// identify the run the reader typed.
+		if (mention.query.length > 256) {
+			mention.pending = false;
+			mention.hint = 'Search is limited to 256 characters.';
+		}
+		renderMention();
+		if (!mention.pending) {
+			return;
+		}
 		const send = () => {
-			if (!mention || mention.mode === 'categories' || mention.mode === 'command' || mention.mode === 'skill') {
+			if (!mention?.pending || mention.id !== id) {
 				return;
 			}
-			mention.id += 1;
-			post({ type: 'mentionQuery', id: mention.id, kind: mention.mode, query: mention.query });
+			mention.timer = setTimeout(() => {
+				if (mention?.pending && mention.id === id) {
+					mention.pending = false;
+					mention.hint = 'Search timed out. Edit the query to retry.';
+					renderMention();
+				}
+			}, 10_000);
+			post({ type: 'mentionQuery', id: String(id), kind: mention.mode, query: mention.query });
 		};
 		if (immediate) {
 			send();
@@ -7512,24 +8382,29 @@ declare global {
 		const local = query.kind === 'command' || query.kind === 'skill';
 		if (mentionDismissed) {
 			// The same run the reader closed: stay closed until they type a new trigger or move out.
-			if (mentionDismissed.start === query.start && mentionDismissed.kind === query.kind) {
+			if (mentionDismissed.sessionId === state?.sessionId && mentionDismissed.start === query.start && mentionDismissed.kind === query.kind) {
 				return;
 			}
 			mentionDismissed = null;
 		}
-		if (!mention) {
+		if (!mention || mention.start !== query.start) {
 			openMention(local ? query.kind : 'categories', query.start, query.end);
 		}
 		if (!mention) {
 			return;
 		}
-		mention.start = query.start;
+		const moved = mention.end !== query.end;
 		mention.end = query.end;
 		// Cut at the first prose mark before folding: folding would turn `：` into `:` and lose the
 		// difference between a Chinese comma after a note name and a real range/symbol colon.
 		const original = String(query.text ?? '');
 		const cut = original.search(MENTION_QUERY_END);
 		const raw = halfWidth(cut < 0 ? original : original.slice(0, cut));
+		if (local || !raw) {
+			clearTimeout(mention.timer);
+			mention.pending = false;
+			mention.autoAccept = false;
+		}
 		if (local) {
 			// Commands and skills are in `state`: filter here, and never ask the host for a row it
 			// already sent.
@@ -7561,7 +8436,9 @@ declare global {
 			closeMention();
 			return;
 		}
-		let mode = mention.mode;
+		// Typing while a selection is being read starts a file lookup. The selection must no
+		// longer auto-accept on top of the newly typed text.
+		let mode = mention.mode === 'selection' ? 'categories' : mention.mode;
 		let text = raw;
 		if (raw.startsWith('symbol:')) {
 			mode = 'symbol';
@@ -7576,22 +8453,17 @@ declare global {
 		} else if (mode === 'symbol') {
 			text = raw.startsWith('symbol:') ? raw.slice('symbol:'.length) : raw;
 		}
-		if (mode === 'selection') {
-			text = '';
-		}
 		if (mode === 'folder' && text.endsWith('/')) {
 			text = text.slice(0, -1);
 		}
-		const changed = mode !== mention.mode || text !== mention.query;
+		const changed = moved || mode !== mention.mode || text !== mention.query;
 		mention.mode = mode;
 		mention.query = text;
 		if (changed) {
-			mention.active = 0;
-			mention.hint = '';
-		}
-		renderMention();
-		if (changed) {
+			mention.autoAccept = false;
 			requestMention(false);
+		} else {
+			renderMention();
 		}
 	}
 
@@ -7608,14 +8480,14 @@ declare global {
 			active: 0,
 			id: 0,
 			timer: 0,
+			pending: false,
 			composing: false,
 			autoAccept: false,
 		};
-		renderMention();
 	}
 
 	function acceptMention(item?: any) {
-		if (!mention) {
+		if (!mention || mention.pending || !mentionRows().includes(item)) {
 			return;
 		}
 		if (item.kind === 'mode') {
@@ -7625,7 +8497,6 @@ declare global {
 			mention.hint = '';
 			mention.active = 0;
 			mention.autoAccept = item.mode === 'selection';
-			renderMention();
 			requestMention(true);
 			return;
 		}
@@ -7671,18 +8542,25 @@ declare global {
 			dismissMention();
 			return true;
 		}
+		if (event.key === 'Tab' && (event.shiftKey || !rows.length)) {
+			dismissMention();
+			return false;
+		}
 		if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
 			// The menu owns the arrows even while it has no rows: moving the caret would close it.
 			event.preventDefault();
 			if (rows.length) {
 				const delta = event.key === 'ArrowDown' ? 1 : -1;
-				mention.active = (mention.active + delta + rows.length) % rows.length;
-				renderMention();
+				selectMention((mention.active + delta + rows.length) % rows.length);
 			}
 			return true;
 		}
 		if (event.key === 'Enter' || event.key === 'Tab') {
 			if (!rows.length) {
+				if (mention.pending || (mention.mode !== 'command' && mention.mode !== 'skill')) {
+					event.preventDefault();
+					return true;
+				}
 				closeMention();
 				return false;
 			}
@@ -7710,7 +8588,7 @@ declare global {
 	 * Enter and Escape, and Shift+Enter closes it and inserts the newline the editor owns.
 	 */
 	function composerKey(event?: any) {
-		if (mention && event.key === 'Enter' && event.shiftKey) {
+		if (mention && event.key === 'Enter' && (event.shiftKey || event.altKey)) {
 			closeMention();
 			return false;
 		}
@@ -7773,7 +8651,99 @@ declare global {
 	/** What one paste may carry. The kernel bounds a stored text attachment at the same size. */
 	const MAX_PASTE_CHARS = 200_000;
 	const MAX_COMPOSER_PASTES = 6;
-	const composerPastes = [];
+	// These objects stay inside this webview. An editor state includes the selection, history and
+	// reference marks, so moving between chats cannot leak a pick through Undo. No file bytes or
+	// draft text go into the persisted VS Code webview state.
+	interface ComposerDraft {
+		snapshot?: unknown;
+		hasText: boolean;
+		version: number;
+		pending?: string;
+		images: any[];
+		pastes: any[];
+		reads: Set<Promise<unknown>>;
+		error?: string;
+		previous?: DraftContents;
+	}
+	type DraftContents = Pick<ComposerDraft, 'snapshot' | 'hasText' | 'images' | 'pastes'>;
+	const drafts = new Map<string | null, ComposerDraft>();
+	function draftFor(id: string | null): ComposerDraft {
+		let value = drafts.get(id);
+		if (!value) {
+			value = { hasText: false, version: 0, images: [], pastes: [], reads: new Set() };
+			drafts.set(id, value);
+		}
+		return value;
+	}
+	let owner = draftFor(null);
+	// A delayed attachment read can span A → B → A. Returning to A must not send
+	// a message the reader saw stop when they left it.
+	let composerVisit = 0;
+	let composerPastes = owner.pastes;
+	let composerImages = owner.images;
+	const recoverDraft = document.createElement('button');
+	recoverDraft.type = 'button';
+	recoverDraft.className = 'ghost draft-recovery';
+	recoverDraft.hidden = true;
+	recoverDraft.textContent = 'Restore unsent draft';
+	composerPastesEl.before(recoverDraft);
+
+	function rememberComposer() {
+		owner.hasText = !composer.isEmpty();
+		owner.snapshot = owner.hasText ? composer.snapshot() : undefined;
+	}
+	function showComposer() {
+		composerPastes = owner.pastes;
+		composerImages = owner.images;
+		composer.restore(owner.snapshot);
+		renderComposerImages();
+		renderComposerPastes();
+		recoverDraft.hidden = !owner.previous;
+		if (owner.error) {
+			addNotice(owner.error);
+			owner.error = undefined;
+		}
+	}
+	function switchComposer(id: string | null, first: boolean) {
+		// An initial keystroke can precede the first host snapshot.
+		if (first && id && drafts.get(null) === owner) {
+			adoptNewChat(id);
+		}
+		const next = draftFor(id);
+		if (next === owner) {
+			return;
+		}
+		rememberComposer();
+		composerVisit++;
+		owner = next;
+		draft = false;
+		showComposer();
+	}
+	function adoptNewChat(id: string) {
+		const initial = drafts.get(null);
+		if (initial && !drafts.has(id)) {
+			drafts.delete(null);
+			drafts.set(id, initial);
+		}
+	}
+	function hasDraft(value?: ComposerDraft) {
+		return !!(value && (value.hasText || value.pastes.length || value.images.length || value.reads.size || value.previous));
+	}
+	// If text arrived during a turn, keep both versions. Swapping also lets the reader get back
+	// to their newer prompt without dropping its files.
+	recoverDraft.addEventListener('click', () => {
+		if (!owner.previous || owner.pending || owner.reads.size || draft) {
+			return;
+		}
+		rememberComposer();
+		const { snapshot, hasText, images, pastes, previous } = owner;
+		owner.previous = hasText || images.length || pastes.length ? { snapshot, hasText, images, pastes } : undefined;
+		Object.assign(owner, previous);
+		owner.version++;
+		closeMention();
+		showComposer();
+		composer.focus();
+	});
 	let pasteSeq = 0;
 
 	function renderComposerPastes() {
@@ -7801,6 +8771,7 @@ declare global {
 			chip.append(label, remove);
 			composerPastesEl.appendChild(chip);
 		});
+		renderAttachmentsToggle();
 	}
 
 	/** The bound leaves no half surrogate pair at the cut: a paste can end anywhere. */
@@ -7851,8 +8822,6 @@ declare global {
 	const MAX_COMPOSER_IMAGES = 6;
 	const MAX_COMPOSER_BYTES = 4 * 1024 * 1024;
 	const MAX_COMPOSER_DOCUMENT_BYTES = 20 * 1024 * 1024;
-	const composerImages = [];
-	const pendingReads = new Set();
 
 	function renderComposerImages() {
 		composerImagesEl.innerHTML = '';
@@ -7885,6 +8854,7 @@ declare global {
 			}
 			composerImagesEl.appendChild(chip);
 		});
+		renderAttachmentsToggle();
 	}
 
 	/* ------------------------------------------------------------------ composer references */
@@ -8139,7 +9109,7 @@ declare global {
 		if (!image && !pdf) {
 			return;
 		}
-		if (composerImages.length >= MAX_COMPOSER_IMAGES) {
+		if (composerImages.length + owner.reads.size >= MAX_COMPOSER_IMAGES) {
 			addNotice('Only ' + MAX_COMPOSER_IMAGES + ' attachments can be added to one message.');
 			return;
 		}
@@ -8151,26 +9121,34 @@ declare global {
 			addNotice('A PDF is over the 20 MiB limit and was not attached.');
 			return;
 		}
+		const target = owner;
 		const read = (async () => {
 			try {
 				const dataUrl = await readDataUrl(file);
-				if (pdf) {
-					composerImages.push({ kind: 'document', name: file.name || 'document.pdf', dataUrl });
-				} else {
-					const prepared: any = await downscaled(dataUrl);
-					const name =
-						prepared === dataUrl
-							? file.name || 'image'
-							: 'image.' + (prepared.startsWith('data:image/webp') ? 'webp' : 'jpg');
-					composerImages.push({ kind: 'image', name, dataUrl: prepared });
+				const prepared: any = pdf ? dataUrl : await downscaled(dataUrl);
+				const name = pdf
+					? file.name || 'document.pdf'
+					: prepared === dataUrl
+						? file.name || 'image'
+						: 'image.' + (prepared.startsWith('data:image/webp') ? 'webp' : 'jpg');
+				const item = { kind: pdf ? 'document' : 'image', name, dataUrl: prepared };
+				target.images.push(item);
+				if (target === owner) {
+					renderComposerImages();
 				}
-				renderComposerImages();
+				return item;
 			} catch {
-				addNotice(pdf ? 'A PDF could not be read.' : 'An image could not be read.');
+				const error = pdf ? 'A PDF could not be read.' : 'An image could not be read.';
+				if (target === owner) {
+					addNotice(error);
+				} else {
+					target.error = error;
+				}
+				return null;
 			}
 		})();
-		pendingReads.add(read);
-		read.finally(() => pendingReads.delete(read));
+		target.reads.add(read);
+		void read.finally(() => target.reads.delete(read));
 	}
 
 	/* ------------------------------------------------------------------ inline composer */
@@ -8184,7 +9162,10 @@ declare global {
 	const composer = window.__comonadComposer.create(
 		composerMount,
 		{
-			onChange() {},
+			onChange() {
+				owner.version++;
+				owner.hasText = !composer.isEmpty();
+			},
 			onQuery(query?: any) {
 				applyQuery(query);
 			},
@@ -8206,55 +9187,93 @@ declare global {
 		{ text: '', spans: [] },
 	);
 
-	let submitting = false;
-	/** What the host has not accepted yet. The composer keeps it until `turn-start` settles it. */
-	let pendingSend: any = null;
-	/**
-	 * The host accepted the send: clear exactly what was sent. A prompt the user edited while the
-	 * host was accepting it, or attachments added after Send, are left alone.
-	 */
-	function acceptPendingSend() {
-		if (!pendingSend) {
-			submitting = false;
+	// Only a receipt sent to this view can settle a submission. A turn-start is broadcast to all
+	// panels, including ones whose draft the user still wants to edit.
+	interface PendingSend {
+		target: ComposerDraft;
+		snapshot: unknown;
+		version: number;
+		hasText: boolean;
+		sentImages: any[];
+		sentPastes: any[];
+		accepted?: boolean;
+	}
+	const pendingSends = new Map<string, PendingSend>();
+	function captureSend(requestId: string, sentImages: any[], sentPastes: any[]) {
+		owner.pending = requestId;
+		pendingSends.set(requestId, {
+			target: owner,
+			snapshot: composer.snapshot(),
+			version: owner.version,
+			hasText: !composer.isEmpty(),
+			sentImages,
+			sentPastes,
+		});
+	}
+	function acceptPendingSend(requestId: string) {
+		const submitted = pendingSends.get(requestId);
+		if (!submitted || submitted.accepted || submitted.target.pending !== requestId) {
 			return;
 		}
-		// The text is the user's: a prompt edited while the host accepted it is not the one sent.
-		if (composer.getText() === pendingSend.text) {
-			composer.clear();
-		}
-		for (const paste of pendingSend.sentPastes) {
-			const at = composerPastes.indexOf(paste);
-			if (at >= 0) {
-				composerPastes.splice(at, 1);
+		const { target, version, sentImages, sentPastes } = submitted;
+		submitted.accepted = true;
+		target.pending = undefined;
+		if (target.version === version) {
+			target.snapshot = undefined;
+			target.hasText = false;
+			if (target === owner) {
+				composer.restore();
+				closeMention();
 			}
 		}
-		for (const image of pendingSend.sentImages) {
-			const at = composerImages.indexOf(image);
-			if (at >= 0) {
-				composerImages.splice(at, 1);
+		// Remove by identity. Files added after the click and subsequent edits stay in place.
+		for (const [list, sent] of [[target.images, sentImages], [target.pastes, sentPastes]]) {
+			for (const item of sent) {
+				const at = list.indexOf(item);
+				if (at >= 0) {
+					list.splice(at, 1);
+				}
 			}
 		}
-		renderComposerPastes();
-		renderComposerImages();
-		pendingSend = null;
-		submitting = false;
-	}
-	/** The host refused before accepting: keep the text and the pills so the user can send them again. */
-	function refusePendingSend(message?: any) {
-		const refused = pendingSend;
-		pendingSend = null;
-		submitting = false;
-		const text = message && typeof message.text === 'string' ? message.text : refused ? refused.text : '';
-		const spans = refused ? refused.spans : [];
-		// Only an empty box is refilled: anything typed while the host was deciding is newer.
-		if ((text || spans.length) && composer.isEmpty()) {
-			composer.setDocument(text, spans);
-			closeMention();
-		}
-		if (text || spans.length) {
-			composer.focus();
+		if (target === owner) {
+			renderComposerImages();
+			renderComposerPastes();
 		}
 	}
+
+	function finishPendingSend(requestId: string, refused: boolean) {
+		const submitted = pendingSends.get(requestId);
+		if (!submitted) {
+			return;
+		}
+		pendingSends.delete(requestId);
+		const { target, accepted, snapshot, hasText, sentImages: images, sentPastes: pastes } = submitted;
+		if (target.pending === requestId) {
+			target.pending = undefined;
+		}
+		if (!refused || (!accepted && target.version === submitted.version &&
+			images.every((image) => target.images.includes(image)) && pastes.every((paste) => target.pastes.includes(paste)))) {
+			// A preflight can finish after the user has replaced the draft. Only skip recovery
+			// when the submitted contents are still present in that chat.
+			return;
+		}
+		if (target === owner) {
+			rememberComposer();
+		}
+		const original = { snapshot, hasText, images, pastes };
+		if (target.hasText || target.images.length || target.pastes.length || target.reads.size) {
+			target.previous = original;
+			if (target === owner) {
+				recoverDraft.hidden = false;
+			}
+		} else {
+			Object.assign(target, original);
+			if (target === owner) {
+				showComposer();
+			}
+		}
+	}
+
 	async function submit() {
 		if (deleteMode) {
 			addNotice('Finish the delete selection or press Escape first.');
@@ -8264,36 +9283,56 @@ declare global {
 			addNotice('A turn is still running in this chat — press Stop or wait for it to finish.');
 			return;
 		}
-		if (submitting) {
+		if (owner.pending || !state) {
 			return;
 		}
-		submitting = true;
+		const requestId = crypto.randomUUID();
+		const sessionId = state.sessionId ?? null;
+		const visit = composerVisit;
+		const target = owner;
+		const text = composer.getText();
+		const spans = composer.getSpans();
+		const references = composer.getReferences();
+		const reads = [...target.reads];
+		if (!text && !reads.length && !composerImages.length && !composerPastes.length && !references.length) {
+			return;
+		}
+		closeMention();
+		const sentImages = [...composerImages];
+		const sentPastes = [...composerPastes];
+		captureSend(requestId, sentImages, sentPastes);
 		try {
-			// A read still in flight is part of what is being sent.
-			if (pendingReads.size) {
-				await Promise.all([...pendingReads]);
+			if (reads.length) {
+				const ready = await Promise.all(reads);
+				sentImages.push(...ready.filter(Boolean));
+				if (visit !== composerVisit || target !== owner || sessionId !== (state.sessionId ?? null)) {
+					finishPendingSend(requestId, true);
+					const hint = 'Chat changed while reading attachments. Check the draft and send again.';
+					if (target === owner) {
+						addNotice(hint);
+					} else {
+						target.error ??= hint;
+					}
+					return;
+				}
+				if (ready.some((item) => !item)) {
+					finishPendingSend(requestId, true);
+					return;
+				}
+				if (sentImages.some((file) => !target.images.includes(file)) || sentPastes.some((file) => !target.pastes.includes(file))) {
+					finishPendingSend(requestId, true);
+					addNotice('Attachments changed. Check the prompt and send it again.');
+					return;
+				}
 			}
-			const text = composer.getText();
-			const spans = composer.getSpans();
-			const references = composer.getReferences();
-			// A message may be pills only: the picks are the message.
-			if (!text && !composerImages.length && !composerPastes.length && !references.length) {
-				submitting = false;
-				return;
-			}
-			closeMention();
-			const sentImages = [...composerImages];
-			const sentPastes = [...composerPastes];
 			const attachments = [
 				...sentPastes.map((paste?: any) => ({ kind: 'text', name: paste.name, text: paste.text })),
 				...sentImages.map((attachment?: any) => ({ kind: attachment.kind, name: attachment.name, data: attachment.dataUrl })),
 			];
-			// The spans were measured on this exact text: a refusal puts text and pills back together.
-			pendingSend = { text, spans, sentImages, sentPastes };
-			post({ type: 'send', text, references, referenceSpans: spans, attachments });
+			post({ type: 'send', text, references, referenceSpans: spans, attachments, sessionId, requestId });
 			composer.focus();
 		} catch (error) {
-			submitting = false;
+			finishPendingSend(requestId, true);
 			throw error;
 		}
 	}
@@ -8313,25 +9352,34 @@ declare global {
 			submit();
 			return;
 		}
-		// Quiet is the one type with a prompt of its own, and it is the one the host refuses when the
-		// box is empty — so the box is emptied here and the answer comes back as a notice. A quiet
-		// turn has no attachment channel, so its pasted blocks join the prompt text, material first.
+		if (!state || owner.pending) {
+			return;
+		}
+		const requestId = crypto.randomUUID();
+		// Quiet accepts text only. Retain it until the originating view gets its own receipt.
 		const text =
 			trigger === 'quiet'
 				? [...composerPastes.map((paste?: any) => paste.text), composer.getText()].filter(Boolean).join('\n\n')
 				: '';
 		if (trigger === 'quiet') {
-			if (composer.getReferences().length) {
-				addNotice('References are not sent with a quiet turn.');
+			if (composer.getReferences().length || composerImages.length || owner.reads.size) {
+				addNotice('Quiet accepts text only. Remove references and files to send privately.');
+				return;
 			}
-			if (text.trim()) {
-				pendingSend = { text: text.trim(), spans: [], sentImages: [], sentPastes: [...composerPastes] };
+			if (!text.trim()) {
+				addNotice('Quiet needs a prompt in the box — say what to ask privately.');
+				return;
 			}
-			composer.clear();
-			composerPastes.length = 0;
-			renderComposerPastes();
+			captureSend(requestId, [], [...composerPastes]);
 		}
-		post({ type: 'generate', trigger, text });
+		if (trigger === 'impersonate') {
+			if (!composer.isEmpty() || composerImages.length || composerPastes.length || owner.reads.size) {
+				addNotice('Send or clear your draft before asking Comonad to write your next message.');
+				return;
+			}
+			impersonation = requestId;
+		}
+		post({ type: 'generate', trigger, text, sessionId: state.sessionId ?? null, requestId });
 		composer.focus();
 	}
 
@@ -8359,7 +9407,19 @@ declare global {
 	// consumes Enter, Shift+Enter, paste and drop itself, and `composerKey` gives the picker its keys
 	// first. Nothing here listens to the mount: its content is the composer's DOM.
 	document.addEventListener('keydown', (event?: any) => {
-		if (event.key !== 'Escape') {
+		if (event.key === 'Tab' && !event.defaultPrevented && (subagentView || taskGraphShown || contextCardOpen)) {
+			const box = $(subagentView ? 'subagent-view' : taskGraphShown ? 'task-graph-view' : 'context-card');
+			const items = [...box.querySelectorAll('button, a[href], input, select, textarea, summary, [tabindex]')]
+				.filter((node) => node.tabIndex >= 0 && !node.disabled && !node.closest('[inert]') && node.getClientRects().length);
+			const active = items.indexOf(document.activeElement);
+			const atEdge = event.shiftKey ? active === 0 : active === items.length - 1;
+			if (items.length && (active < 0 || atEdge)) {
+				event.preventDefault();
+				items[event.shiftKey ? items.length - 1 : 0].focus();
+			}
+			return;
+		}
+		if (event.defaultPrevented || event.key !== 'Escape') {
 			return;
 		}
 		// Escape belongs to the IME while a candidate is being composed; it must not close the picker.
@@ -8375,7 +9435,8 @@ declare global {
 			return;
 		}
 		if (!modelFlyout.hidden) {
-			hideFlyout();
+			event.preventDefault();
+			backFromFlyout();
 			return;
 		}
 		if (contextCardOpen) {
@@ -8383,7 +9444,8 @@ declare global {
 			closeContextCard(true);
 			return;
 		}
-		if (closeToolMenus() || closeMenus()) {
+		if (closeToolMenus() || closeMenus(true)) {
+			event.preventDefault();
 			return;
 		}
 		if (chatsOpen) {
@@ -8442,6 +9504,14 @@ declare global {
 		}
 	});
 	jumpButton.addEventListener('click', () => {
+		if (jumpButton.classList.contains('has-decision')) {
+			const pending = pendingCards.get(jumpButton.dataset.decision);
+			if (pending?.isConnected) {
+				pending.scrollIntoView({ block: 'start' });
+				pending.focus({ preventScroll: true });
+				return;
+			}
+		}
 		pinned = true;
 		scroll(true);
 	});
@@ -8452,16 +9522,19 @@ declare global {
 			return;
 		}
 		changesOpen = !changesOpen;
-		renderChanges(pendingChanges, reviewedChanges);
+		syncTrays('changes');
 	});
 	todosToggle.addEventListener('click', () => {
 		todosOpen = !todosOpen;
+		syncTrays('todos');
+		if (shortWindow.matches) {
+			return;
+		}
 		try {
 			localStorage.setItem(TODOS_FOLDED_KEY, todosOpen ? '0' : '1');
 		} catch {
 			// The fold still works for this session; only the remembered preference is lost.
 		}
-		renderTodos();
 	});
 	todosNew.addEventListener('click', () => {
 		if (!state || !state.sessionId) {
@@ -8469,9 +9542,9 @@ declare global {
 		}
 		post({ type: 'resetTodos', sessionId: state.sessionId });
 	});
-	$('changes-undo').addEventListener('click', () => post({ type: 'undoAll' }));
-	$('changes-keep').addEventListener('click', () => post({ type: 'keepAll' }));
-	$('changes-review').addEventListener('click', () => post({ type: 'review' }));
+	$('changes-undo').addEventListener('click', () => post({ type: 'undoAll', sessionId: state?.sessionId ?? null }));
+	$('changes-keep').addEventListener('click', () => post({ type: 'keepAll', sessionId: state?.sessionId ?? null }));
+	$('changes-review').addEventListener('click', () => post({ type: 'review', sessionId: state?.sessionId ?? null }));
 
 	/* ------------------------------------------------------------------ focus */
 

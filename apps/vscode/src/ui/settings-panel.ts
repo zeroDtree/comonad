@@ -7,6 +7,8 @@ import {
 	COMONAD_BLOCK,
 	COMONAD_BLOCKS,
 	type ComonadBlockId,
+	type Config,
+	CONFIG_KEYS,
 	type ContextForm,
 	DANGER_LABELS,
 	DEFAULT_BLOCK_PREFIX,
@@ -14,15 +16,15 @@ import {
 	describe,
 	ensureSettingsFile,
 	estimateTokens,
-	formatModelId,
 	groupModelChoices,
-	isLoopbackBase,
 	type McpServerSettings,
+	mergeToolLayout,
 	MODE_LABELS,
 	normalizeAgentPatch,
 	parsePromptLayout,
 	parseRule,
 	parseToolLayout,
+	readSettings,
 	type PluginNode,
 	pluginNodeStatus,
 	pluginTree,
@@ -44,18 +46,33 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { isSettingsGuestMessage, type SettingsGuestMessage } from '../shared/settings-protocol';
-import { definitionIdOf } from '@comonad/model';
-import type { ProviderEntry, ProviderLayer } from '@comonad/model';
+import { isSettingsGuestMessage, type SettingsGuestMessage, type SettingsHostMessage, type SettingsSessionTarget } from '../shared/settings-protocol';
+import { definitionIdOf, parseModelRef } from '@comonad/model';
+import type { ProviderEntry } from '@comonad/model';
+import { modelFacts } from './model-facts';
 import { registerCommand } from './register';
+import {
+	assertModelTarget, configureModel, defaultModelScope, parseSetupRef, type ProviderPreset, type ProviderSave,
+	repairModelKey, scopeTitle, withoutOrigin,
+} from './model-setup';
+
+export { configureModel, parseSetupRef } from './model-setup';
 
 /** Webview settings panel: the core tabs. */
 
 /** A message's scope, defaulting to the user's own file when an older client sends none. */
-const panelScope = (value: unknown): SettingsTarget =>
-	value === 'workspace' || value === 'session' ? value : 'user';
+const panelScope = (value: unknown): SettingsTarget => {
+	if (value === undefined) {
+		return 'user';
+	}
+	if (value !== 'user' && value !== 'workspace' && value !== 'session') {
+		throw new Error('Unknown settings scope.');
+	}
+	return value;
+};
 
 /** The same message for a control that can only live in one of the two settings files. */
 const fileScope = (value: unknown): SettingsScope => {
@@ -155,12 +172,66 @@ export function providerStatusRow(
 	};
 }
 
+interface SettingsLocation {
+	tab?: string;
+	field?: string;
+	sessionId?: string | null;
+	providerId?: string;
+}
+
 export function settingsPanel(ctx: Context): void {
+	let initialLocation: SettingsLocation | undefined;
 	let panel: vscode.WebviewPanel | null = null;
-	/** The scope the webview last selected, so chat switches only repaint while Session is open. */
+	/** The last acknowledged scope. A chat edit must belong to that selection. */
 	let panelScopeName: SettingsTarget = 'workspace';
-	/** The last active-chat availability, so creating/deleting a chat updates the Session button. */
-	let lastSessionAvailable = false;
+	let sessionRevision = 0;
+	let lastSessionId: string | undefined;
+	let lastSessionTitle: string | undefined;
+	let lastSessionOverlay = '';
+	let lastSessionValues = '';
+	let writingSession = false;
+
+	// Watch identity immediately, before debounced paints. Even A -> B -> A must invalidate a
+	// delayed edit of A. A turn, rename or model-list refresh need not interrupt a run of edits.
+	const observeSession = (session = ctx.sessions.active(), config?: Config): boolean => {
+		const idChanged = session?.id !== lastSessionId;
+		const titleChanged = session?.title !== lastSessionTitle;
+		const overlay = JSON.stringify(ctx.settings.sessionOverlay(session));
+		const values = config ? JSON.stringify(SESSION_KEYS.map(key => config[key])) : lastSessionValues;
+		const changed = overlay !== lastSessionOverlay || values !== lastSessionValues;
+		if (idChanged || (changed && !writingSession)) {
+			sessionRevision++;
+		}
+		lastSessionId = session?.id;
+		lastSessionTitle = session?.title;
+		lastSessionOverlay = overlay;
+		lastSessionValues = values;
+		return idChanged || titleChanged || changed;
+	};
+	const sessionTarget = (target: SettingsSessionTarget) => {
+		const session = ctx.sessions.active();
+		observeSession(session, session ? ctx.settings.get(session) : undefined);
+		if (!session || panelScopeName !== 'session' || target.sessionId !== session.id || target.revision !== sessionRevision) {
+			throw new Error('The active chat or its settings changed. Review the current chat before saving.');
+		}
+		return session;
+	};
+	const writeSession = (session: ReturnType<typeof sessionTarget>, patch?: Record<string, unknown>): void => {
+		// updateSettings emits synchronous events. Acknowledge our own new values without
+		// invalidating the next control's already queued edit from this same selection.
+		writingSession = true;
+		try {
+			if (patch) {
+				ctx.sessions.updateSettings(session, patch);
+			} else {
+				ctx.sessions.resetSettings(session);
+				sessionRevision++;
+			}
+			observeSession(session, ctx.settings.get(session));
+		} finally {
+			writingSession = false;
+		}
+	};
 	// One message at a time: two live saves must not interleave their writes.
 	let queue: Promise<void> = Promise.resolve();
 	// The plugin list is the host's own service, and the host is what mounts this row: it is read when
@@ -170,6 +241,29 @@ export function settingsPanel(ctx: Context): void {
 	const reconnectMcp = async (): Promise<void> => {
 		await ctx.mcp.reload();
 		await ctx.mcp.ensure();
+	};
+	// A successful write stays successful if a process subsequently fails to start. The MCP
+	// service reports per-server failures through status(), not by rejecting ensure().
+	const mcpResult = async (scope?: SettingsScope) => {
+		const saved = scope ? `MCP settings saved in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}. ` : '';
+		if (scope === 'user' && Object.hasOwn(ctx.host.layers().workspace, 'mcpServers')) {
+			return { type: 'ok', message: saved + 'Workspace MCP settings are still active.' };
+		}
+		let failure = '';
+		try {
+			await reconnectMcp();
+			const failed = ctx.mcp.status().filter(row => row.error);
+			if (failed.length) {
+				failure = `Could not start ${failed.map(row => row.name).join(', ')}. Review the server status and retry Reload.`;
+			}
+		} catch {
+			failure = 'MCP reload failed. Review the server status and retry Reload.';
+		}
+		return {
+			type: failure && !scope ? 'error' : 'ok',
+			message: saved + (failure || 'MCP servers reloaded.'),
+			reloadFailed: Boolean(failure),
+		};
 	};
 	/** One row per plugin, with what it provides, what it needs and who needs it. */
 	const pluginDependencies = () => (pluginHost()?.dependencies() ?? []).map((row) => ({ ...row, requires: row.requires.map((require) => ({ ...require })) }));
@@ -188,8 +282,7 @@ export function settingsPanel(ctx: Context): void {
 		const trusted = ctx.settings.trusted();
 		const session = ctx.sessions.active();
 		const fallback = workspaceFirstScope(workspace, trusted);
-		const defaultScope =
-			initialScope === 'session' ? (session ? 'session' : fallback) : (initialScope ?? fallback);
+		const defaultScope = initialScope === 'session' && session ? 'session' : initialScope === 'user' ? 'user' : fallback;
 		return {
 			defaultScope,
 			folderOpen: Boolean(workspace),
@@ -199,6 +292,15 @@ export function settingsPanel(ctx: Context): void {
 			sessionAvailable: Boolean(session),
 			sessionTitle: session?.title ?? '',
 		};
+	};
+	const selectScope = (scope: SettingsTarget): void => {
+		const next = scopeState(scope).defaultScope;
+		if (next === 'session' && panelScopeName !== 'session') {
+			// Only the snapshot acknowledging this selection may authorize writes. An older User
+			// view may still have the same chat id from a previous visit.
+			sessionRevision++;
+		}
+		panelScopeName = next;
 	};
 
 	/** One level of directories for the working-directory picker. */
@@ -305,42 +407,35 @@ export function settingsPanel(ctx: Context): void {
 	 * Writes what the panel sent. Only keys the patch actually carries are touched: the live controls
 	 * send one key at a time, and none may write a stale value for something it does not own.
 	 */
-	const apply = async (patch: Record<string, unknown>, scope: SettingsTarget): Promise<void> => {
-		const session =
-			scope === 'session' ? (ctx.sessions.active() ?? ctx.sessions.ensureActive(ctx.agent.policyFor())) : undefined;
-		const current = ctx.settings.get(session);
+	const apply = async (patch: Record<string, unknown>, scope: SettingsTarget, target: SettingsSessionTarget): Promise<void> => {
+		if (scope !== 'session' && (target.sessionId !== undefined || target.revision !== undefined)) {
+			throw new Error('A chat edit cannot be saved to a settings file.');
+		}
+		const session = scope === 'session' ? sessionTarget(target) : undefined;
+		const current = scope === 'session' ? ctx.settings.get(session) : ctx.settings.getForScope(scope);
 		const next: Record<string, unknown> = { ...normalizeAgentPatch(patch, current) };
 		if (Object.hasOwn(patch, 'allow') || Object.hasOwn(patch, 'ask') || Object.hasOwn(patch, 'deny')) {
 			next.permissions = {
-				allow: ruleList(patch.allow ?? current.permissions.allow, 'allow'),
-				ask: ruleList(patch.ask ?? current.permissions.ask, 'ask'),
-				deny: ruleList(patch.deny ?? current.permissions.deny, 'deny'),
+				allow: Object.hasOwn(patch, 'allow') ? ruleList(patch.allow, 'allow') : current.permissions.allow,
+				ask: Object.hasOwn(patch, 'ask') ? ruleList(patch.ask, 'ask') : current.permissions.ask,
+				deny: Object.hasOwn(patch, 'deny') ? ruleList(patch.deny, 'deny') : current.permissions.deny,
 			};
 		}
+		if (Object.hasOwn(patch, 'mcpServers')) {
+			throw new Error('Edit MCP servers from the MCP page.');
+		}
 		if (scope === 'session') {
-			if (patch.mcpServers) {
-				throw new Error('MCP servers are shared across chats — switch to User or Workspace.');
+			if (Object.keys(next).some(key => !(SESSION_KEYS as readonly string[]).includes(key))) {
+				throw new Error('This setting is shared across chats. Switch to User or Workspace.');
 			}
-			ctx.sessions.updateSettings(session!, next);
+			writeSession(session!, next);
 			return;
 		}
-		const mcpServers =
-			patch.mcpServers && typeof patch.mcpServers === 'object'
-				? (patch.mcpServers as Record<string, unknown>)
-				: undefined;
-		// A key reads against the raw store under the defaulted view, so a value that did not actually
-		// change is not written back.
-		const seen: Record<string, unknown> = { ...ctx.host.config(), ...current };
-		for (const [key, value] of Object.entries(next)) {
-			if (!same(seen[key], value)) {
-				await ctx.settings.update(key, value, scope);
-			}
-		}
-		if (mcpServers) {
-			await ctx.settings.update('mcpServers', mcpServers, scope);
-		}
-		if (mcpServers) {
-			await reconnectMcp();
+		// An explicit choice equal to an inherited value still pins it to this file.
+		const raw = ctx.host.layers()[scope];
+		const entries = Object.fromEntries(Object.entries(next).filter(([key, value]) => !same(raw[key], value)));
+		if (Object.keys(entries).length) {
+			await ctx.settings.updateMany(entries, scope);
 		}
 	};
 
@@ -371,7 +466,7 @@ export function settingsPanel(ctx: Context): void {
 					modelsDirty = false;
 					lastModels = await ctx.model.availableModels({ refresh, refreshLocal });
 					modelsAt = Date.now();
-					if (!modelsDirty) {
+					if (!panel || !modelsDirty) {
 						break;
 					}
 					refresh = scope === 'all';
@@ -416,72 +511,89 @@ export function settingsPanel(ctx: Context): void {
 			)
 			.join('\n');
 
-	const pushState = (): void => {
+	const panelConfig = (config: Config) => ({
+		...modelFacts(ctx, config),
+		mode: config.mode,
+		approval: config.approval,
+		dangerousCommands: config.dangerousCommands,
+		approvalResponse: config.approvalResponse,
+		network: config.network,
+		sandboxMode: config.sandboxMode,
+		scratchCleanup: config.scratchCleanup,
+		scratchRetainDays: config.scratchRetainDays,
+		workingDirectory: config.workingDirectory,
+		commandTimeout: config.commandTimeout,
+		commandTimeoutOverride: config.commandTimeoutOverride,
+		planDirectory: config.planDirectory,
+		denyReadPaths: config.denyReadPaths,
+		budget: config.budget,
+		subagentBudget: config.subagentBudget,
+		subagentBudgetMode: config.subagentBudgetMode,
+		subagentConcurrency: config.subagentConcurrency,
+		orchestrationMode: config.orchestrationMode,
+		backgroundNotifications: config.backgroundNotifications,
+		displayForm: config.displayForm,
+		toolCard: config.toolCard,
+		autoCollapseProcess: config.autoCollapseProcess,
+		promptFoldLines: config.promptFoldLines,
+		contextForm: config.contextForm,
+		reasoningEffort: config.reasoningEffort,
+		contextWindow: config.contextWindow,
+		compactionHeadroom: config.compactionHeadroom,
+		compactionRetainPercent: config.compactionRetainPercent,
+		questionNotification: config.questionNotification,
+		excludeComonadFromReview: config.excludeComonadFromReview,
+		excludeGitignoredFromReferences: config.excludeGitignoredFromReferences,
+		excludeComonadFromReferences: config.excludeComonadFromReferences,
+		grepMaxHits: config.grepMaxHits,
+		chatWindow: config.chatWindow,
+		allowFullAccess: config.allowFullAccess,
+		budgetUsd: config.budgetUsd,
+		skills: config.skills,
+		instructions: config.instructions,
+		memory: config.memory,
+		checkpoints: config.checkpoints,
+		model: config.model,
+		providers: config.providers,
+		modelRoutes: config.modelRoutes,
+		permissions: config.permissions,
+		subagents: config.subagents,
+	});
+
+	const pushState = (requestId?: SettingsGuestMessage['requestId']): void => {
 		if (!panel) {
 			return;
 		}
 		const config = ctx.settings.get();
+		const user = ctx.settings.getForScope('user');
+		const layers = ctx.host.layers();
 		const session = ctx.sessions.active();
-		lastSessionAvailable = Boolean(session);
-		const sessionConfig = session ? ctx.settings.get(session) : null;
+		const sessionConfig = session ? ctx.settings.get(session) : undefined;
+		observeSession(session, sessionConfig);
 		const scope = scopeState();
 		// One walk of the plugin tree answers every question the panel asks about it.
 		const dependencies = pluginDependencies();
 		void panel.webview.postMessage({
 			type: 'state',
+			requestId,
+			selectedScope: panelScopeName,
 			providerLayers: ctx.settings.providerLayers(),
 			providerIssues: ctx.settings.providerIssues(),
-			sessionConfig,
+			sessionConfig: sessionConfig ? panelConfig(sessionConfig) : null,
 			sessionAvailable: Boolean(session),
 			sessionTitle: session?.title ?? '',
-			session: session ? { id: session.id, title: session.title, overrides: Object.keys(session.settings ?? {}) } : null,
+			session: session ? {
+				id: session.id,
+				title: session.title,
+				overrides: Object.keys(ctx.settings.sessionOverlay(session)),
+				revision: sessionRevision,
+			} : null,
 			sessionKeys: [...SESSION_KEYS],
-			config: {
-				mode: config.mode,
-				approval: config.approval,
-				dangerousCommands: config.dangerousCommands,
-				approvalResponse: config.approvalResponse,
-				network: config.network,
-				sandboxMode: config.sandboxMode,
-				scratchCleanup: config.scratchCleanup,
-				scratchRetainDays: config.scratchRetainDays,
-				workingDirectory: config.workingDirectory,
-				commandTimeout: config.commandTimeout,
-				commandTimeoutOverride: config.commandTimeoutOverride,
-				planDirectory: config.planDirectory,
-				denyReadPaths: config.denyReadPaths,
-				budget: config.budget,
-				subagentBudget: config.subagentBudget,
-				subagentBudgetMode: config.subagentBudgetMode,
-				subagentConcurrency: config.subagentConcurrency,
-				orchestrationMode: config.orchestrationMode,
-				backgroundNotifications: config.backgroundNotifications,
-				displayForm: config.displayForm,
-				toolCard: config.toolCard,
-				autoCollapseProcess: config.autoCollapseProcess,
-				promptFoldLines: config.promptFoldLines,
-				contextForm: config.contextForm,
-				reasoningEffort: config.reasoningEffort,
-				contextWindow: config.contextWindow,
-				compactionHeadroom: config.compactionHeadroom,
-				compactionRetainPercent: config.compactionRetainPercent,
-				questionNotification: config.questionNotification,
-				excludeComonadFromReview: config.excludeComonadFromReview,
-				excludeGitignoredFromReferences: config.excludeGitignoredFromReferences,
-				excludeComonadFromReferences: config.excludeComonadFromReferences,
-				grepMaxHits: config.grepMaxHits,
-				chatWindow: config.chatWindow,
-				allowFullAccess: config.allowFullAccess,
-				budgetUsd: config.budgetUsd,
-				skills: config.skills,
-				instructions: config.instructions,
-				memory: config.memory,
-				checkpoints: config.checkpoints,
-				model: config.model,
-				providers: config.providers,
-				modelRoutes: config.modelRoutes,
-				permissions: config.permissions,
-			},
+			config: panelConfig(config),
+			layerConfigs: { user: panelConfig(user), workspace: panelConfig(config) },
+			layerKeys: { user: Object.keys(layers.user), workspace: Object.keys(layers.workspace) },
+			// MCP is a whole-key override. Only a deliberate copy should cross this boundary.
+			mcpLayers: { user: layers.user.mcpServers ?? {}, workspace: layers.workspace.mcpServers ?? {} },
 			subagents: {
 				grants: config.subagents,
 				agents: ctx.catalog.agents.map((agent) => {
@@ -502,6 +614,7 @@ export function settingsPanel(ctx: Context): void {
 							return tool?.capability === 'rw' && tool.trackedWrite === true;
 						}),
 						canTest: listed.some((name) => ctx.tools.get(name)?.capability === 'shell_test'),
+						defaultGrant: subagentGrant({ subagents: {} }, agent),
 						files: grant.files,
 						test: grant.test,
 					};
@@ -594,8 +707,10 @@ export function settingsPanel(ctx: Context): void {
 	 * body) and every tool definition with its order/switch. Read on demand — it reads instruction
 	 * files and memory from disk — so the tab asks for it rather than waiting for a state push.
 	 */
-	const promptsSlice = async (): Promise<Record<string, unknown>> => {
+	const promptsSlice = async (scope: SettingsTarget): Promise<Record<string, unknown>> => {
 		const session = ctx.sessions.active();
+		const live = ctx.settings.get();
+		const editing = scope === 'user' ? ctx.settings.getForScope(scope) : live;
 		// The pane answers "what would the next turn carry": the active chat's effective policy,
 		// including its Session scope.
 		const policy = session ? ctx.agent.policyFor(session) : undefined;
@@ -603,9 +718,8 @@ export function settingsPanel(ctx: Context): void {
 		const visible = new Set(effective && policy ? ctx.tools.visible(policy).map((tool) => tool.name) : []);
 		const blocks = effective ? await ctx.agent.promptBlocks(effective) : [];
 		const byId = new Map(blocks.map((block) => [block.id, block]));
-		const layout = ctx.settings.get().prompts;
-		const toolsBlockEnabled = layout.find((entry) => entry.id === COMONAD_BLOCK.tools)?.enabled !== false;
-		const toolsGate = toolsBlockEnabled;
+		const layout = editing.prompts;
+		const toolsBlockEnabled = live.prompts.find((entry) => entry.id === COMONAD_BLOCK.tools)?.enabled !== false;
 
 		const comonadRow = (id: ComonadBlockId, enabled: boolean, order: number): Record<string, unknown> => {
 			const block = byId.get(id);
@@ -626,12 +740,15 @@ export function settingsPanel(ctx: Context): void {
 		const comonad = layout.map((entry, index) => comonadRow(entry.id, entry.enabled, index));
 
 		const mode = policy ? (MODE_LABELS[policy.workMode] ?? policy.workMode).split(' — ')[0] : '';
-		const tools = ctx.tools.layout().map(({ tool, enabled }, order) => {
+		// The checkbox and order are editable settings. Availability describes the current chat,
+		// including the runtime's host restrictions, which must never be written into either file.
+		const liveTools = new Map(ctx.tools.layout().map(({ tool, enabled }) => [tool.name, enabled]));
+		const tools = mergeToolLayout(ctx.tools.all(), editing.toolPrompts).map(({ tool, enabled }, order) => {
 			const policyOffered = visible.has(tool.name);
-			const offered = enabled && policyOffered && toolsGate;
-			const reason = !enabled
-				? 'switched off in Tools'
-				: !toolsGate
+			const offered = policyOffered && toolsBlockEnabled;
+			const reason = !liveTools.get(tool.name)
+				? 'disabled for the current chat'
+				: !toolsBlockEnabled
 					? 'the Tools block is off'
 					: policyOffered
 						? undefined
@@ -663,6 +780,7 @@ export function settingsPanel(ctx: Context): void {
 			};
 		});
 		return {
+			sessionId: session?.id ?? null,
 			chat:
 				session && policy
 					? {
@@ -747,10 +865,110 @@ export function settingsPanel(ctx: Context): void {
 		}, 150);
 	};
 
+	// File watchers can run after a modal closes. Read the target file at the
+	// gesture, and again before a delayed operation commits. A sanitized map
+	// can omit invalid siblings, which must never be lost by a row action.
+	const providerFile = (scope: SettingsScope) => {
+		if (scope === 'workspace' && (!ctx.settings.workspace() || !ctx.settings.trusted())) {
+			throw new Error('A trusted workspace is required for this setting.');
+		}
+		const file = ctx.host.settingsPath(scope);
+		const latest = readSettings(file);
+		const { providers, errors } = sanitizeProviderLayer(latest.data.providers, `${scope}.providers`);
+		const raw = (latest.data.providers ?? {}) as Record<string, unknown>;
+		if (!file || latest.error || errors.length || Object.keys(raw).length !== Object.keys(providers).length) {
+			throw new Error(`Open ${settingsDisplayPath(file, homedir()) || 'the settings file'} and repair invalid or duplicate provider entries before continuing.`);
+		}
+		return { scope, file, providers, raw };
+	};
+
+	// Order affects the Auto model choice, but object equality ignores it.
+	const sameProviders = (expected: unknown, stored: Record<string, unknown>): boolean =>
+		expected !== null && typeof expected === 'object' &&
+		isDeepStrictEqual(Object.keys(expected), Object.keys(stored)) && isDeepStrictEqual(expected, stored);
+
+	const checkProviderBaseline = (scope: SettingsScope, baseJson: string | undefined) => {
+		const target = providerFile(scope);
+		let expected: unknown;
+		try {
+			expected = baseJson && JSON.parse(baseJson);
+		} catch {
+			// A parse error can contain an excerpt of private configuration.
+		}
+		if (!sameProviders(expected, JSON.parse(JSON.stringify(target.providers)))) {
+			throw new Error('Provider settings changed on disk. Review the current file before saving again.');
+		}
+		return target;
+	};
+
+	// Check inherited providers against their source file too. The same URL
+	// in a different workspace or in a new override is a different target.
+	const checkedProvider = (
+		id: string, scope: SettingsScope, base: string | undefined, previous?: { file: string; entry: ProviderEntry },
+	) => {
+		const target = providerFile(scope);
+		const owner = scope === 'workspace' && !Object.hasOwn(target.providers, id) ? providerFile('user') : target;
+		const entry = ctx.settings.getForScope(scope).providers[id];
+		if (!base || !entry || entry.base !== base || entry.origin !== owner.scope ||
+			!isDeepStrictEqual(withoutOrigin(entry), owner.providers[id]) ||
+			(previous && (previous.file !== target.file || !isDeepStrictEqual(previous.entry, entry)))) {
+			throw new Error('This provider changed. Review it in Models before retrying.');
+		}
+		return { ...target, entry };
+	};
+
+	// Keep the original keys, order and untouched rows (including optional
+	// fields the normalizer does not re-emit). Only change the selected ID.
+	const writeProvider = async (target: ReturnType<typeof providerFile>, id: string, value: ProviderEntry | null | undefined) => {
+		if (target.scope === 'workspace' && !Object.hasOwn(target.providers, id) && value?.headers) {
+			// Creating an override from a User row also copies its custom HTTP
+			// headers. Even a change to just keyEnv can otherwise disclose them.
+			const owner = panel;
+			const inherited = providerFile('user').providers[id];
+			const answer = await vscode.window.showWarningMessage(
+				`Write custom headers for "${id}" to Workspace settings?`,
+				{ modal: true, detail: `Headers can contain private values. Others may have access to ${target.file}.` },
+				'Create override',
+			);
+			if (answer !== 'Create override' || panel !== owner) {
+				throw new Error('Workspace override cancelled. No headers were copied.');
+			}
+			const current = providerFile(target.scope);
+			if (target.file !== current.file || !sameProviders(target.raw, current.raw) ||
+				!isDeepStrictEqual(inherited, providerFile('user').providers[id])) {
+				throw new Error('Provider settings changed while confirming. Review the current file before saving again.');
+			}
+		}
+		const providers = { ...target.raw };
+		const key = Object.keys(providers).find(name => name.trim().toLowerCase() === id) ?? id;
+		if (value === undefined) {
+			delete providers[key];
+		} else {
+			providers[key] = value;
+		}
+		const checked = sanitizeProviderLayer(providers, `${target.scope}.providers`);
+		if (checked.errors.length) {
+			throw new Error(checked.errors.join('\n'));
+		}
+		await ctx.settings.updateMany({ providers }, target.scope);
+		ctx.model.invalidateCatalog(id);
+	};
+	const endpointLabel = (entry: ProviderEntry, scope: SettingsScope): string => {
+		const url = new URL(entry.base);
+		// Query values can contain credentials. Identify the host and path only.
+		return `${scope} · ${entry.id} · ${url.origin}${url.pathname}`;
+	};
+
 	const handle = async (message: SettingsGuestMessage): Promise<void> => {
 		if (!panel) {
 			return;
 		}
+		const source = panel;
+		const reply = (payload: SettingsHostMessage): void => {
+			if (panel === source) {
+				void source.webview.postMessage({ ...payload, requestId: message.requestId });
+			}
+		};
 		try {
 			switch (message.type) {
 				case 'refresh':
@@ -760,55 +978,75 @@ export function settingsPanel(ctx: Context): void {
 					return;
 				case 'ready':
 					pushState();
+					if (initialLocation) {
+						reply({ ...initialLocation, type: 'navigate', scope: panelScopeName });
+						initialLocation = undefined;
+					}
 					// The first paint has no status yet; read the credentials now rather than making the
 					// user press List models to see where each key comes from.
 					void postProviderStatus();
 					return;
 				case 'listDirs':
-					void panel.webview.postMessage({ type: 'dirs', ...listDirs(String(message.path ?? '')) });
+					reply({ type: 'dirs', ...listDirs(String(message.path ?? '')) });
 					return;
 				case 'selectScope':
-					panelScopeName = panelScope(message.scope);
+					selectScope(panelScope(message.scope));
+					pushState(message.requestId);
 					return;
-				case 'resetSession': {
-					const session = ctx.sessions.active();
-					if (!session) {
-						void panel.webview.postMessage({ type: 'error', message: 'No active chat to reset.' });
-						return;
+				case 'resetSession':
+					writeSession(sessionTarget(message));
+					reply({ type: 'ok', message: 'Cleared the settings overrides for this chat.' });
+					break;
+				case 'resetSetting': {
+					const { scope, key } = message;
+					if (scope === 'session') {
+						if (!(SESSION_KEYS as readonly string[]).includes(key)) {
+							throw new Error('This setting cannot be changed for one chat.');
+						}
+						writeSession(sessionTarget(message), { [key]: undefined });
+					} else {
+						if ((scope !== 'user' && scope !== 'workspace') || key === 'providers' || !(CONFIG_KEYS as readonly string[]).includes(key)) {
+							throw new Error('Unknown setting or scope.');
+						}
+						await ctx.settings.updateMany({ [key]: undefined }, scope);
+						if (key === 'mcpServers') {
+							reply(await mcpResult(scope));
+							break;
+						}
 					}
-					ctx.sessions.resetSettings(session);
-					void panel.webview.postMessage({ type: 'ok', message: 'Session settings reset to User/Workspace.' });
-					return;
+					reply({ type: 'ok', message: `${key} now inherits its value.` });
+					break;
 				}
 				case 'close':
 					panel.dispose();
 					return;
 				case 'saveAgent':
-					// No `ok`: the state push after the write redraws the live controls.
-					await apply((message.config ?? {}) as Record<string, unknown>, panelScope(message.scope));
+					await apply(message.config ?? {}, panelScope(message.scope), message);
+					reply({ type: 'ok', message: 'Settings saved.' });
 					break;
 				case 'cleanScratch': {
 					const result = ctx.scratch.clean();
 					const trees = `${result.removed} scratch tree${result.removed === 1 ? '' : 's'}`;
-					void panel.webview.postMessage({
+					reply({
 						type: 'ok',
 						message: `Removed ${trees}${result.skipped ? ` (skipped ${result.skipped})` : ''}.`,
 					});
 					break;
 				}
-				case 'saveSubagents':
-					await ctx.settings.update(
-						'subagents',
-						sanitizeSubagentGrants(message.subagents),
-						fileScope(message.scope),
-					);
+				case 'saveSubagents': {
+					const scope = fileScope(message.scope);
+					const current = ctx.settings.getForScope(scope).subagents;
+					const grants = sanitizeSubagentGrants({ ...current, ...sanitizeSubagentGrants(message.subagents) });
+					await ctx.settings.update('subagents', grants, scope);
+					reply({ type: 'ok', message: 'Subagent permissions saved.' });
 					break;
+				}
 				case 'openLocalModels':
-					await vscode.commands.executeCommand('comonad.openLocalModelSettings');
+					await vscode.commands.executeCommand('comonad.openLocalModelSettings', message.id);
 					break;
 				case 'reconnectLocal': {
 					const ok = await ctx.model.reconnectLocalHost();
-					void panel.webview.postMessage({
+					reply({
 						type: ok ? 'ok' : 'error',
 						message: ok
 							? 'Comonad Local reconnected.'
@@ -817,68 +1055,72 @@ export function settingsPanel(ctx: Context): void {
 					void refreshModels(true);
 					break;
 				}
-				case 'configureModel':
-					await vscode.commands.executeCommand('comonad.configureModel', { scope: fileScope(message.scope) });
-					// A newly added provider shows without another click on List models. The probe goes
-					// first: `refreshModels` invalidates every catalog it touches, and a status read that
-					// ran after it would start from a cold cache for no reason.
-					await postProviderStatus();
-					void refreshModels(true);
-					{
-						const model = ctx.settings.get().model;
-						const id = model && model !== 'auto' ? model.split(':')[0] : '';
-						if (id) {
-							void panel.webview.postMessage({ type: 'editProvider', id });
-						}
+				case 'configureModel': {
+					const scope = fileScope(message.scope);
+					const saved = await vscode.commands.executeCommand<ProviderSave>('comonad.configureModel', { scope });
+					if (!saved || panel !== source) {
+						return;
 					}
+					// The selected default may still point to another endpoint. Open only what was saved.
+					pushState();
+					if (scope === panelScopeName) {
+						reply({ type: 'editProvider', id: saved.providerId, scope });
+					}
+					void postProviderStatus();
+					void refreshModels(true);
 					break;
+				}
 				case 'saveProvider': {
 					const raw = message.entry;
 					if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-						void panel.webview.postMessage({ type: 'error', message: 'A provider entry is required.' });
+						reply({ type: 'error', message: 'A provider entry is required.' });
 						return;
 					}
 					const id = String((raw as { id?: unknown }).id ?? '').trim().toLowerCase();
 					const scope = fileScope(message.scope);
+					const target = checkProviderBaseline(scope, message.baseJson);
 					const result = sanitizeProviderLayer({ [id]: raw }, `${scope}.providers`);
 					if (result.errors.length || !result.providers[id] || result.providers[id] === null) {
-						void panel.webview.postMessage({
+						const prefix = `${scope}.providers.${id}.`;
+						const problem = result.errors.find(error => error.startsWith(prefix));
+						reply({
 							type: 'error',
+							field: problem?.slice(prefix.length).split(/[.:]/, 1)[0],
 							message: result.errors.join('\n') || 'The provider entry could not be saved.',
 						});
 						return;
 					}
-					const layers = ctx.settings.providerLayers();
-					const target: ProviderLayer = { ...layers[scope], [id]: result.providers[id] as ProviderEntry };
-					await ctx.settings.updateMany({ providers: target }, scope);
-					ctx.model.invalidateCatalog(id);
-					void panel.webview.postMessage({ type: 'ok', message: `${id}: provider saved.` });
+					await writeProvider(target, id, result.providers[id]);
+					pushState();
+					reply({ type: 'ok', message: `${id}: provider saved.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
 				}
 				case 'setProviderKey': {
 					const id = String(message.id ?? '');
-					const entry = providersOf(ctx.settings.get()).find((row) => row.id === id);
-					if (!entry) {
-						return;
-					}
 					const scope = fileScope(message.scope);
+					const original = checkedProvider(id, scope, message.base);
+					const { entry } = original;
 					const answer = await vscode.window.showInputBox({
-						prompt: `API key for ${id} — stored by VS Code for this endpoint`,
+						prompt: `Set API key · ${endpointLabel(entry, scope)} · Stored in VS Code`,
 						password: true,
 						ignoreFocusOut: true,
 					});
 					if (answer === undefined) {
 						return;
 					}
-					if (!answer) {
-						void panel.webview.postMessage({ type: 'error', message: 'The API key was empty; nothing was stored.' });
+					if (!answer.trim()) {
+						reply({ type: 'error', message: 'The API key was empty; nothing was stored.' });
 						return;
 					}
-					await ctx.model.setSecret(id, answer, entry.base, scope);
+					if (panel !== source) {
+						return;
+					}
+					checkedProvider(id, scope, entry.base, original);
+					await ctx.model.setSecret(id, answer.trim(), entry.base, scope);
 					ctx.model.invalidateCatalog(id);
-					void panel.webview.postMessage({ type: 'ok', message: `${id}: key saved.` });
+					reply({ type: 'ok', message: `${id}: key saved.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
@@ -886,8 +1128,9 @@ export function settingsPanel(ctx: Context): void {
 				case 'deleteProvider': {
 					const id = String(message.id ?? '');
 					const scope = fileScope(message.scope);
-					const layers = ctx.settings.providerLayers();
-					const owned = layers[scope][id] !== undefined;
+					const original = checkedProvider(id, scope, message.base);
+					const { entry } = original;
+					const owned = Object.hasOwn(original.providers, id);
 					const answer = await vscode.window.showWarningMessage(
 						owned
 							? `Delete provider "${id}" from ${scope} settings?`
@@ -895,18 +1138,12 @@ export function settingsPanel(ctx: Context): void {
 						{ modal: true },
 						owned ? 'Delete' : 'Disable',
 					);
-					if (!answer) {
+					if (!answer || panel !== source) {
 						return;
 					}
-					const target: ProviderLayer = { ...layers[scope] };
-					if (owned) {
-						delete target[id];
-					} else {
-						target[id] = null;
-					}
-					await ctx.settings.updateMany({ providers: target }, scope);
-					ctx.model.invalidateCatalog(id);
-					void panel.webview.postMessage({ type: 'ok', message: `${id}: provider removed from this scope.` });
+					const target = checkedProvider(id, scope, entry.base, original);
+					await writeProvider(target, id, owned ? undefined : null);
+					reply({ type: 'ok', message: `${id}: provider removed from this scope.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
@@ -914,20 +1151,25 @@ export function settingsPanel(ctx: Context): void {
 				case 'saveProviders': {
 					let parsed: unknown;
 					try {
-						parsed = JSON.parse(String(message.json ?? '{}')) as unknown;
+						parsed = JSON.parse(String(message.json ?? '')) as unknown;
 					} catch {
-						void panel.webview.postMessage({ type: 'error', message: 'Providers must be a JSON object.' });
+						reply({ type: 'error', message: 'Providers must be a JSON object.' });
 						return;
 					}
 					const scope = fileScope(message.scope);
+					checkProviderBaseline(scope, message.baseJson);
 					const result = sanitizeProviderLayer(parsed, `${scope}.providers`);
 					if (result.errors.length) {
-						void panel.webview.postMessage({ type: 'error', message: result.errors.join('\n') });
+						reply({ type: 'error', message: result.errors.join('\n') });
 						return;
+					}
+					if (Object.keys(parsed as object).length !== Object.keys(result.providers).length) {
+						throw new Error('Provider IDs must be unique, including case and whitespace differences.');
 					}
 					await ctx.settings.update('providers', result.providers, scope);
 					ctx.model.invalidateCatalog();
-					void panel.webview.postMessage({
+					pushState();
+					reply({
 						type: 'ok',
 						message: `Provider overrides updated in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}.`,
 					});
@@ -936,24 +1178,35 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'saveRoutes': {
+					const scope = fileScope(message.scope);
+					const config = ctx.settings.getForScope(scope);
 					const routes = (message.routes ?? {}) as Record<string, unknown>;
-					const known = new Set(providersOf(ctx.settings.get()).map((entry) => entry.id));
-					const clean: Record<string, string> = {};
+					const remote = new Set(providersOf(config).map(entry => entry.id));
+					const local = new Set(ctx.model.localProviders().map(entry => entry.id));
+					const clean = { ...config.modelRoutes };
 					for (const key of ['compaction', 'softRoute', 'hook', 'dangerReview'] as const) {
+						if (!Object.hasOwn(routes, key)) {
+							continue;
+						}
 						const value = routes[key];
 						if (typeof value !== 'string' || !value.trim()) {
+							delete clean[key];
 							continue;
 						}
 						const ref = value.trim();
-						const providerId = ref.split(':')[0] ?? '';
-						if (providerId !== 'auto' && providerId !== '' && !known.has(providerId)) {
-							void panel.webview.postMessage({ type: 'error', message: `${key}: unknown provider "${providerId}".` });
-							return;
+						// Editing a different route must not erase (or reject) an unchanged offline endpoint.
+						if (ref === clean[key]) {
+							continue;
+						}
+						const { providerId, scope: modelScope } = parseModelRef(ref);
+						const known = modelScope === 'local' ? local : remote;
+						if (providerId !== undefined && !known.has(providerId)) {
+							throw new Error(`${key}: unknown ${modelScope ?? 'remote'} provider "${providerId}".`);
 						}
 						clean[key] = ref;
 					}
-					await ctx.settings.update('modelRoutes', clean, fileScope(message.scope));
-					void panel.webview.postMessage({ type: 'ok', message: 'Model routing saved.' });
+					await ctx.settings.update('modelRoutes', clean, scope);
+					reply({ type: 'ok', message: 'Model routing saved.' });
 					break;
 				}
 				case 'probeProviders':
@@ -963,18 +1216,20 @@ export function settingsPanel(ctx: Context): void {
 				case 'forgetKey': {
 					const id = String(message.id ?? '');
 					const scope = fileScope(message.scope);
+					const original = checkedProvider(id, scope, message.base);
+					const { entry } = original;
 					const answer = await vscode.window.showWarningMessage(
-						scope === 'workspace'
-							? `Forget the workspace key for ${id}? The user key, if any, remains as the fallback.`
-							: `Forget the user key for ${id}? Every workspace that relies on this endpoint key will lose it.`,
+						`Forget API key · ${endpointLabel(entry, scope)}? All providers sharing this endpoint in this scope will lose the saved key.`,
+						{ modal: true },
 						'Forget',
 					);
-					if (answer !== 'Forget') {
+					if (answer !== 'Forget' || panel !== source) {
 						return;
 					}
-					await ctx.model.forgetSecret(id, scope);
+					checkedProvider(id, scope, entry.base, original);
+					await ctx.model.forgetSecret(id, scope, entry.base);
 					ctx.model.invalidateCatalog(id);
-					void panel.webview.postMessage({ type: 'ok', message: `${id}: ${scope} key forgotten.` });
+					reply({ type: 'ok', message: `${id}: ${scope} key forgotten.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
@@ -982,26 +1237,35 @@ export function settingsPanel(ctx: Context): void {
 				case 'disableProvider': {
 					const id = String(message.id ?? '');
 					const scope = fileScope(message.scope);
+					const original = checkedProvider(id, scope, message.base);
+					const { entry } = original;
 					const info = await ctx.model.keyInfo(id);
+					if (panel !== source) {
+						return;
+					}
 					let forget = false;
 					if (info.stored && info.storedScope === scope) {
 						const answer = await vscode.window.showWarningMessage(
-							`${id} has a stored ${scope} key. Disable the provider and forget that key?`,
+							`Disable ${endpointLabel(entry, scope)} and forget the key shared by this endpoint?`,
+							{ modal: true },
 							'Disable and forget',
 							'Disable and keep key',
 						);
-						if (!answer) {
+						if (!answer || panel !== source) {
 							return;
 						}
 						forget = answer === 'Disable and forget';
 					}
-					const layers = ctx.settings.providerLayers();
-					const target: ProviderLayer = { ...layers[scope], [id]: null };
-					await ctx.settings.updateMany({ providers: target }, scope);
-					if (forget) {
-						await ctx.model.forgetSecret(id, scope);
+					const target = checkedProvider(id, scope, entry.base, original);
+					await writeProvider(target, id, null);
+					if (forget && panel === source) {
+						const saved = providerFile(scope);
+						if (saved.file !== target.file || saved.providers[id] !== null) {
+							throw new Error('Provider changed after disabling. The API key was kept.');
+						}
+						await ctx.model.forgetSecret(id, scope, entry.base);
 					}
-					ctx.model.invalidateCatalog(id);
+					reply({ type: 'ok', message: `${id}: disabled in ${scope} settings.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
@@ -1009,11 +1273,12 @@ export function settingsPanel(ctx: Context): void {
 				case 'resetProvider': {
 					const id = String(message.id ?? '');
 					const scope = fileScope(message.scope);
-					const layers = ctx.settings.providerLayers();
-					const target: ProviderLayer = { ...layers[scope] };
-					delete target[id];
-					await ctx.settings.updateMany({ providers: target }, scope);
-					ctx.model.invalidateCatalog(id);
+					const target = providerFile(scope);
+					if (!Object.hasOwn(target.providers, id) || !isDeepStrictEqual(message.expected, target.providers[id])) {
+						throw new Error('This provider changed. Review its current override in Models before removing it.');
+					}
+					await writeProvider(target, id, undefined);
+					reply({ type: 'ok', message: `${id}: override removed from ${scope} settings.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
@@ -1023,10 +1288,9 @@ export function settingsPanel(ctx: Context): void {
 					const id = String(message.id ?? '');
 					const source = message.source === 'env' ? 'env' : 'keychain';
 					const scope = fileScope(message.scope);
-					if (!(await patchProvider(ctx, id, scope, { keySource: source }))) {
-						return;
-					}
-					void panel.webview.postMessage({ type: 'ok', message: `${id}: key now comes from ${source === 'env' ? 'the environment' : 'the keychain'}.` });
+					const target = checkedProvider(id, scope, message.base);
+					await writeProvider(target, id, { ...withoutOrigin(target.entry), keySource: source });
+					reply({ type: 'ok', message: `${id}: key now comes from ${source === 'env' ? 'the environment' : 'the keychain'}.` });
 					void postProviderStatus();
 					void refreshModels(true);
 					break;
@@ -1034,10 +1298,9 @@ export function settingsPanel(ctx: Context): void {
 				case 'editKeyEnv': {
 					// The key chip opens a prompt: the env var name(s) this provider reads.
 					const id = String(message.id ?? '');
-					const entry = providersOf(ctx.settings.get()).find((row) => row.id === id);
-					if (!entry) {
-						return;
-					}
+					const scope = fileScope(message.scope);
+					const original = checkedProvider(id, scope, message.base);
+					const { entry } = original;
 					const definition = ctx.model.definitions().find((row) => row.id === definitionIdOf(entry));
 					const effective = entry.keyEnv ?? definition?.keyEnv ?? '';
 					const current = Array.isArray(effective) ? effective.join(', ') : effective;
@@ -1046,15 +1309,14 @@ export function settingsPanel(ctx: Context): void {
 						value: current,
 						ignoreFocusOut: true,
 					});
-					if (answer === undefined) {
+					if (answer === undefined || panel !== source) {
 						return;
 					}
 					const names = answer.split(',').map((name) => name.trim()).filter(Boolean);
-					const scope = fileScope(message.scope);
-					if (!(await patchProvider(ctx, id, scope, { keyEnv: names.length ? (names.length === 1 ? names[0] : names) : null }))) {
-						return;
-					}
-					void panel.webview.postMessage({
+					const target = checkedProvider(id, scope, entry.base, original);
+					const keyEnv = names.length ? (names.length === 1 ? names[0] : names) : null;
+					await writeProvider(target, id, { ...withoutOrigin(entry), keyEnv });
+					reply({
 						type: 'ok',
 						message: names.length ? `${id}: keyEnv = ${names.join(', ')}.` : `${id}: keyEnv cleared — using the definition's default.`,
 					});
@@ -1063,26 +1325,33 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'saveMcp': {
+					const scope = fileScope(message.scope);
 					let parsed: unknown;
+					let base: unknown;
 					try {
-						parsed = JSON.parse(String(message.json ?? '{}'));
+						parsed = JSON.parse(String(message.json ?? ''));
+						base = message.baseJson === undefined ? undefined : JSON.parse(message.baseJson);
 					} catch {
-						void panel.webview.postMessage({ type: 'error', message: 'MCP servers must be a JSON object.' });
-						return;
+						throw new Error('MCP servers must be a JSON object.');
 					}
 					const servers = sanitizeMcpServers(parsed);
-					const scope = fileScope(message.scope);
+					if (scope === 'workspace' && (!ctx.settings.workspace() || !ctx.settings.trusted())) {
+						throw new Error('Open a trusted workspace to edit its MCP servers.');
+					}
+					if (base !== undefined) {
+						// The filesystem watcher can lag behind an external edit. Check the actual file
+						// immediately before writing, and never echo header or environment values.
+						const latest = readSettings(ctx.host.settingsPath(scope));
+						if (latest.error || !isDeepStrictEqual(base, latest.data.mcpServers ?? {})) {
+							throw new Error('MCP settings changed on disk. Review the saved version before retrying.');
+						}
+					}
 					await ctx.settings.update('mcpServers', servers, scope);
-					await reconnectMcp();
-					void panel.webview.postMessage({
-						type: 'ok',
-						message: `MCP servers updated in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}.`,
-					});
+					reply(await mcpResult(scope));
 					break;
 				}
 				case 'reloadMcp':
-					await reconnectMcp();
-					void panel.webview.postMessage({ type: 'ok', message: 'MCP servers reloaded.' });
+					reply(await mcpResult());
 					break;
 				case 'plugins': {
 					if (message.action === 'reload') {
@@ -1098,26 +1367,25 @@ export function settingsPanel(ctx: Context): void {
 				}
 				case 'pluginTree': {
 					// The chain is text the client prints as it is: the panel has the whole list already.
-					void panel.webview.postMessage({ type: 'pluginTree', id: String(message.id ?? ''), text: pluginTree(pluginNodes(), String(message.id ?? '')) });
+					reply({ type: 'pluginTree', id: String(message.id ?? ''), text: pluginTree(pluginNodes(), String(message.id ?? '')) });
 					return;
 				}
 				case 'prompts': {
-					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice() });
+					const scope = panelScope(message.scope ?? panelScopeName);
+					reply({ type: 'prompts', scope, prompts: await promptsSlice(scope) });
 					break;
 				}
 				case 'inspectPrompts': {
 					const session = ctx.sessions.active();
 					const preview = session ? await ctx.agent.promptPreview(session.id) : { sessionId: '', messages: [], tools: [], tokens: 0 };
-					void panel.webview.postMessage({ type: 'inspectPrompts', preview });
+					reply({ type: 'inspectPrompts', preview, refreshedAt: Date.now() });
 					break;
 				}
 				case 'savePrompts': {
 					const scope = fileScope(message.scope);
 					const prompts = parsePromptLayout(message.prompts);
 					await ctx.settings.update('prompts', prompts, scope);
-					// Not the generic `ok`: that also clears the form's dirty flag, which belongs to the
-					// other tabs and may hold edits this save does not write.
-					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice(), saved: 'prompts' });
+					reply({ type: 'prompts', scope, prompts: await promptsSlice(scope), saved: 'prompts' });
 					break;
 				}
 				case 'saveTools': {
@@ -1126,14 +1394,14 @@ export function settingsPanel(ctx: Context): void {
 					// A tool that is temporarily unregistered keeps its saved place and switch: the editor
 					// only knows the tools loaded right now, so anything it did not mention is carried over.
 					const seen = new Set(nextTools.map((entry) => entry.name));
-					for (const entry of ctx.settings.get().toolPrompts) {
+					for (const [index, entry] of ctx.settings.getForScope(scope).toolPrompts.entries()) {
 						if (!seen.has(entry.name)) {
-							nextTools.push(entry);
+							nextTools.splice(index, 0, entry);
 							seen.add(entry.name);
 						}
 					}
 					await ctx.settings.update('toolPrompts', nextTools, scope);
-					void panel.webview.postMessage({ type: 'prompts', prompts: await promptsSlice(), saved: 'tools' });
+					reply({ type: 'prompts', scope, prompts: await promptsSlice(scope), saved: 'tools' });
 					break;
 				}
 				case 'openConfig': {
@@ -1152,44 +1420,62 @@ export function settingsPanel(ctx: Context): void {
 				}
 			}
 		} catch (error) {
-			void panel.webview.postMessage({ type: 'error', message: describe(error) });
+			reply({ type: 'error', message: describe(error) });
 		}
 		schedulePush();
 	};
 
 	/** Reveal the panel. */
-	const open = (initialScope?: SettingsTarget): void => {
+	const open = (initialScope?: SettingsTarget, location?: SettingsLocation): void => {
+		if (location?.sessionId && location.sessionId !== ctx.sessions.active()?.id) {
+			void vscode.window.showWarningMessage('The active chat changed. Reopen settings from the intended chat.');
+			return;
+		}
 		if (panel) {
 			panel.reveal();
-			if (initialScope) {
-				panelScopeName = initialScope;
-				void panel.webview.postMessage({ type: 'scope', scope: initialScope });
-			}
 			pushState();
+			if (initialScope || location) {
+				// Only change the host scope after the guest has resolved unsaved edits.
+				void panel.webview.postMessage({ ...location, type: 'navigate', scope: initialScope || panelScopeName });
+			}
 			void postProviderStatus();
 			return;
 		}
 		const extensionUri = vscode.Uri.file(ctx.host.resourceRoot!);
 		const first = scopeState(initialScope);
+		initialLocation = location;
 		panelScopeName = first.defaultScope;
 		panel = vscode.window.createWebviewPanel('comonad.settings', 'Comonad Settings', vscode.ViewColumn.Active, {
 			enableScripts: true,
 			retainContextWhenHidden: true,
 			localResourceRoots: [vscode.Uri.file(join(extensionUri.fsPath, 'resources'))],
 		});
+		const owner = panel;
 		panel.onDidDispose(() => {
+			if (panel !== owner) {
+				return;
+			}
+			clearTimeout(pushTimer);
+			clearTimeout(statusTimer);
+			statusRun++;
+			sessionRevision++;
 			panel = null;
 		});
 		panel.webview.html = settingsDocument(panel.webview, extensionUri, scopeState(initialScope));
 		panel.webview.onDidReceiveMessage((message: unknown) => {
 			if (isSettingsGuestMessage(message)) {
-				queue = queue.then(() => handle(message));
+				queue = queue.then(() => panel === owner ? handle(message) : undefined);
 			}
 		});
 		pushState();
 		void postProviderStatus();
 	};
 
+	ctx.effect(() => () => {
+		clearTimeout(pushTimer);
+		clearTimeout(statusTimer);
+		panel?.dispose();
+	});
 	ctx.on('settings/changed', () => {
 		schedulePush();
 		// A provider added through the chat menu, the command palette, the slash command or a hand
@@ -1203,16 +1489,15 @@ export function settingsPanel(ctx: Context): void {
 	ctx.on('tools/changed', schedulePush);
 	ctx.on('plugins/changed', schedulePush);
 	ctx.on('catalog/changed', schedulePush);
-	// Session scope follows the active chat. Other scopes don't care about transcript updates, so a
-	// streaming turn must not repaint the Settings panel.
-	ctx.on('sessions/changed', () => {
-		const available = Boolean(ctx.sessions.active());
-		if (panelScopeName === 'session' || available !== lastSessionAvailable) {
-			lastSessionAvailable = available;
+	// All three scopes show the active chat's effective values. Observe switches in every scope,
+	// without repainting for each token of the same chat.
+	const sessionChanged = (): void => {
+		if (panel && observeSession()) {
 			schedulePush();
 		}
-	});
-	ctx.on('sessions/deleted', schedulePush);
+	};
+	ctx.on('sessions/changed', sessionChanged);
+	ctx.on('sessions/deleted', sessionChanged);
 	// A saved key changes both the no-key markers and the lists each endpoint can now report. The
 	// key is not part of the endpoint signature, so this wake-up may not be skipped.
 	ctx.on('llm/keys-changed', () => {
@@ -1235,16 +1520,16 @@ export function settingsPanel(ctx: Context): void {
 	ctx.on('model/local-status-changed', schedulePush);
 	lastProviderSignature = providerSignature();
 
-	registerCommand(ctx, 'comonad.openSettings', (scope?: SettingsTarget) => open(scope));
+	registerCommand(ctx, 'comonad.openSettings', (scope?: SettingsTarget, location?: SettingsLocation) => open(scope, location));
 	registerCommand(ctx, 'comonad.reconnectLocalModelHost', async () => {
 		const ok = await ctx.model.reconnectLocalHost();
 		void vscode.window.showInformationMessage(
 			ok ? 'Comonad: local model host reconnected.' : 'Comonad: local model host is still unreachable.',
 		);
 	});
-	registerCommand(ctx, 'comonad.openLocalModelSettings', async () => {
+	registerCommand(ctx, 'comonad.openLocalModelSettings', async (id?: string) => {
 		try {
-			await vscode.commands.executeCommand('comonad.local.openModelSettings');
+			await vscode.commands.executeCommand('comonad.local.openModelSettings', typeof id === 'string' ? id : undefined);
 		} catch {
 			void vscode.window.showWarningMessage('Comonad Local is not installed. Install the local model host extension first.');
 		}
@@ -1253,8 +1538,8 @@ export function settingsPanel(ctx: Context): void {
 		await reconnectMcp();
 		void vscode.window.showInformationMessage('Comonad: MCP servers reloaded.');
 	});
-	registerCommand(ctx, 'comonad.pickModel', (scope?: SettingsScope) => pickModel(ctx, scope));
-	registerCommand(ctx, 'comonad.configureModel', (preset?: { providerId?: string; model?: string; scope?: SettingsScope }) =>
+	registerCommand(ctx, 'comonad.pickModel', (scope?: SettingsTarget, sessionId?: string | null) => pickModel(ctx, scope, sessionId));
+	registerCommand(ctx, 'comonad.configureModel', (preset?: ProviderPreset) =>
 		configureModel(ctx, preset, preset?.scope),
 	);
 }
@@ -1262,9 +1547,26 @@ settingsPanel.inject = ['host', 'settings', 'model', 'tools', 'mcp', 'sessions',
 
 export async function pickModel(
 	ctx: Context,
-	scope: SettingsScope = workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
-): Promise<void> {
+	scope: SettingsTarget = defaultModelScope(ctx),
+	expectedSessionId?: string | null,
+): Promise<boolean> {
+	const session = ctx.sessions.active();
+	const chatId = expectedSessionId === undefined ? session?.id ?? null : expectedSessionId;
+	const fromChat = scope === 'session';
+	const workspace = ctx.settings.workspace();
+	const target = fromChat ? defaultModelScope(ctx) : fileScope(scope);
+	const initial = fromChat ? ctx.settings.get(session).model : ctx.settings.getForScope(target).model;
+	const checkTarget = () => {
+		if (fromChat || expectedSessionId !== undefined) {
+			assertModelTarget(ctx, chatId);
+		}
+		if (target === 'workspace' && (defaultModelScope(ctx) !== 'workspace' || workspace !== ctx.settings.workspace())) {
+			throw new Error('Choose User or open a trusted workspace to change the model.');
+		}
+	};
+	checkTarget();
 	const choices = await ctx.model.availableModels({ refresh: true });
+	checkTarget();
 	const setup = ctx.model.setupChoices();
 	const groups = groupModelChoices(choices);
 	const auto = choices.find((choice) => choice.id === 'auto');
@@ -1277,15 +1579,20 @@ export async function pickModel(
 	}
 	const emit = (choice: (typeof choices)[number]): void => {
 		items.push({
-			label: choice.needsKey ? `$(warning) ${choice.label}` : choice.label,
+			label: `${choice.id === initial ? '$(check) ' : ''}${choice.needsKey ? '$(warning) ' : ''}${choice.label}`,
 			description: choice.description,
 			id: choice.id,
 		});
 	};
 	for (const group of groups) {
-		items.push({ kind: vscode.QuickPickItemKind.Separator, label: group.providerLabel, id: '' });
+		const host = group.scope === 'local' ? 'Local' : 'Workspace host';
+		items.push({ kind: vscode.QuickPickItemKind.Separator, label: `${host} · ${group.providerLabel}`, id: '' });
 		for (const choice of group.choices) {
 			emit(choice);
+		}
+		// Setup rows supplied by the workspace host must not appear under a Local provider.
+		if (group.scope === 'local') {
+			continue;
 		}
 		for (const row of setupByDefinition.get(group.definitionId) ?? []) {
 			items.push({ label: row.label, description: row.description, id: row.id });
@@ -1294,352 +1601,55 @@ export async function pickModel(
 	}
 	// Definitions that only offer setup (not configured yet) get their own group at the end.
 	for (const [providerId, rows] of setupByDefinition) {
-		items.push({ kind: vscode.QuickPickItemKind.Separator, label: rows[0]?.providerLabel ?? providerId, id: '' });
+		items.push({ kind: vscode.QuickPickItemKind.Separator, label: `Workspace host · ${rows[0]?.providerLabel ?? providerId}`, id: '' });
 		for (const row of rows) {
 			items.push({ label: row.label, description: row.description, id: row.id });
 		}
 	}
+	if (items.length) {
+		items.push({ kind: vscode.QuickPickItemKind.Separator, label: 'Other choices', id: '' });
+	}
 	if (auto) {
 		emit(auto);
 	}
-	items.push({ label: '$(gear) Configure a provider…', description: 'Add an OpenAI-compatible endpoint', id: '' });
+	items.push({ label: '$(gear) Configure a provider…', description: 'Choose a local or workspace provider', id: '' });
 	const picked = await vscode.window.showQuickPick(items, {
-		title: 'Comonad model',
+		title: fromChat ? `This chat · ${session?.title || 'New chat'}` : `${scopeTitle(target)} default model`,
+		placeHolder: fromChat ? 'Applies to the next turn. Other chats keep their own models.'
+			: 'Applies to chats that inherit this default. Existing chat overrides stay in place.',
 		ignoreFocusOut: true,
 		matchOnDescription: true,
 	});
 	if (!picked) {
-		return;
-	}
-	const setupRef = parseSetupRef(picked.id);
-	if (setupRef) {
-		await configureModel(ctx, setupRef, scope);
-		return;
-	}
-	if (!picked.id) {
-		await configureModel(ctx, undefined, scope);
-		return;
-	}
-	const choice = choices.find((item) => item.id === picked.id);
-	if (choice?.needsKey) {
-		const action = await vscode.window.showWarningMessage(
-			`Comonad: ${choice.label} has no API key for its endpoint.`,
-			'Configure provider…',
-		);
-		if (action) {
-			await configureModel(ctx, undefined, scope);
-		}
-		return;
-	}
-	await ctx.settings.update('model', picked.id, scope);
-}
-
-/** The persisted shape of an effective entry: runtime provenance is not written. */
-function withoutOrigin(entry: ProviderEntry): ProviderEntry {
-	const { origin: _origin, ...rest } = entry;
-	return rest;
-}
-
-/**
- * Persist one provider override. The target scope's layer is the source of truth: an existing
- * entry is patched, an inherited entry is copied once, and a new one is appended. The model is
- * written in the same file operation so a provider and its selection cannot land in two scopes.
- */
-async function saveProvider(ctx: Context, instance: ProviderEntry, scope: SettingsScope, key?: string): Promise<void> {
-	const id = instance.id.trim().toLowerCase();
-	const layers = ctx.settings.providerLayers();
-	const target: ProviderLayer = { ...layers[scope] };
-	const current = target[id];
-	const effective = ctx.settings.get().providers[id];
-	const base = current && current !== null
-		? current
-		: effective
-			? withoutOrigin(effective)
-			: undefined;
-	const next = {
-		...(base ?? {}),
-		...withoutOrigin(instance),
-		id,
-	} as ProviderEntry;
-	target[id] = next;
-	await ctx.settings.updateMany(
-		{ providers: target, model: formatModelId(id, instance.model) },
-		scope,
-	);
-	if (key) {
-		await ctx.model.setSecret(id, key, instance.base, scope);
-	}
-	ctx.model.invalidateCatalog(id);
-}
-
-/** Patch one provider in one scope, copying an inherited entry into an explicit override. */
-async function patchProvider(ctx: Context, id: string, scope: SettingsScope, patch: Partial<ProviderEntry>): Promise<boolean> {
-	const layers = ctx.settings.providerLayers();
-	const target: ProviderLayer = { ...layers[scope] };
-	const current = target[id];
-	const effective = ctx.settings.get().providers[id];
-	const base = current && current !== null
-		? current
-		: effective
-			? withoutOrigin(effective)
-			: undefined;
-	if (!base) {
 		return false;
 	}
-	target[id] = { ...base, ...patch, id };
-	await ctx.settings.updateMany({ providers: target }, scope);
-	ctx.model.invalidateCatalog(id);
+	checkTarget();
+	const setupRef = parseSetupRef(picked.id);
+	if (setupRef || !picked.id) {
+		const setup = await configureModel(ctx, { ...setupRef, ...(fromChat ? { sessionId: chatId } : {}) }, target);
+		return Boolean(setup && setup.use !== 'provider');
+	}
+	const choice = choices.find((item) => item.id === picked.id);
+	if (!choice || !ctx.model.known(picked.id)) {
+		throw new Error('This model is no longer in the catalog. Reopen the model picker.');
+	}
+	const ready = await ctx.model.keyReady(picked.id);
+	checkTarget();
+	const current = fromChat ? ctx.settings.get(ctx.sessions.active()).model : ctx.settings.getForScope(target).model;
+	if (current !== initial) {
+		throw new Error('The model changed while the picker was open. Review the current choice before retrying.');
+	}
+	if (!ready || !ctx.model.known(picked.id)) {
+		await repairModelKey(ctx, picked.id, fromChat ? chatId : expectedSessionId);
+		return false;
+	}
+	if (fromChat) {
+		const active = ctx.sessions.active() ?? ctx.sessions.ensureActive(ctx.agent.policyFor());
+		ctx.sessions.updateSettings(active, { model: picked.id });
+	} else {
+		await ctx.settings.update('model', picked.id, target);
+	}
 	return true;
-}
-
-/**
- * A setup row's payload: `__setup:<providerId>[:<model>]`. Split on the first two colons only, so a
- * model id containing colons survives intact.
- */
-export function parseSetupRef(ref: string): { providerId: string; model?: string } | undefined {
-	if (!ref.startsWith('__setup:')) {
-		return undefined;
-	}
-	const rest = ref.slice('__setup:'.length);
-	const colon = rest.indexOf(':');
-	if (colon < 0) {
-		return { providerId: rest };
-	}
-	const model = rest.slice(colon + 1);
-	return { providerId: rest.slice(0, colon), model: model || undefined };
-}
-
-/**
- * The one add-provider flow. No preset: pick a definition, then base/key/model — definitions
- * that carry defaults (base URL, keyEnv) skip those questions. With a preset (a `__setup:` row)
- * the definition and often the model are already known, so only the missing pieces are asked.
- */
-export async function configureModel(
-	ctx: Context,
-	preset?: { providerId?: string; model?: string },
-	scope: SettingsScope = workspaceFirstScope(ctx.settings.workspace(), ctx.settings.trusted()),
-): Promise<void> {
-	const definitions = ctx.model.definitions();
-	const configured = providersOf(ctx.settings.get());
-	const remote = ctx.host.remoteName();
-
-	// --- which provider? ---
-	const presetId = preset?.providerId;
-	let definition = presetId ? definitions.find((def) => def.id === presetId) : undefined;
-	if (preset?.providerId && !definition) {
-		// A stale setup ref: the full wizard owns it.
-		preset = undefined;
-	}
-	if (!definition) {
-		const ordered = [...definitions].sort((a, b) => (a.id === 'custom' ? 1 : b.id === 'custom' ? -1 : 0));
-		const picked = await vscode.window.showQuickPick(
-			ordered.map((def) => ({
-				label: providerLabelFor(def.id),
-				description: def.baseURL ?? 'base URL entered next',
-				id: def.id,
-			})),
-			{ title: 'Add a provider', ignoreFocusOut: true },
-		);
-		if (!picked) {
-			return;
-		}
-		definition = definitions.find((def) => def.id === picked.id);
-		if (!definition) {
-			return;
-		}
-	}
-	const def = definition;
-	const defLabel = providerLabelFor(def.id);
-
-	// --- entry id: the definition id, or the first free suffix; existing → confirm replace ---
-	let id = def.id;
-	if (configured.some((entry) => entry.id === id)) {
-		if (preset) {
-			// The setup row raced an existing entry of the same provider: reuse it below.
-			id = '';
-		} else {
-			const replace = await vscode.window.showWarningMessage(
-				`Comonad: ${defLabel} is already configured as "${def.id}". Replace it?`,
-				'Replace',
-			);
-			if (replace !== 'Replace') {
-				return;
-			}
-			id = def.id;
-		}
-	} else if (!preset) {
-		const answer = await vscode.window.showInputBox({
-			prompt: 'Provider id (letters, digits, dash, no colon)',
-			value: id,
-			ignoreFocusOut: true,
-		});
-		if (answer === undefined) {
-			return;
-		}
-		if (answer.includes(':')) {
-			void vscode.window.showWarningMessage('Comonad: a provider id cannot contain ":", it separates the model in `comonad.model`.');
-			return;
-		}
-		const chosen = (answer || def.id).trim().toLowerCase();
-		if (!/^[a-z0-9][a-z0-9._-]*$/.test(chosen) || chosen.length > 64) {
-			void vscode.window.showWarningMessage('Comonad: a provider id must be lowercase letters, digits, dot, underscore or dash.');
-			return;
-		}
-		id = chosen;
-	} else {
-		// Preset with a free id: mint it without asking (suffix if a race took the name).
-		for (let n = 2; configured.some((entry) => entry.id === id); n++) {
-			id = `${def.id}-${n}`;
-		}
-	}
-
-	// An existing entry for this definition (setup-row race): repoint the chat, nothing to create.
-	const existing = id === '' ? configured.find((entry) => definitionIdOf(entry) === def.id) : undefined;
-	if (existing) {
-		const model = preset?.model ?? existing.model ?? '';
-		if (model) {
-			await ctx.settings.update('model', formatModelId(existing.id, model), scope);
-		}
-		return;
-	}
-
-	const entryId = id || def.id;
-	const effectiveExisting = configured.find((entry) => entry.id === entryId);
-	const targetLayer = ctx.settings.providerLayers()[scope];
-	const targetExisting = targetLayer[entryId];
-	const scopedExisting = targetExisting && targetExisting !== null ? targetExisting : undefined;
-
-	// --- base: the scoped/effective entry first, then the definition default ---
-	const defaultBase = scopedExisting?.base ?? effectiveExisting?.base ?? def.baseURL?.trim();
-	let base: string;
-	if (defaultBase) {
-		const answer = await vscode.window.showInputBox({
-			prompt: `API base URL for ${defLabel}`,
-			value: defaultBase,
-			ignoreFocusOut: true,
-		});
-		if (answer === undefined) {
-			return;
-		}
-		base = answer.trim() || defaultBase;
-	} else {
-		const answer = await vscode.window.showInputBox({ prompt: 'API base URL', ignoreFocusOut: true });
-		if (!answer?.trim()) {
-			return;
-		}
-		base = answer.trim();
-	}
-	try {
-		const url = new URL(base);
-		if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-			void vscode.window.showWarningMessage('Comonad: the provider base must be an http(s) URL.');
-			return;
-		}
-	} catch {
-		void vscode.window.showWarningMessage('Comonad: the provider base must be a valid http(s) URL.');
-		return;
-	}
-	if (remote && isLoopbackBase(base)) {
-		const go = await vscode.window.showWarningMessage(
-			`Comonad runs on the remote (${remote}). ${base} is a loopback address there: it reaches the remote machine, not your local one.`,
-			'Continue anyway',
-		);
-		if (go !== 'Continue anyway') {
-			return;
-		}
-	}
-
-	// --- keyEnv: the definition owns it; only definitions without one are asked ---
-	let keyEnv: string[] = [];
-	if (!def.keyEnv) {
-		const currentKeyEnv = effectiveExisting?.keyEnv ?? '';
-		const answer = await vscode.window.showInputBox({
-			prompt: 'Environment variable(s) holding the key, comma separated (optional)',
-			value: Array.isArray(currentKeyEnv) ? currentKeyEnv.join(', ') : currentKeyEnv,
-			ignoreFocusOut: true,
-		});
-		if (answer === undefined) {
-			return;
-		}
-		keyEnv = answer.split(',').map((name) => name.trim()).filter(Boolean);
-	}
-
-	// --- key: remote providers use this machine's SecretStorage ---
-	let storedKey = await ctx.model.storedKeyFor(base, scope);
-	const stored = Boolean(storedKey);
-	const answer = await vscode.window.showInputBox({
-		prompt: stored
-			? 'API key — this provider already has a saved key; leave empty to reuse it'
-			: keyEnv.length
-				? `API key — stored by VS Code; leave empty to read ${keyEnv.join(' or ')} from the ${remote ? 'remote ' : ''}environment`
-				: def.keyEnv
-					? `API key — stored by VS Code; leave empty to read ${def.keyEnv} from the ${remote ? 'remote ' : ''}environment`
-					: 'API key — stored by VS Code for this provider',
-		password: true,
-		ignoreFocusOut: true,
-	});
-	if (answer === undefined) {
-		return;
-	}
-	const key = answer;
-
-	// --- probe, then pick the model ---
-	const probeEntry: ProviderEntry = {
-		...(effectiveExisting ? withoutOrigin(effectiveExisting) : {}),
-		...(scopedExisting ?? {}),
-		id: entryId,
-		provider: def.id,
-		base,
-		model: preset?.model || effectiveExisting?.model || 'placeholder',
-	};
-	const probe = await ctx.model.probeProvider(probeEntry, key || storedKey || undefined);
-	if (probe.error) {
-		void vscode.window.showWarningMessage(`Comonad: could not list models from ${base}: ${probe.error}`);
-	}
-	let model = preset?.model ?? effectiveExisting?.model ?? '';
-	if (!model) {
-		if (probe.models.length) {
-			const picked = await vscode.window.showQuickPick(
-				probe.models.map((row) => ({
-					label: row.label?.trim() || row.id,
-					description: row.id,
-					id: row.id,
-				})),
-				{
-					title: `${defLabel}: pick the model`,
-					ignoreFocusOut: true,
-					matchOnDescription: true,
-				},
-			);
-			if (picked === undefined) {
-				return; // cancel aborts — a model is required
-			}
-			model = picked.id;
-		} else {
-			const typed = await vscode.window.showInputBox({ prompt: 'Model name', value: '', ignoreFocusOut: true });
-			if (!typed) {
-				return;
-			}
-			model = typed;
-		}
-	} else if (probe.ids.length && !probe.ids.includes(model)) {
-		const go = await vscode.window.showWarningMessage(`Comonad: ${model} is not in ${base}'s list.`, 'Continue anyway');
-		if (go !== 'Continue anyway') {
-			return;
-		}
-	}
-
-	// --- save ---
-	const entry: ProviderEntry = { id: entryId, base, model };
-	if (entryId !== def.id) {
-		entry.provider = def.id;
-	}
-	if (!def.keyEnv) {
-		entry.keyEnv = keyEnv.length ? (keyEnv.length === 1 ? keyEnv[0] : keyEnv) : null;
-	}
-	await saveProvider(ctx, entry, scope, key || storedKey || undefined);
-	const file = settingsDisplayPath(ctx.host.settingsPath(scope), homedir());
-	void vscode.window.showInformationMessage(`Comonad: ${defLabel} connected (${model})${file ? ` in ${file}` : ''}.`);
 }
 
 function sanitizeMcpServers(value: unknown): Record<string, McpServerSettings> {
@@ -1650,6 +1660,9 @@ function sanitizeMcpServers(value: unknown): Record<string, McpServerSettings> {
 	for (const [id, raw] of Object.entries(value as Record<string, unknown>)) {
 		if (!id.trim()) {
 			throw new Error('An MCP server name cannot be empty.');
+		}
+		if (id === '__proto__' || id === 'prototype' || id === 'constructor') {
+			throw new Error('Choose a different MCP server name.');
 		}
 		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
 			throw new Error(`${id}: each MCP server must be an object.`);
@@ -1743,7 +1756,8 @@ export function settingsDocument(
 </head>
 <body>
   <aside id="side">
-    <input id="search" class="control" type="search" size="16" placeholder="Search settings" aria-label="Search settings" spellcheck="false" autocomplete="off" />
+    <button id="open-search" type="button" title="Search settings" aria-label="Search settings" aria-controls="compact-search" aria-expanded="false"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="6.6" cy="6.6" r="4.7"/><path d="M10 10l4.2 4.2"/></svg></button>
+    <input id="search" class="control" type="search" size="16" placeholder="Search settings" aria-label="Search settings" aria-controls="search-results" spellcheck="false" autocomplete="off" />
     <nav id="tabs" role="tablist" aria-orientation="vertical" aria-label="Comonad settings">
       <div class="tab-group">Setup</div>
 ${tabButton('models', 'Models', 'Models — providers, default model, reasoning and context window', TAB_ICONS.models)}
@@ -1760,7 +1774,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     </nav>
     <div id="side-foot">
       <div class="row">
-        <button class="secondary" id="close" type="button" title="Close"><span class="btn-icon" aria-hidden="true">✕</span><span class="btn-label">Close</span></button>
+        <button class="secondary" id="close" type="button" title="Close" aria-label="Close settings"><span class="btn-icon" aria-hidden="true">✕</span><span class="btn-label">Close</span></button>
       </div>
     </div>
   </aside>
@@ -1768,6 +1782,9 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
 
   <main id="content">
   <div id="scope-bar" class="scope-bar">
+    <div id="compact-search" hidden>
+      <button class="secondary" type="button" id="close-search" aria-label="Close search" title="Close search">✕</button>
+    </div>
     <div class="scope-row">
       <span class="scope-title"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.scope}</span> Scope</span>
       <div id="scope-tabs" class="scope-tabs" role="radiogroup" aria-label="Where settings are saved">
@@ -1775,19 +1792,23 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
         <button class="scope-tab" type="button" role="radio" data-scope="workspace" aria-checked="${scope.defaultScope === 'workspace'}" title="Workspace — this workspace only"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.workspace}</span><span>Workspace</span></button>
         <button class="scope-tab" type="button" role="radio" data-scope="session" aria-checked="${scope.defaultScope === 'session'}" title="Session — this chat only"><span class="scope-icon" aria-hidden="true">${SCOPE_ICONS.session}</span><span>Session</span></button>
       </div>
-      <button id="session-reset" class="secondary scope-reset" type="button" hidden title="Clear every Session override for this chat">Reset chat</button>
-      <span id="session-overrides" class="hint" hidden></span>
       <span id="save-status" class="scope-status" role="status" aria-live="polite" aria-atomic="true" hidden></span>
       <button id="scope-path" class="link scope-icon-button" type="button" aria-label="Open the settings file" title="Open the settings file"><span aria-hidden="true">${SCOPE_ICONS.file}</span></button>
     </div>
   </div>
+  <details id="scope-info" hidden>
+    <summary><span id="scope-target"></span><span id="session-overrides" hidden></span><span id="scope-compare-label">Compare values</span></summary>
+    <p id="scope-legend" class="hint"></p>
+    <div id="layer-values"></div>
+    <button id="session-reset" class="secondary scope-reset" type="button" hidden>Clear this chat’s settings overrides…</button>
+  </details>
   <div id="search-results" class="search-results" hidden>
-    <h1 class="page-title">Search results</h1>
+    <h1 class="page-title">Search results <span id="search-count" role="status" aria-live="polite"></span></h1>
     <div id="search-results-list"></div>
   </div>
   <section data-pane="agent">
     <h1 class="page-title">Agent</h1>
-    <p class="group-note">Work mode, network, user rules, approvals and sandbox live in the <strong>Policies</strong> tab.</p>
+    <p class="group-note">Set where the agent works and how much context it sends. <button type="button" class="link" data-jump="policies" data-field="mode" data-session-readable>Work mode and policies</button></p>
     <h2 class="group-title">Workspace</h2>
     <div class="group">
       <div class="field">
@@ -1800,12 +1821,12 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
       </div>
       <div class="field">
         <label for="timeout">Command timeout</label>
-        <p class="hint">Seconds before a shell command is killed. The model's fallback when it picks no timeout, and the fixed value when the override below is on.</p>
+        <p class="hint">Seconds before a foreground command stops. Used when the model omits a timeout.</p>
         <input id="timeout" class="control" type="number" min="1" data-key="commandTimeout" />
       </div>
       <div class="field">
         <label for="timeout-override">Always use the command timeout</label>
-        <p class="hint">On: every foreground shell command gets the timeout above, ignoring the model's own. Off: the model chooses a timeout per call (clamped to 1–300 seconds), and the timeout above is the fallback when it omits one. Background tasks started with start_shell have no timeout.</p>
+        <p class="hint">Override the model’s timeout for foreground commands. Otherwise it can request 1–300 seconds. <code>start_shell</code> background tasks have no timeout.</p>
         <label class="check"><input type="checkbox" id="timeout-override" data-key="commandTimeoutOverride" /></label>
       </div>
       <div class="field">
@@ -1817,24 +1838,24 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <h2 class="group-title">Conversation</h2>
     <div class="group">
       <div class="field">
-        <label for="context">Context</label>
-        <p class="hint">What the model actually receives: rendered text, token counts or raw form. Applies to the active chat and is the default for new chats.</p>
+        <label for="context">Context · What the model receives</label>
+        <p class="hint">Rendered includes tool results. Token keeps assistant text only. <button type="button" class="link" data-jump="ui" data-field="display" data-session-readable>Change what you see</button></p>
         <select id="context" class="control" data-key="contextForm"></select>
       </div>
       <div class="field">
         <label for="compaction-headroom">Summarize headroom</label>
-        <p class="hint">Tokens kept free before a request triggers a summary. Checked before every model request; <code>0</code> turns proactive compaction off and leaves only the hard-limit trimming. Capped at half the window.</p>
+        <p class="hint">Reserve this many tokens before summarizing, up to half the window. <code>0</code> leaves only hard-limit trimming.</p>
         <input id="compaction-headroom" class="control" type="number" min="0" max="2000000" step="1000" data-key="compactionHeadroom" />
       </div>
       <div class="field">
         <label for="compaction-retain">Keep after summarizing</label>
-        <p class="hint">Percent of the window kept verbatim after a summary. The newest turn is always kept; <code>/summarize</code> still folds everything before it.</p>
+        <p class="hint">Keep 5–80% of the window verbatim, including the newest turn. <code>/summarize</code> folds all earlier turns.</p>
         <input id="compaction-retain" class="control" type="number" min="5" max="80" step="1" data-key="compactionRetainPercent" />
       </div>
     </div>
     <h2 class="group-title">Run budgets</h2>
     <div class="group">
-      <p class="hint">Four independent hard limits for the main agent. Each one stops the run at its limit and keeps a partial transcript; 0 means no limit. Tokens are input + output; time is wall clock in milliseconds.</p>
+      <p class="hint">The first limit reached stops the run and keeps the partial transcript. Each <code>0</code> is unlimited. Tokens include input and output. Time is elapsed milliseconds.</p>
       <div class="grid budget-grid" data-session-key="budget">
         <div class="field">
           <label for="budget-turns">Turns</label>
@@ -1858,12 +1879,43 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
 
   <section data-pane="models" hidden>
     <h1 class="page-title">Models</h1>
-    <p class="group-note">Pick the provider and model you talk to. Keys and raw JSON live under Advanced.</p>
+    <div class="settings-overview" id="model-summary">
+      <div class="overview-copy">
+        <strong id="model-summary-name"></strong>
+        <span id="model-summary-route"></span>
+        <span id="model-summary-status" role="status"></span>
+      </div>
+      <button id="model-summary-action" class="secondary" type="button" data-session-readable hidden></button>
+    </div>
+    <h2 class="group-title">Model selection</h2>
+    <div class="group">
+      <div class="field">
+        <label for="model">Default model</label>
+        <p class="hint">Choose a provider, then a model. The selected scope determines where this pick is saved.</p>
+        <div class="row">
+          <select id="model-provider" class="control" title="Provider"></select>
+          <select id="model" class="control" data-key="model" title="Model"></select>
+          <button class="secondary" id="model-refresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="reasoning-effort">Reasoning</label>
+        <p class="hint" id="effort-hint">Auto follows the provider default.</p>
+        <select id="reasoning-effort" class="control" data-key="reasoningEffort" aria-describedby="effort-hint">
+          <option value="auto">Auto</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="context-window">Context window</label>
+        <p class="hint" id="window-hint">0 uses the model window. Values are tokens.</p>
+        <input id="context-window" class="control" type="number" min="0" step="1" data-key="contextWindow" />
+      </div>
+    </div>
     <h2 class="group-title">Providers</h2>
     <div class="group">
       <div class="field">
         <label>Added providers</label>
-        <p class="hint">Every provider you have added. Click a row to edit it. Raw JSON stays under Advanced.</p>
+        <p class="hint">Click a row to edit it or manage its key. Use Advanced for JSON and catalog results.</p>
         <div id="provider-list" class="provider-list"></div>
         <div class="row">
           <button class="secondary" id="providers-add" type="button">Add provider…</button>
@@ -1948,7 +2000,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label>Local providers (this computer)</label>
-        <p class="hint">Managed by Comonad Local on this computer. Click a row to open Local Model Settings. Remote providers are added above; local ones are added there.</p>
+        <p class="hint">Requests for these models run on this computer. Open a row to manage its endpoint and key in Comonad Local.</p>
         <p class="hint" id="local-provider-status"></p>
         <div id="local-provider-list" class="provider-list"></div>
         <p class="hint" id="local-provider-empty" hidden>No local providers configured. Open Local Model Settings to add one on this computer.</p>
@@ -1958,97 +2010,79 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
         </div>
       </div>
     </div>
-    <h2 class="group-title">Models</h2>
-    <div class="group">
-      <div class="field">
-        <label for="model">Default model</label>
-        <p class="hint">What a new chat talks to. Pick the provider first, then one of its models. Tokenizer files stay JSON-only: set <code>tokenizerDir</code> in the settings file.</p>
-        <div class="row">
-          <select id="model-provider" class="control" title="Provider"></select>
-          <select id="model" class="control" data-key="model" title="Model"></select>
-          <button class="secondary" id="model-refresh" type="button">Refresh</button>
+    <details class="settings-fold">
+      <summary class="group-title">Routing</summary>
+      <div class="group">
+        <div class="field">
+          <label>Per-purpose models</label>
+          <p class="hint">Background tasks may run on their own model. Pick the provider first, then one of its models; empty uses the chat's own model.</p>
+          <div class="row">
+            <label class="route-label" for="route-compaction-provider">Compaction (summaries)</label>
+            <select id="route-compaction-provider" class="control"></select>
+            <select id="route-compaction" class="control"></select>
+          </div>
+          <div class="row">
+            <label class="route-label" for="route-softRoute-provider">Soft routes (graph choices)</label>
+            <select id="route-softRoute-provider" class="control"></select>
+            <select id="route-softRoute" class="control"></select>
+          </div>
+          <div class="row">
+            <label class="route-label" for="route-hook-provider">Prompt hooks</label>
+            <select id="route-hook-provider" class="control"></select>
+            <select id="route-hook" class="control"></select>
+          </div>
+          <div class="row">
+            <label class="route-label" for="route-dangerReview-provider">Danger review (LLM)</label>
+            <select id="route-dangerReview-provider" class="control"></select>
+            <select id="route-dangerReview" class="control"></select>
+          </div>
+          <div class="row">
+            <button class="primary" id="routes-save" type="button" disabled>Save routing</button>
+            <button class="secondary" id="routes-reset" type="button">Discard</button>
+          </div>
         </div>
       </div>
-      <div class="field">
-        <label for="reasoning-effort">Reasoning</label>
-        <p class="hint">Default thinking effort for new chats. The chat model menu can override it for this chat.</p>
-        <select id="reasoning-effort" class="control" data-key="reasoningEffort">
-          <option value="auto">Auto</option>
-          <option value="none">Off</option>
-          <option value="minimal">Minimal</option>
-          <option value="low">Low</option>
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
-          <option value="xhigh">Extra high</option>
-          <option value="max">Max</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="context-window">Context window</label>
-        <p class="hint">Token window override for new chats. <code>0</code> uses the model's own window. The chat model menu can override it for this chat.</p>
-        <input id="context-window" class="control" type="number" min="0" step="1" data-key="contextWindow" />
-      </div>
-    </div>
-    <h2 class="group-title">Routing</h2>
-    <div class="group">
-      <div class="field">
-        <label>Per-purpose models</label>
-        <p class="hint">Background tasks may run on their own model. Pick the provider first, then one of its models; empty uses the chat's own model.</p>
-        <div class="row">
-          <label class="route-label" for="route-compaction-provider">Compaction (summaries)</label>
-          <select id="route-compaction-provider" class="control"></select>
-          <select id="route-compaction" class="control"></select>
+    </details>
+    <details class="settings-fold">
+      <summary class="group-title">Advanced · Provider JSON and status</summary>
+      <div class="group">
+        <div class="field">
+          <label for="providers">Providers JSON</label>
+          <p class="hint">Edits the <strong>selected scope's raw provider layer</strong>, not the effective list. <code>{}</code> means no overrides; <code>null</code> disables a provider here.</p>
+          <details class="help-fold"><summary>Details</summary><p class="group-note">One provider per entry: <code>{ "deepseek": { "base": "https://api.deepseek.com", "model": "deepseek-flash" } }</code>. The key names the provider unless <code>"provider"</code> says otherwise. Keys are stored in VS Code's keychain, never in this file. Per-model facts (<code>models</code>), paths, headers, options, retry and the <code>fallback</code> chain ride on the same entries.</p></details>
+          <textarea id="providers" class="control" spellcheck="false" style="min-height:200px"></textarea>
+          <div class="row">
+            <button class="primary" id="providers-save" type="button" disabled>Save providers</button>
+            <button class="secondary" id="providers-reset" type="button">Discard</button>
+            <button class="secondary" id="providers-probe" type="button">List models</button>
+          </div>
         </div>
-        <div class="row">
-          <label class="route-label" for="route-softRoute-provider">Soft routes (graph choices)</label>
-          <select id="route-softRoute-provider" class="control"></select>
-          <select id="route-softRoute" class="control"></select>
-        </div>
-        <div class="row">
-          <label class="route-label" for="route-hook-provider">Prompt hooks</label>
-          <select id="route-hook-provider" class="control"></select>
-          <select id="route-hook" class="control"></select>
-        </div>
-        <div class="row">
-          <label class="route-label" for="route-dangerReview-provider">Danger review (LLM)</label>
-          <select id="route-dangerReview-provider" class="control"></select>
-          <select id="route-dangerReview" class="control"></select>
-        </div>
-        <div class="row">
-          <button class="primary" id="routes-save" type="button" disabled>Save routing</button>
-          <button class="secondary" id="routes-reset" type="button">Discard</button>
+        <div class="field">
+          <label>Status</label>
+          <p class="hint">What each effective provider resolves to, and what its endpoint lists. Key: <code>keychain</code> = saved for this endpoint, <code>env NAME</code> = read from <code>keyEnv</code>, <code>missing</code> = none set. Hover a row for its definition, base URL, model rules and fallback chain.</p>
+          <div class="table-scroll"><table id="provider-status"></table></div>
         </div>
       </div>
-    </div>
-    <h2 class="group-title">Advanced</h2>
-    <div class="group">
-      <div class="field">
-        <label for="providers">Providers JSON</label>
-        <p class="hint">Edits the <strong>selected scope's raw provider layer</strong>, not the effective list. <code>{}</code> means no overrides; <code>null</code> disables a provider here.</p>
-        <details class="help-fold"><summary>Details</summary><p class="group-note">One provider per entry: <code>{ "deepseek": { "base": "https://api.deepseek.com", "model": "deepseek-flash" } }</code>. The key names the provider unless <code>"provider"</code> says otherwise. Keys are stored in VS Code's keychain, never in this file. Per-model facts (<code>models</code>), paths, headers, options, retry and the <code>fallback</code> chain ride on the same entries.</p></details>
-        <textarea id="providers" class="control" spellcheck="false" style="min-height:200px"></textarea>
-        <div class="row">
-          <button class="primary" id="providers-save" type="button" disabled>Save providers</button>
-          <button class="secondary" id="providers-reset" type="button">Discard</button>
-          <button class="secondary" id="providers-probe" type="button">List models</button>
-        </div>
-      </div>
-      <div class="field">
-        <label>Status</label>
-        <p class="hint">What each effective provider resolves to, and what its endpoint lists. Key: <code>keychain</code> = saved for this endpoint, <code>env NAME</code> = read from <code>keyEnv</code>, <code>missing</code> = none set. Hover a row for its definition, base URL, model rules and fallback chain.</p>
-        <div class="table-scroll"><table id="provider-status"></table></div>
-      </div>
-    </div>
+    </details>
   </section>
 
   <section data-pane="policies" hidden>
     <h1 class="page-title">Policies</h1>
-    <p class="group-note">Every tool call walks these layers in order. The first layer that stops it ends the call; a call that reaches the end runs under the sandbox.</p>
+    <p class="group-note" id="policy-target"></p>
+    <nav class="policy-summary" aria-label="Policy checks in execution order" id="policy-summary">
+      <button type="button" data-field="mode" data-session-readable>1 · Capability<strong></strong></button>
+      <button type="button" data-field="network" data-session-readable>2 · Network<strong></strong></button>
+      <button type="button" data-field="rules-deny" data-session-readable>3 · Rules<strong></strong></button>
+      <button type="button" data-field="approval" data-session-readable>4 · Approval<strong></strong></button>
+      <button type="button" data-field="approval-response" data-session-readable>5 · Response<strong></strong></button>
+      <button type="button" data-field="sandbox-mode" data-session-readable>6 · Sandbox<strong></strong></button>
+    </nav>
+    <p id="policy-warning" class="settings-warning" role="status" hidden></p>
     <h2 class="group-title">1 · Capability</h2>
     <div class="group">
       <div class="field">
         <label for="mode">Work mode</label>
-        <p class="hint">The capability set a turn may use at all. A call outside it never reaches the later layers.</p>
+        <p class="hint">Sets which tools a turn may use. A blocked capability cannot be approved later.</p>
         <select id="mode" class="control" data-key="mode"></select>
       </div>
     </div>
@@ -2056,7 +2090,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="network">Network access policy</label>
-        <p class="hint">On: network tools and network inside the shell sandbox may run. Off: both are refused; loopback stays available inside the sandbox so local test servers work.</p>
+        <p class="hint">Controls network tools and shell traffic. Local test servers can use loopback inside the sandbox even when network access is off.</p>
         <label class="check"><input type="checkbox" id="network" data-key="network" /></label>
       </div>
     </div>
@@ -2064,17 +2098,17 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group" data-session-key="permissions">
       <div class="field">
         <label for="rules-deny">Deny</label>
-        <p class="hint">Checked first and rejects the call, whatever the tool approval policy says.</p>
+        <p class="hint">Deny matches first. Each line blocks a tool or a matching call.</p>
         <textarea id="rules-deny" class="control" data-key="deny" spellcheck="false" rows="3" placeholder="run_shell(rm:*)"></textarea>
       </div>
       <div class="field">
         <label for="rules-ask">Ask</label>
-        <p class="hint">Checked second and asks you, even under an accept policy.</p>
+        <p class="hint">Ask matches second. It requires confirmation even under an accept policy.</p>
         <textarea id="rules-ask" class="control" data-key="ask" spellcheck="false" rows="3" placeholder="run_shell(git push:*)"></textarea>
       </div>
       <div class="field">
         <label for="rules-allow">Allow</label>
-        <p class="hint">Checked last and runs the call without asking. One rule per line: <code>tool</code> or <code>tool(pattern)</code> — <code>run_shell(npm run test:*)</code>, <code>read_file(./.env)</code>, <code>fetch_url(domain:example.com)</code>. “Always allow” in the approval prompt appends here. The later layers are consulted only when none of the three lists matches.</p>
+        <p class="hint">Checked after Deny and Ask. Enter one <code>tool</code> or <code>tool(pattern)</code> per line, such as <code>run_shell(npm run test:*)</code> or <code>fetch_url(domain:example.com)</code>. To remove a rule remembered during approval, select Session and delete its line here.</p>
         <textarea id="rules-allow" class="control" data-key="allow" spellcheck="false" rows="3" placeholder="run_shell(npm run test:*)"></textarea>
       </div>
     </div>
@@ -2082,13 +2116,13 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="approval">Tool approval policy</label>
-        <p class="hint">Applied only when no user rule matched. It decides which calls run, which ask, and which are rejected.</p>
+        <p class="hint">Decides which unmatched calls run, ask for approval or stop.</p>
         <select id="approval" class="control" data-key="approval"></select>
       </div>
       <div class="field">
         <label for="dangerous-commands">Dangerous commands</label>
-        <p class="hint">Only reached when the tool approval policy would otherwise ask about a dangerous command. <code>ask</code> confirms; <code>allow</code> runs it; <code>llm_review</code> asks a separate model first.</p>
-        <details class="help-fold"><summary>Details</summary><p class="group-note">With <code>llm_review</code>, the command and a few policy facts are sent to the LLM review model (Models → Routing → Danger review; the chat's model when unset). User rules, hard denials and the sandbox are unchanged.</p></details>
+        <p class="hint">When approval flags a command as dangerous, choose whether to ask you, allow it or request model review.</p>
+        <details class="help-fold"><summary>What model review sends</summary><p class="group-note">The review model sees the command and selected policy details. It defaults to the chat model. User rules, denials and sandbox limits still apply. <button type="button" class="link" data-jump="models" data-field="route-dangerReview" data-session-readable>Review model routing</button></p></details>
         <select id="dangerous-commands" class="control" data-key="dangerousCommands"></select>
       </div>
     </div>
@@ -2096,7 +2130,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="approval-response">Approval response policy</label>
-        <p class="hint">Who answers a request the tool approval policy raised. <code>ask</code> sends it to the chat surface and denies when no surface answers; <code>never</code> denies every request outright.</p>
+        <p class="hint"><strong>Ask</strong> sends requests to chat and denies an unanswered request. <strong>Never</strong> denies every request without prompting.</p>
         <select id="approval-response" class="control" data-key="approvalResponse"></select>
       </div>
     </div>
@@ -2104,7 +2138,8 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="sandbox-mode">Sandbox mode</label>
-        <p class="hint">The read and write range for every approved call. File tools enforce it directly. Confined modes, and any call that narrows writes or turns network off, use <code>sandbox-exec</code>/<code>bwrap</code>. No sandbox runs a writable shell unconfined when network is on. A call may narrow the range but never widen it. Without an OS sandbox, only No sandbox can be selected.</p>
+        <p class="hint">Limits reads and writes even after approval. With network on, No sandbox runs writable shells unconfined.</p>
+        <details class="help-fold"><summary>How the limits work</summary><p class="group-note">File tools enforce the range directly. Confined modes, narrowed writes and network isolation use <code>sandbox-exec</code> or <code>bwrap</code>. A call can only narrow its range. Hosts without an OS sandbox offer only No sandbox.</p></details>
         <select id="sandbox-mode" class="control" data-key="sandboxMode"></select>
       </div>
       <div class="field">
@@ -2137,7 +2172,10 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
         <p class="hint">One workspace-relative path or basename per line — file and shell tools refuse to read or write them.</p>
         <textarea id="deny" class="control" data-key="denyReadPaths" spellcheck="false" rows="3"></textarea>
       </div>
-      <p class="group-note">Workspace-write and test shells share the session scratch: <code>TMPDIR</code> points at <code>&lt;scratch&gt;/tmp</code>, with <code>$COMONAD_SCRATCH</code> exposing the short private tree. Old trees are swept according to Scratch cleanup, or on demand with <code>/clean</code>. Workspace read also hides files like <code>~/.gitconfig</code> and <code>~/.npmrc</code> from git and npm. Changes on this tab apply immediately; a running turn keeps its policy, so they take effect from the next message.</p>
+      <details class="help-fold">
+        <summary>Scratch and hidden files</summary>
+        <p class="group-note">Workspace-write and test shells share the session scratch folder. <code>TMPDIR</code> points to <code>&lt;scratch&gt;/tmp</code> and <code>$COMONAD_SCRATCH</code> exposes the private tree. Use <code>/clean</code> for manual cleanup. Workspace read also hides user files such as <code>~/.gitconfig</code> and <code>~/.npmrc</code>.</p>
+      </details>
       <p class="group-note" id="environment-note"></p>
     </div>
   </section>
@@ -2147,13 +2185,14 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <h2 class="group-title">Conversation</h2>
     <div class="group">
       <div class="field">
-        <label for="display">Display</label>
-        <p class="hint">How the transcript is drawn: rendered cards, token counts, or raw text.</p>
+        <label for="display">Display · What you see</label>
+        <p class="hint">Changes the transcript without sending a request or changing the model’s input. <button type="button" class="link" data-jump="agent" data-field="context" data-session-readable>Model context</button></p>
+        <p class="hint" id="display-example"></p>
         <select id="display" class="control" data-key="displayForm"></select>
       </div>
       <div class="field">
         <label for="toolCard">Tool cards</label>
-        <p class="hint">How a tool call starts out: folded to the header alone (the default), folded with a preview of its output, or open with the command and output.</p>
+        <p class="hint">Show the header alone, a short preview or the full command and output.</p>
         <select id="toolCard" class="control" data-key="toolCard"></select>
       </div>
       <div class="field">
@@ -2163,7 +2202,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
       </div>
       <div class="field">
         <label for="prompt-fold-lines">Long prompt height</label>
-        <p class="hint">How many lines a long prompt keeps before it folds; <strong>Show more</strong> opens the rest. The Build plan prompt inlines the plan, so this caps that message. 3–40 lines.</p>
+        <p class="hint">Show 3–40 lines of long prompts, including Build plan. <strong>Show more</strong> expands the rest.</p>
         <input id="prompt-fold-lines" class="control" type="number" min="3" max="40" step="1" data-key="promptFoldLines" />
       </div>
     </div>
@@ -2210,18 +2249,19 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
 
   <section data-pane="subagents" hidden>
     <h1 class="page-title">Subagents</h1>
+    <p class="group-note" id="subagent-summary"></p>
     <h2 class="group-title">Default budget</h2>
     <div class="group">
       <div class="field">
         <label for="subagent-budget-mode">Budget source</label>
-        <p class="hint">Inherit copies the main agent's four limits (not a shared pool); task budgets can still tighten, and a resume segment cannot be smaller than the previous one. If the main agent is unlimited (all 0), children are unlimited too.</p>
+        <p class="hint">Choose inherited or custom limits for each child. Role and task budgets can lower them.</p>
         <select id="subagent-budget-mode" class="control" data-key="subagentBudgetMode">
           <option value="inherit">Inherit from parent</option>
           <option value="custom">Custom — the budget below</option>
         </select>
       </div>
       <p class="hint" id="subagent-budget-note"></p>
-      <p class="hint">Custom four-dimensional budget for a child agent. A role definition and a task plan can only tighten it. 0 means no limit.</p>
+      <p class="hint">Each custom limit is independent. <code>0</code> means unlimited.</p>
       <div class="grid budget-grid">
         <div class="field">
           <label for="subagent-budget-turns">Turns</label>
@@ -2245,7 +2285,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="subagent-concurrency">Max concurrent subagents</label>
-        <p class="hint">One global pool for workers and verifiers across all chats; extra work queues. Default 4.</p>
+        <p class="hint">Workers and verifiers share 1–32 slots across chats. Extra work queues. Default 4.</p>
         <input id="subagent-concurrency" class="control" type="number" min="1" max="32" step="1" data-key="subagentConcurrency" />
       </div>
       <div class="field">
@@ -2258,29 +2298,34 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
       </div>
       <div class="field">
         <label for="background-notifications">Wake for background task updates</label>
-        <p class="hint">When a background task finishes or pauses and no turn is running, wake one runtime notification turn so the main agent can resume, replan or tidy up. Off keeps the update in the task inbox for the next user turn.</p>
+        <p class="hint">When a task finishes or pauses, let an idle agent respond. Turn this off to keep the update in the inbox until your next turn.</p>
         <label class="check"><input type="checkbox" id="background-notifications" data-key="backgroundNotifications" /></label>
       </div>
     </div>
     <h2 class="group-title">Agents</h2>
-    <p class="group-note">Every subagent can use read-only tools, including the plan readers when the parent's effective capabilities include <code>ro_plan</code>. The grants below add the ability to write files and run tests; full shell and plan writes are never granted. Changes apply to the next spawn.</p>
-    <p class="group-note">A delegation inherits the parent policy and can only narrow it. Its approval response is always <code>never</code>, so a call it would ask about is denied; a write-capable agent needs an inherited allow rule or <code>approval: "universal_accept"</code> on the delegation.</p>
+    <p class="group-note">Grants set the maximum for the next spawn. The role’s tools and parent policy can narrow it. A child cannot ask for approval, so calls requiring confirmation are denied.</p>
+    <div class="filter-row">
+      <label for="subagent-filter">Find a role</label>
+      <input class="control" type="search" id="subagent-filter" placeholder="Name or description" data-session-readable />
+      <span class="hint" id="subagent-count" role="status"></span>
+    </div>
     <div id="subagent-rows"></div>
     <details class="help-fold">
       <summary>How permissions work</summary>
-      <p class="group-note">Read-only tools are always available; the plan readers (<code>list_plans</code>, <code>read_plan</code>) use <code>ro_plan</code> and appear only when the parent's effective capabilities include it. <b>Write files</b> grants the tracked write tools (<code>write_file</code>, <code>edit_text</code>, <code>edit_ranges</code>); <b>Run tests</b> grants <code>run_shell_test</code>, whose workspace is read-only and whose only writable place is the scratch directory. Full shell and plan writes (<code>write_plan</code>, <code>edit_plan</code>) are never granted to a subagent. The agent's own <code>tools</code> list still selects which tools it uses, and the parent's effective capabilities must include them too. Changes apply to the next spawn.</p>
+      <p class="group-note">Read-only access is the baseline. Plan readers need <code>ro_plan</code> from the parent. <b>Write files</b> grants tracked edits through <code>write_file</code>, <code>edit_text</code> and <code>edit_ranges</code>. <b>Run tests</b> grants <code>run_shell_test</code>, which can write only in scratch. Subagents cannot use full shell or write plans.</p>
     </details>
   </section>
 
 
   <section data-pane="prompts" hidden>
     <h1 class="page-title">Prompts</h1>
+    <h2 class="group-title">Edit templates</h2>
     <div class="group">
       <p class="hint" id="prompts-note"></p>
       <div id="pr-wrap">
         <div class="field">
           <label>Comonad blocks</label>
-          <p class="hint">Comonad's blocks carry the static prefix you can edit; the dynamic content below it is generated every turn. The Tools block is the master switch for offering tools. Pick a row to view or edit it.</p>
+          <p class="hint">Edit each block’s static prefix. Comonad rebuilds its body every turn. The Tools block controls whether any tool definitions are sent. Drag or use the arrows to reorder.</p>
           <div id="pr-list"></div>
         </div>
       </div>
@@ -2290,22 +2335,16 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
         <button class="secondary" id="pr-refresh" type="button" title="Read the prompts again">Refresh</button>
       </div>
     </div>
+    <h2 class="group-title">Preview this chat</h2>
     <div class="group">
       <div class="field">
         <label>Messages</label>
         <div class="inspect-prompts-pane">
-          <p class="hint">
-            The assembled message sequence for this chat: the composed system prompt, any compressed
-            summary, the runtime snapshots each prompt travels with, and the model-visible history in
-            send order. Pick a message to read its full prompt. This pane reads the request before
-            automatic compaction or tool-output trimming, so a request near the window limit may be
-            shortened when it is actually sent. Attachments appear as metadata only; their bytes are
-            resolved when the request is sent.
-          </p>
+          <p class="hint">Read-only preview of saved settings in send order. Saving a template refreshes this preview. Use Refresh after the chat changes. Compaction and tool-output trimming may shorten the final request. Attachments show metadata only.</p>
           <div id="inspect-prompts-meta" class="inspect-prompts-meta"></div>
           <div id="inspect-prompts-list" class="inspect-message-list" role="list" aria-label="Assembled messages"></div>
           <div class="row">
-            <button class="secondary" id="inspect-prompts-refresh" type="button" title="Rebuild the message sequence from the current chat">Refresh</button>
+            <button class="secondary" id="inspect-prompts-refresh" type="button" aria-label="Refresh chat preview" title="Rebuild the message sequence from the current chat">Refresh</button>
           </div>
         </div>
       </div>
@@ -2317,7 +2356,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label>Servers</label>
-        <p class="hint">Add a stdio command or an HTTP URL. JSON stays under Advanced.</p>
+        <p class="hint">Open a server to edit it. Advanced JSON includes extra tool permissions. Saving reloads the active list.</p>
         <div id="mcp-list" class="provider-list"></div>
         <div class="row">
           <button class="secondary" id="mcp-add" type="button">Add server…</button>
@@ -2379,7 +2418,8 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
         </div>
       </details>
       <div class="field">
-        <label>Status</label>
+        <label>Running servers</label>
+        <p class="hint">Reload retries the saved active servers. Unsaved form changes stay here.</p>
         <div class="table-scroll"><table id="mcp-status"></table></div>
         <div class="row">
           <button class="secondary" id="mcp-reload" type="button">Reload</button>
@@ -2393,22 +2433,15 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label>Plugin list</label>
-        <p class="hint">
-          Everything Comonad is made of, in load order. A plugin comes from the extension's own list,
-          from the workspace's <span class="mono">cordis.yml</span> when it is trusted, or from yours —
-          a later file overrides an earlier one. Turning a plugin off writes into the workspace's list
-          when the workspace is trusted, or into yours otherwise — the same change you could make by
-          hand, and the same place a plugin of your own is mounted from. A Path button holds the
-          resolved file; hover it to read the path. Pick a plugin name for its dependency tree: the
-          services it needs and who provides each, what it waits for when nobody does, and the whole
-          chain that goes down with it.
-        </p>
+        <p class="hint">Plugin actions use <code>cordis.yml</code> independently of the scope selector. Enable and Disable update the file that declares the plugin. Install updates the User file.</p>
         <div class="plugin-config">
           <div class="plugin-config-head">
             <span class="plugin-config-title">Config files</span>
             <button class="secondary" id="plugins-reload" type="button" title="Re-read the config files and apply only the rows that changed; plugins that did not change keep running">Refresh from config</button>
           </div>
           <dl class="plugin-config-rows">
+            <dt>default for built-ins</dt>
+            <dd class="mono" id="plugins-target"></dd>
             <dt>user</dt>
             <dd class="mono" id="plugins-user"></dd>
             <dt>workspace</dt>
@@ -2439,6 +2472,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
           <p class="hint">Journal every file the agent writes. Turning the checkpoints plugin off removes the journal and review commands.</p>
           <label class="check"><input type="checkbox" id="checkpoints-on" data-key="checkpoints" /></label>
         </div>
+        <p id="plugin-impact" class="hint"></p>
         <div class="table-scroll"><table id="plugins"></table></div>
         <div class="field" id="pg-detail-wrap" hidden>
           <label id="pg-detail-title">Dependency tree</label>
@@ -2455,7 +2489,16 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
       <div id="tl-wrap">
         <div class="field">
           <label>Registered tools</label>
-          <p class="hint">Every registered tool, in the order the request declares them. Switch a tool off to keep it out of the request; pick a row to read its definition. Capability, network and workspace decide whether the current chat can offer it.</p>
+          <p class="hint">Switches edit the selected scope. Availability reflects the current chat’s saved policy. Choose All to reorder the full list.</p>
+          <div class="filter-row">
+            <label for="tl-filter">Availability</label>
+            <select class="control" id="tl-filter" data-session-readable>
+              <option value="all">All</option>
+              <option value="offered">Offered</option>
+              <option value="unavailable">Not offered</option>
+            </select>
+            <span class="hint" id="tl-count" role="status"></span>
+          </div>
           <p class="hint" id="tl-chat"></p>
           <div id="tl-list"></div>
         </div>

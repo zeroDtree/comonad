@@ -8,6 +8,8 @@ out/**
 # folder but not `dist/node_modules`, which Node resolves for the packed `dist/extension.js`.
 node_modules/**
 src/**
+node-tests/**
+ui-tests/**
 packages/*/src/**
 pkgs/**
 docs/**

@@ -8,31 +8,42 @@
 | **Workspace** | `<workspace>/.comonad/settings.json` | 仅当前工作区；provider 条目按 id 覆盖用户层 |
 | **Session** | 当前聊天记录（`sessions/<id>.json`） | 仅当前聊天；在 User/Workspace 之上的稀疏覆盖 |
 
-Settings 面板顶部的 Scope 选择器决定保存写入哪个层；打开面板时，若有已打开且受信任的工作区文件夹，
-默认选中 **Workspace**，否则选中 **User**。标量键按 **User → Workspace → Session** 的顺序解析；
-Session 值只在当前聊天明确覆盖该键时存在。键在文件中不带前缀（用 `model`，而不是 `comonad.model`）。
+运行 **Comonad: Open Settings**，用顶部的 **Scope** 选择保存位置。
+新面板在受信任的文件夹中默认选中 **Workspace**，其他情况下选中 **User**。
+多根工作区使用第一个文件夹。只有工作区受信任时，面板才会读写工作区设置。
+文件中的键名直接写成 `model`，无需前缀。
+
+展开作用域下方的 **Compare values**，核对目标文件或聊天，比较当前页各项设置。
+设置按 **User → Workspace → Session** 的顺序生效。假设 User 设为 Read，Workspace 设为 Edit，
+本聊天设为 Plan，编辑 User 时看到的是 Read，**Next turn** 显示的则是 Plan。
+**Inherit** 移除所选层的单项覆盖。选 **Session** 后，**Clear this chat’s settings overrides…**
+会列出并清除指定聊天的全部设置覆盖，保留消息和文件。若确认期间切换了聊天，请核对新标题后重试。
 
 **Session scope 只用于聊天行为相关设置**：`model`、`reasoningEffort`、`contextWindow`、
 `contextForm`、`mode`、`approval`、`dangerousCommands`、`approvalResponse`、`network`、
 `sandboxMode`、`workingDirectory`、`commandTimeout`、`commandTimeoutOverride`、`denyReadPaths`、
 `planDirectory`、`budget`、`permissions`、`compactionHeadroom`、`compactionRetainPercent`。
-Providers、MCP servers、Tools、Prompts、Subagents、Plugins 等机器/工作区级资源仍只支持
-User/Workspace；在 Session scope 下 Settings 面板会禁用这些页签。
+在 Session 下，可在 **Agent**、**Policies** 和 **Models** 修改以上设置。共享页面仍可查看。
+若要修改 provider、模型路由、MCP 服务器、工具、提示词、子代理、插件或显示设置，请切到 **User** 或 **Workspace**。
 
 Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user 层，再取 workspace 层；workspace 的同 id
 条目原地覆盖，新 id 追加。`null` 表示在该 scope 禁用这个 provider。**没有内置 provider**：两层都为空时
 就没有可运行的模型，必须先添加一个。Advanced JSON 编辑的是当前 scope 的原始层，不是生效列表；`{}`
 表示该层没有 override。
 
-聊天输入区里的选择——**Model**、**Reasoning**、**Context window**，以及 **Mode**、**Tool approval**、
-**Sandbox** 三个策略胶囊（包括计划卡片的 **Build**）——默认写入当前聊天的 **Session** 层。
-新聊天从 User/Workspace 的值开始；Fork 会复制源聊天的 Session 值。Add Provider、key/env 控件仍写
-当前 Settings 选中的 scope，因为 provider 是共享资源。因此不同项目的两个窗口各自保留自己的选择。
-多根工作区使用第一个文件夹。要清除当前聊天的所有覆盖，使用 Session scope 中的 **Reset chat**。
+聊天输入区控件和计划卡片的 **Build** 写入当前聊天的 **Session**。
+新聊天继承文件中的默认值，Fork 复制源聊天的覆盖。
+[配置向导](/zh/guide/models#添加-provider)在保存 provider 时可单独选择是否更改模型。
+`/model` 选择当前聊天的模型，`/model default` 修改可继承的默认模型。
 
-工作区文件只在受信任的工作区中读取和写入。Model、显示与策略标签页的控件即时保存；运行中的回合保持
-它开始时的策略，所以改动从下一条消息开始生效。工具声明按会话稳定：切换 Work mode 只改变运行时授权
-与 mode 说明，不改变请求里的工具定义或 system prompt，因此不会产生新的 prompt-cache 前缀。
+### 保存与查找设置
+
+- 模型选择、显示和策略控件即时保存。正在运行的回合继续使用开始时的策略，更改从下一轮生效。
+  切换工作模式会保留当前会话的工具定义。
+- provider、MCP、模型路由、提示词和工具布局需点保存。在面板内离开有未保存修改的编辑器时，
+  可选 **Save and continue**、**Discard changes** 或 **Keep editing**。
+  保存失败时草稿会保留，保存期间新增的修改仍需再次保存。关闭或重载设置面板前请先保存。
+- 用搜索可跳到具体控件，包括折叠组里的设置。各页会保留自己的滚动位置。聚焦作用域选择器后，可用方向键切换作用域。
 
 本页列出你最可能修改的键。Settings 面板为每个控件提供说明；JSON 文件使用相同的键名。
 
@@ -40,10 +51,10 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 
 | 键 | 默认值 | 用途 |
 | --- | --- | --- |
-| `model` | `auto` | `auto` 优先 key-ready 的本地 provider，其次远程 provider；也可写 scoped ref：`local/<provider>[:<model>]` / `remote/<provider>[:<model>]`。裸 `provider[:model]` 表示远程 host。没有 provider 时 `auto` 不可运行 |
+| `model` | `auto` | `auto` 优先选择密钥可用的本地模型，其次为本地列表首项。没有本地模型时使用工作区宿主。可直接指定 `local/<provider>[:<model>]` / `remote/<provider>[:<model>]`。裸 `provider[:model]` 表示远程 host。没有 provider 时 `auto` 不可运行 |
 | `providers` | `{}` | **远程 host** 的 provider：`{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`。workspace map 是按 id 的 override；`null` 在该 scope 禁用。`keyEnv`（`null` 表示清除）、`keySource`、路径、请求头、选项、重试与 `fallback` 链都在条目上。`"wire"` 钉死 provider 的某个 API family；否则由模型 catalog 的 family 选择。`"timeouts": { "connectMs", "idleMs", "progressMs" }` 覆盖存活时钟。Key 按 endpoint 存储：workspace key 覆盖同 endpoint 的 user key；workspace 没有 key 时回退 user key。本地 provider 使用下面的独立文件。见[模型](/zh/guide/models) |
 | `modelRoutes` | 无 | 按用途的模型覆盖（`{compaction, softRoute, hook, dangerReview}`，每项为 scoped ref 或 `auto`）。`local/...` route 走本地 host；缺省使用聊天自己的模型 |
-| `reasoningEffort` | `auto` | 思考强度：`auto`、`none`（Off），或模型目录条目声明的任意档位（`minimal`…`max`）；超出梯子的选择会被裁到最近一档，输入区显示裁剪结果（`Max → High`）。Settings → Models 与聊天模型菜单都可以改 |
+| `reasoningEffort` | `auto` | 可选 `auto`、`none`（支持关闭时）或可用的档位。模型实际使用其他档位时仍保留原偏好（`Max → High`）。Settings → Models 与聊天模型菜单都可以改 |
 | `contextWindow` | `0` | 覆盖模型输入窗口；`0` 使用提供商。输入区的菜单提供模型声明的窗口以及它以下的固定档位。Settings → Models 与聊天模型菜单都可以改 |
 
 > 在会话中途修改这个值（或某个 provider 的 `thinkingDisplay`）会让端点的 prompt cache 在下一轮
@@ -57,7 +68,10 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 2. 端点的模型列表 —— Anthropic 的 `/v1/models` 会返回窗口、输出上限、effort 档位和 thinking 类型；Gemini 的返回两个上限。
 3. provider 定义里的内置表 —— 兜底，只补列表没说到的部分（以及压根不提供列表的端点）。
 
-**缺失的字段等于"没说"**：端点只写了"支持思考"，不会抹掉表里列出的档位。端点与表不一致时端点优先，并把差异写进 `Comonad` 输出通道，而不是悄悄吞掉。两边都没描述过的模型没有事实——输入区这时显示文档里的回退窗口和本版本认识的档位，绝不编造数字。
+**缺失的字段等于"没说"**：端点只写了"支持思考"，不会抹掉表里列出的档位。端点与表不一致时端点优先，并把差异写进 `Comonad` 输出通道，而不是悄悄吞掉。
+
+菜单会区分“尚不确定是否支持”和“明确没有可选档位”。
+对于能力未确认的模型，菜单会标注哪些档位来自协议。只有支持关闭思考时才显示 **Off**。
 
 旧版 `profiles` 数组和旧 per-profile key id 不会被读取或迁移；provider 条目只来自 `providers`，key 按 endpoint 存储。
 
@@ -66,7 +80,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 
 ### Provider 预设
 
-预设出现在 **Add provider** 中，添加后才产生 provider entry。
+在 **Add provider…** 中选择预设，向导会在确认后创建 provider 条目。
 完整表格见[模型](/zh/guide/models#预设)。
 
 ## 上下文压缩
@@ -83,7 +97,7 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | `displayForm` | `rendered` | 整个转录的 `rendered`、`token` 或 `raw` |
 | `contextForm` | `rendered` | 聊天回传给模型的内容 |
 | `toolCard` | `collapsed` | 工具卡初始为 `collapsed`、`preview` 或 `open` |
-| `autoCollapseProcess` | `false` | 已结束回合的思考与工具调用默认收起到正文上方的 **› Process** 锚点后 |
+| `autoCollapseProcess` | `false` | 回复结束后，将思考和成功的工具调用折叠在正文上方的 **Process** 行下。需处理的调用和计划卡保持可见 |
 | `promptFoldLines` | `10` | 长提示词折叠后保留的行数；**Show more** 展开其余部分。范围 3–40 |
 | `chatWindow` | `false` | 在独立浮动窗口中打开聊天 |
 | `excludeGitignoredFromReferences` | `true` | `@` 选择器与文件夹概览跳过工作区 `.gitignore` 匹配的文件和目录。显式 `@path` 仍会解析 |
@@ -157,6 +171,14 @@ Provider 条目是例外：它们按 id 分层叠加。生效列表先取 user �
 | 键 | 默认值 | 用途 |
 | --- | --- | --- |
 | `mcpServers` | `{}` | 服务器 id 到 `{ command, args, env }` 或 `{ url, headers }` 的映射。可选字段：`enabled`、`capability`、`writeTools`、`exclude`、`overrides`、`timeoutMs`。见[扩展](/zh/guide/extend#mcp) |
+
+Workspace 的 `mcpServers` 会替换 User 的**整份列表**，设为 `{}` 时也一样。
+若想从继承的列表开始编辑，点 **Copy User list to Workspace…**。写入工作区文件前，请检查草稿中的环境变量值和 HTTP 请求头。
+**Use User server list** 可移除工作区覆盖。
+
+使用表单修改一项设置时，**Advanced JSON** 中的额外字段会保留。
+切换传输方式前，请核对将要移除的字段。若文件已保存但服务器启动失败，查看 **Running servers**，
+点 **Reload** 重试当前生效的已保存列表。面板内未保存的编辑会保留。
 
 ## Skills
 

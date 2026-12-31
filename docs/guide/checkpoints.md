@@ -23,7 +23,9 @@ flowchart LR
 | **File Review** tab | Edit the real file; **Undo** / **Keep** under every block |
 | **Review Changes** tab | File list, diff, and **Keep** / **Undo** per block, file, or everything |
 
-The list shows each file with `+N −M` counts.
+The list shows each file with `+N −M` counts. **Keep** and **Undo** show how many files
+they affect. If the header says a file needs review, expand the list. **Unsaved** means the
+editor has pending changes. **External edit** means the file changed outside the agent.
 Once everything is reviewed, the list stays on screen as a **reviewed** list, newest decision first.
 A new pending change switches it back to the pending files.
 

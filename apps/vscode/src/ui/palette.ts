@@ -3,8 +3,9 @@ import { type ApprovalDecision } from '@comonad/harness';
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
+import { approvalDialog } from './approval-dialog';
 import { registerCommand } from './register';
-import { auditText } from './slash';
+import { auditText, resumeActiveTurn } from './slash';
 
 /**
  * VS Code command palette bridge plus the fallback approval dialog. Surfaces answer
@@ -16,15 +17,7 @@ export function palette(ctx: Context): void {
 		if (request.surface) {
 			return next();
 		}
-		const detail = request.calls.map((call) => `• ${call.name} ${call.arguments.slice(0, 160)}`).join('\n');
-		const picked = await vscode.window.showWarningMessage(
-			`Comonad needs approval (${request.reason}).\n\n${detail}`,
-			{ modal: true, detail: 'Always allow adds a rule to the settings that already hold your permissions.' },
-			'Allow',
-			'Always allow',
-			'Deny',
-		);
-		return picked === 'Allow' ? 'allow' : picked === 'Always allow' ? 'always' : 'deny';
+		return approvalDialog(request, ctx.sessions.get(request.sessionId)?.title);
 	});
 
 	registerCommand(ctx, 'comonad.showDecisionTrace', () => showDecisionTrace(ctx));
@@ -50,13 +43,10 @@ export function palette(ctx: Context): void {
 		);
 	});
 	registerCommand(ctx, 'comonad.resumeTurn', async () => {
-		const session = ctx.sessions.active();
-		if (!session) {
-			void vscode.window.showInformationMessage('Comonad: no session to resume.');
-			return;
+		const text = await resumeActiveTurn(ctx);
+		if (text !== undefined) {
+			void vscode.window.showInformationMessage(text || 'Comonad: resumed.');
 		}
-		const result = await ctx.agent.resume(session.id);
-		void vscode.window.showInformationMessage(result.text || 'Comonad: resumed.');
 	});
 	registerCommand(ctx, 'comonad.showLog', () => ctx.log.show());
 	registerCommand(ctx, 'comonad.selectWorkingDirectory', async () => {

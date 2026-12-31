@@ -25,7 +25,8 @@ a command — elsewhere it is ordinary text.
 | `/permissions` | Capabilities and the full policy: rules, approval policies and sandbox mode |
 | `/clean [--all] [--dry-run]` | Remove stale session scratch trees; `--all` ignores the retain window, `--dry-run` reports only |
 | `/audit [call_id]` | Recent decision terminals, or one tool call's authorization path |
-| `/model` | Switch the active model |
+| `/model` | Choose the next model for this chat. Existing defaults stay in place |
+| `/model default` | Choose the Workspace default in a trusted folder or the User default otherwise. Chats with an override keep their model |
 | `/continue` | Carry the last message on |
 | `/impersonate` | Write your next message for you |
 | `/swipe` | Generate another version of the last reply |
@@ -33,7 +34,7 @@ a command — elsewhere it is ordinary text.
 | `/quiet [text]` | Generate a reply without adding it to the transcript; it is kept as a copyable card at the place it was asked, with its thinking, read-only tool calls and tool images, dismissable on its own and kept across reloads |
 | `/init` | Create a `COMONAD.md` project instruction file |
 | `/export` | Export the session as Markdown |
-| `/resume` | Resume a suspended (waiting for approval) turn |
+| `/resume` | Resume a suspended turn. If a model request had an unknown outcome, confirm before retrying because the provider may receive it twice |
 | `/skills [name]` | Browse skills: list the ones you can mention, or show one skill's metadata |
 
 ## Skills

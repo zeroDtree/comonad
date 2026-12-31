@@ -434,3 +434,80 @@ test('the shared runtime resolves VS Code keys once, using only the injected env
 		server.dispose();
 	}
 });
+
+test('empty or canceled native inputs keep keys, and status follows ordered environment names', async () => {
+	const storage = secrets();
+	const writes = [];
+	const keys = new LocalKeys({
+		get: storage.get,
+		store: (name, value) => { writes.push('store'); return storage.store(name, value); },
+		delete: name => { writes.push('delete'); return storage.delete(name); },
+	}, name => name === 'SECOND_KEY' || name === 'KIMI_API_KEY' ? 'mock-environment-value' : undefined);
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
+	const base = 'https://example.invalid/v1';
+	const input = { base, providerId: 'one', label: 'one', keyEnv: [], preferred: 'keychain' };
+	await keys.promptStore(input, async () => 'mock-stored-value');
+	for (const answer of [undefined, '', '\t  ']) {
+		const status = await keys.promptStore(input, async () => answer);
+		assert.equal(status.source, 'stored');
+	}
+	assert.deepEqual(writes, ['store']);
+	const validated = settings.validate({ id: 'one', provider: 'custom', base, keySource: 'env', keyEnv: 'FIRST_KEY, SECOND_KEY' });
+	assert.deepEqual(validated.entry.keyEnv, ['FIRST_KEY', 'SECOND_KEY']);
+	await settings.saveOne(validated.entry);
+	await settings.saveOne({ id: 'two', provider: 'kimi', base, keySource: 'env' });
+	await settings.load();
+	const host = new LocalModelHost(settings, keys);
+	assert.deepEqual(settings.provider('one').keyEnv, ['FIRST_KEY', 'SECOND_KEY']);
+	const status = await host.keyStatusFor(base, 'one');
+	assert.equal(status.source, 'env');
+	assert.equal(status.envName, 'SECOND_KEY');
+	assert.equal((await host.keyStatusFor(base, 'two')).envName, 'KIMI_API_KEY');
+	assert.doesNotMatch(JSON.stringify(status), /mock-/);
+	await host.forgetKey(base, 'one');
+	assert.deepEqual(writes, ['store', 'delete']);
+});
+
+test('the opened row is checked on save and delete, including edits made outside the panel', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
+	const entry = { id: 'custom', base: 'https://example.invalid', timeouts: { idleMs: 12000 } };
+	const handWritten = { ...entry, futureField: { preserve: true } };
+	await writeFile(settings.path, JSON.stringify({ providers: { custom: handWritten } }));
+	await settings.load();
+	const opened = settings.provider('custom');
+	await settings.saveOne({ ...opened, model: 'changed' }, opened);
+	const actual = JSON.parse(await readFile(settings.path, 'utf8')).providers.custom;
+	assert.deepStrictEqual(actual, { ...handWritten, model: 'changed' });
+	await assert.rejects(settings.saveOne(entry, opened), /changed on disk/);
+	await assert.rejects(settings.delete('custom', opened), /changed on disk/);
+	await assert.rejects(settings.saveOne(entry, null), /changed on disk/);
+	assert.equal(settings.provider('custom').model, 'changed');
+	assert.equal(settings.provider('constructor'), undefined);
+	assert.equal(settings.validate({ ...entry, headers: { before: 'ok', after: 0 } }).entry, undefined);
+	assert.equal(settings.validate({ ...entry, keyEnv: 'KEY=private' }).entry, undefined);
+});
+
+test('explicit model lists isolate endpoints, discard reflected credentials and hide raw transport failures', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
+	const keys = new LocalKeys(secrets(), () => 'mock-environment-value');
+	const urls = [];
+	const host = new LocalModelHost(settings, keys, {
+		async send(request) {
+			urls.push(request.url);
+			if (request.url.includes('/broken')) {
+				throw new Error('mock-private-response');
+			}
+			const ids = [request.url.includes('/one') ? 'one' : 'two', 'mock-environment-value', 'mock-header-value'];
+			const payload = { data: ids.map(id => ({ id })) };
+			return { status: 200, headers: {}, json: async () => payload, text: async () => JSON.stringify(payload) };
+		},
+	});
+	const probe = path => host.listForSettings({
+		id: 'custom', base: 'https://example.invalid/' + path, keyEnv: ['TEST_KEY'],
+		headers: { 'x-api-key': 'mock-header-value' },
+	});
+	assert.deepEqual((await probe('one')).models, ['one']);
+	assert.deepEqual((await probe('two')).models, ['two']);
+	assert.equal(urls.length, 2);
+	assert.deepStrictEqual(await probe('broken'), { models: [], failed: true });
+});

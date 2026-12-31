@@ -566,8 +566,8 @@ export class Model extends Service {
 	}
 
 	/** Forget the key in a scope, then report the source that remains (workspace → user). */
-	async forgetSecret(providerId: string, scope: SettingsScope): Promise<void> {
-		await this.setSecret(providerId, '', undefined, scope);
+	async forgetSecret(providerId: string, scope: SettingsScope, base?: string): Promise<void> {
+		await this.setSecret(providerId, '', base, scope);
 	}
 
 	/** The key of an instance and where it came from, for the menu and the once-per-instance log. */
@@ -734,17 +734,16 @@ export class Model extends Service {
 		const effective = this.metadataRef(policyModel);
 		const ref = parseModelRef(effective);
 		if (ref.scope === 'local') {
-			// A local profile carries the ladder its host declared; without one, the shared ranking.
+			// An explicitly empty ladder is meaningful: this wire has no effort levels.
 			const profile = this.localProfiles[effective];
-			const ladder = profile?.thinking?.efforts?.length ? [...profile.thinking.efforts] : [...EFFORT_ORDER];
+			const ladder = [...(profile?.thinking?.efforts ?? EFFORT_ORDER)];
 			const encoding = {
 				efforts: ladder,
 				canDisable: profile?.thinking?.canDisable ?? false,
 				canDisplay: profile?.thinking?.canDisplay ?? false,
 			};
 			return {
-				// A local host takes the pick as given; `toggle` keeps Off honest instead of clamping it.
-				...resolveThinking({ pick, model: { supported: true, efforts: ladder, toggle: true }, encoding }),
+				...resolveThinking({ pick, model: { supported: true, efforts: ladder, toggle: encoding.canDisable }, encoding }),
 				efforts: ladder,
 				canDisable: encoding.canDisable,
 				canDisplay: encoding.canDisplay,

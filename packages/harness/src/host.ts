@@ -43,7 +43,7 @@ export {
 	presetPolicy,
 	SANDBOX_LABELS,
 } from './lib/policy';
-export { defaultPromptLayout, parsePromptLayout, parseToolLayout } from './lib/prompt-layout';
+export { defaultPromptLayout, mergeToolLayout, parsePromptLayout, parseToolLayout } from './lib/prompt-layout';
 export { type ContextForm } from './lib/prompt';
 export { asReferenceSpans, trimWithSpans } from './lib/reference-spans';
 export {
@@ -115,6 +115,7 @@ export { REFERENCE_LIMITS, type ReferenceScope, scopeOf } from './services/refer
 export {
 	asList,
 	type Config,
+	CONFIG_KEYS,
 	type McpServerSettings,
 	normalizeAgentPatch,
 	providersOf,

@@ -38,6 +38,14 @@ For a shorter loop after building the dependencies, run `pnpm --filter @comonad/
 Use `pnpm watch:esbuild` for editor assets and plugin bundles.
 Run `pnpm build:deps` again after editing a shared library.
 
+### Optional browser checks
+
+Run `pnpm build:editor` and then `pnpm --filter comonad test:webviews` to exercise Chat, Settings and Comonad Local in Chromium.
+The tests use the bundled UI with a simulated VS Code bridge, temporary pages and local fixtures. Requests to external resources are blocked.
+If Playwright is installed outside this workspace, set `COMONAD_PLAYWRIGHT` to the absolute path of its `playwright-core` package.
+Set `COMONAD_CHROMIUM` to a compatible Chromium executable if the default browser is unavailable.
+The regular `pnpm test` suite includes the host-side tests in `apps/vscode/node-tests` and requires no Playwright installation.
+
 ## Add a bundled plugin
 
 1. Create one workspace under `plugins/`.

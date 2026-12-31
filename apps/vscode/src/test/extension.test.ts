@@ -322,7 +322,7 @@ suite('Comonad domain', () => {
 		const panel = readFileSync(join(__dirname, '..', '..', 'src', 'ui', 'settings-panel.ts'), 'utf8');
 		assert.match(panel, /id="timeout-override"[^>]*data-key="commandTimeoutOverride"/, 'the override is a live agent-tab control');
 		assert.match(panel, /commandTimeoutOverride: config\.commandTimeoutOverride/, 'its state is pushed with the rest of the agent config');
-		assert.match(panel, /The model's fallback when it picks no timeout/, 'the number explains its fallback role');
+		assert.match(panel, /Seconds before a foreground command stops\. Used when the model omits a timeout/, 'the number explains its fallback role');
 		const guest = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'settings.ts'), 'utf8');
 		assert.match(guest, /checked\('timeout-override', config\.commandTimeoutOverride\)/, 'the guest renders it');
 	});
@@ -360,7 +360,7 @@ suite('Comonad domain', () => {
 			'the height is a live UI-tab control',
 		);
 		assert.match(panel, /promptFoldLines: config\.promptFoldLines/, 'its state is pushed with the rest of the config');
-		assert.match(panel, /How many lines a long prompt keeps before it folds/, 'the hint explains the number');
+		assert.match(panel, /Show 3–40 lines of long prompts/, 'the hint explains the number');
 		const guest = readFileSync(join(__dirname, '..', '..', 'src', 'webview', 'settings.ts'), 'utf8');
 		assert.match(guest, /put\(\$\('prompt-fold-lines'\), String\(config\.promptFoldLines\)\)/, 'the guest renders it');
 	});
@@ -438,7 +438,7 @@ suite('Comonad domain', () => {
 			'the composer resolves the active chat (or a draft) as the target',
 		);
 		assert.ok(!panel.includes('composerScope'), 'the old file-scoped composer helper is gone');
-		assert.match(panel, /ctx\.sessions\.updateSettings\(sessionTarget\(\), patch\)/, 'the helper writes the Session layer');
+		assert.match(panel, /const session = sessionTarget\(\);[\s\S]{0,180}ctx\.sessions\.updateSettings\(session, patch\)/, 'the helper writes the Session layer');
 		for (const call of [
 			'saveSessionSettings({ mode: message.mode as WorkMode })',
 			'saveSessionSettings({ approval: message.approval as Approval })',
@@ -532,10 +532,18 @@ suite('Comonad domain', () => {
 			'host', 'log', 'settings',
 		]);
 		// Helpers and pane factories take the caller's context; they are not plugins and declare no inject.
-		const helpers = new Set(['hunk-actions.ts', 'journal-actions.ts', 'mentions.ts']);
+		const modelHelpers = ['model-facts', 'model-setup'];
+		const helpers = new Set(['hunk-actions.ts', 'journal-actions.ts', 'mentions.ts', ...modelHelpers.map(name => name + '.ts')]);
 		const scanned: string[] = [];
 		for (const file of readdirSync(dir).filter((name) => name.endsWith('.ts') && !helpers.has(name))) {
-			const source = readFileSync(join(dir, file), 'utf8');
+			let source = readFileSync(join(dir, file), 'utf8');
+			// A helper runs in its caller's context. Check its service reads against every
+			// importing surface instead of expecting a non-plugin to declare its own inject.
+			for (const helper of modelHelpers) {
+				if (source.includes(`from './${helper}'`)) {
+					source += '\n' + readFileSync(join(dir, helper + '.ts'), 'utf8');
+				}
+			}
 			const used = [...new Set([...source.matchAll(/\bctx\.([a-zA-Z]+)/g)].map((match) => match[1]!))]
 				.filter((name) => !free.has(name))
 				.sort();
@@ -561,7 +569,7 @@ suite('Cordis kernel', () => {
 	test('a completed chat turn stays forkable while another reply streams', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		const handler = panel.slice(panel.indexOf("case 'fork':"), panel.indexOf("case 'regenerate':"));
+		const handler = panel.slice(panel.lastIndexOf("case 'fork':"), panel.lastIndexOf("case 'regenerate':"));
 		assert.match(handler, /forkBoundary\(/, 'the handler resolves a safe boundary');
 		assert.match(handler, /writingTranscript\(session\.id\)/, 'a transcript-writing run protects its tail');
 		assert.doesNotMatch(handler, /sessionRunning\(session\.id\)/, 'a running chat is not rejected wholesale');
@@ -785,6 +793,12 @@ suite('Cordis kernel', () => {
 			assert.ok(!document.includes('class="tab-group">Inspect'), 'there is no Inspect group');
 			assert.ok(!document.includes('data-tab="inspect"'), 'and no Inspect tab');
 			assert.match(document, /id="mcp-list"/, 'MCP has a server list');
+			assert.ok(document.indexOf('id="model"') < document.indexOf('id="provider-list"'), 'the main model control precedes provider administration');
+			assert.match(document, /<summary class="group-title">Routing<\/summary>/, 'background routes expand on demand');
+			assert.match(document, /id="policy-summary"/, 'policy checks have direct navigation');
+			assert.match(document, /Edit templates[\s\S]*Preview this chat/, 'template edits are separate from previewing the chat');
+			assert.match(document, /id="tl-filter"/, 'tools can be filtered by availability');
+			assert.match(document, /id="subagent-filter"/, 'subagents can be searched by role');
 			assert.match(document, /id="reasoning-effort"/, 'reasoning is editable in settings');
 			assert.match(document, /data-scope="workspace"[^>]*aria-checked="true"/, 'a trusted folder opens on workspace');
 			assert.match(document, /data-scope="user"[^>]*aria-checked="false"/, 'with user unselected');
@@ -832,7 +846,7 @@ suite('Cordis kernel', () => {
 			assert.match(document, /User rules/, 'the rule lists are named as the pipeline names them');
 			assert.match(document, /data-tab="policies"/, 'the policies tab is a core tab');
 			assert.match(document, /<section data-pane="policies" hidden>/, 'with its own section');
-			assert.match(document, /How the transcript is drawn: rendered cards, token counts, or raw text/, 'Display describes the transcript, not the model context');
+			assert.match(document, /Changes the transcript without sending a request or changing the model’s input/, 'Display explains its local effect');
 			assert.match(document, /data-tab="subagents"/, 'the subagents tab is a core tab');
 			assert.match(document, /<section data-pane="subagents" hidden>/, 'with its own section');
 			assert.match(document, /id="subagent-rows"/, 'holding the grant matrix');
@@ -946,7 +960,7 @@ suite('Cordis kernel', () => {
 			);
 			assert.match(
 				css,
-				/\.field\.field--row > \.row \{[^}]*justify-content: flex-end;[^}]*max-width: 280px;/,
+				/\.field\.field--row > \.row \{[^}]*justify-content: flex-end;[^}]*max-width: min\(280px, 100%\);/,
 				'action rows align to the right within a bounded width',
 			);
 			assert.ok(css.includes('.budget-grid'), 'the budget grid has a compact layout');
@@ -981,7 +995,7 @@ suite('Cordis kernel', () => {
 		assert.ok(css.includes('#editor.has-changes'));
 		assert.match(css, /#changes-panel \{\n\tborder:[^\n]*\n\tborder-bottom: 0;/);
 		assert.match(css, /#changes-head \{[^}]*min-height: 26px;/, 'the review head is one compact row');
-		assert.match(css, /#changes-actions button \{[^}]*height: 20px;/, 'its action buttons match the composer controls');
+		assert.match(css, /#changes-actions button \{[^}]*min-height: 24px;/, 'review actions keep a selectable target in a short window');
 		assert.ok(!css.includes('margin-bottom: 7px;\n\tbackground: var(--vscode-sideBar-background, transparent);'), 'the old floating-card margin is gone');
 	});
 
@@ -1371,20 +1385,21 @@ suite('Cordis kernel', () => {
 			'processChoice.clear()',
 			'shownAutoCollapse',
 			"state.autoCollapseProcess",
-			"'Hide process'",
-			"'Show process'",
+			'function processSummary(',
+			'toolOutcome(step)',
+			'process-settings',
 		]) {
 			assert.ok(js.includes(needle), needle);
 		}
 		const foot = js.slice(js.indexOf('function renderFoot('), js.indexOf('/** The reply column'));
-		assert.match(foot, /if \(processActionVisible\(turn, busy\)\)/, 'the toggle waits for a settled turn');
-		assert.ok(!/processActionVisible\(turn, busy\) && !processHidden\(turn\)/.test(foot), 'the footer toggle stays in both states');
-		assert.match(foot, /actionRow\(actions\)/, 'the toggle rides the turn action row');
+		assert.match(foot, /if \(!processActionVisible\(turn, busy\)\)/, 'duration and tool count move into the process title');
+		assert.ok(!foot.includes("key: 'process'"), 'only the in-flow process control remains');
+		assert.match(foot, /actionRow\(actions\)/, 'the other turn actions remain available');
 		assert.match(foot, /applyProcessState\(turn\)/, 'the class and the action paint together');
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		assert.ok(css.includes('.turn.process-hidden .steps > details.thinking'), 'thought rows fold away');
 		assert.ok(
-			css.includes('.turn.process-hidden .steps > .tool-card:not(.plan-card):not(.compaction-card)'),
+			css.includes('.turn.process-hidden .steps > .tool-card.process-step') && js.includes("classList.toggle('process-step', foldableStep(step))"),
 			'ordinary tool cards fold away, while plan and compaction cards stay',
 		);
 		assert.ok(!/\.turn\.process-hidden[^{]*\.step-text/.test(css), 'prose is never hidden by the process fold');
@@ -1401,7 +1416,7 @@ suite('Cordis kernel', () => {
 		);
 		assert.ok(css.includes('.process-anchor'), 'the in-flow process control is styled');
 		assert.match(css, /\.foot \.msg-actions\s*\{[^}]*margin-top:\s*0/, 'the footer action row is not pushed below the meta line');
-		assert.ok(css.includes(".msg-actions .act.text[data-act='process']"), 'the footer toggle reads as a button');
+		assert.ok(js.includes("type: 'openSettings', tab: 'ui', field: 'display'"), 'the process row links to display settings');
 	});
 
 	test('the provider-first model wiring reaches every surface', () => {
@@ -1906,12 +1921,12 @@ suite('Explicit references', () => {
 		assert.ok(js.includes('composer.setDocument('), 'a draft or a refusal hands the document back');
 		assert.ok(js.includes("case 'addReference':"), 'the host hands a pick over as a request');
 		assert.ok(
-			js.includes("post({ type: 'send', text, references, referenceSpans: spans, attachments });"),
+			js.includes("post({ type: 'send', text, references, referenceSpans: spans, attachments, sessionId, requestId });"),
 			'the payload carries the requests and where their pills sit',
 		);
-		assert.ok(js.includes('pendingSend = { text, spans, sentImages, sentPastes };'), 'a pending send remembers the pills');
+		assert.ok(js.includes('snapshot: composer.snapshot()'), 'a pending send remembers the pills');
 		assert.ok(
-			js.includes('if (!text && !composerImages.length && !composerPastes.length && !references.length) {'),
+			js.includes('if (!text && !reads.length && !composerImages.length && !composerPastes.length && !references.length) {'),
 			'a message may be references only',
 		);
 		assert.ok(!js.includes('composerRefs') && !js.includes('ref-token'), 'nothing paints a chip row or a token into the prompt');
@@ -2662,9 +2677,9 @@ suite('Images', () => {
 	test('the composer clears only after the host accepts, and keeps a refused prompt', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'src', 'webview', 'chat.ts'), 'utf8');
-		assert.ok(js.includes('let pendingSend'), 'the guest keeps what it sent');
-		assert.ok(js.includes('function acceptPendingSend()'), 'turn-start settles the pending send');
-		assert.ok(js.includes('function refusePendingSend('), 'a refusal leaves the text in place');
+		assert.ok(js.includes('const pendingSends = new Map<string, PendingSend>()'), 'the guest keeps what it sent');
+		assert.ok(js.includes("case 'send-accepted':") && js.includes('acceptPendingSend(message.requestId)'), 'only a matching receipt settles the pending send');
+		assert.ok(js.includes('function finishPendingSend('), 'a refusal leaves the text in place');
 		assert.match(js, /case 'send-refused':/);
 		const submit = js.slice(js.indexOf('async function submit()'), js.indexOf('function runGeneration'));
 		assert.ok(!/input\.value = ''/.test(submit), 'Send must not clear before the host accepts');
@@ -2673,7 +2688,7 @@ suite('Images', () => {
 		assert.ok(panel.includes('refuseIfModelMissing'), 'a model turn is refused before it starts when no provider can run');
 		assert.ok(panel.includes('modelReady:'), 'the chat snapshot says whether the current model can run');
 		assert.ok(js.includes('data-setup="provider"'), 'the empty chat offers Add provider');
-		assert.ok(js.includes("post({ type: 'configureModel' })"), 'that button opens the provider setup');
+		assert.ok(js.includes("post({ type: 'configureModel', sessionId })") && js.includes('function fixModel()'), 'setup respects the originating chat');
 		assert.ok(panel.includes('pendingPrompt'), 'the in-flight prompt is published to a resync');
 		assert.ok(panel.includes('live: turn.index === liveIndex'), 'only the host-marked live turn is re-armed');
 	});
@@ -2684,7 +2699,7 @@ suite('Images', () => {
 		const css = readFileSync(join(root, 'resources', 'chat.css'), 'utf8');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		// The input is the composer bundle's mount: the picks live inside the prompt, not in a row.
-		assert.match(panel, /id="composer-images"[\s\S]{0,400}id="input" class="composer-input"/);
+		assert.match(panel, /id="composer-context"[\s\S]*id="composer-images"[\s\S]*id="editor"[\s\S]{0,400}id="input" class="composer-input"/);
 		assert.ok(!panel.includes('composer-refs'), 'the chip row beside the input is gone');
 		assert.ok(css.includes('.composer-input .cm-editor .cm-ref-pill'), 'a pill is styled in the editor');
 		assert.ok(css.includes('caret-color: var(--vscode-editorCursor-foreground'), 'the caret follows the editor cursor colour');
@@ -2708,13 +2723,14 @@ suite('Images', () => {
 		assert.match(submit, /const spans = composer\.getSpans\(\);/);
 		assert.match(submit, /const references = composer\.getReferences\(\);/);
 		assert.match(submit, /!composerImages\.length && !composerPastes\.length && !references\.length/, 'a message may be references only');
-		assert.match(submit, /pendingSend = \{ text, spans, sentImages, sentPastes \};/, 'the pending send remembers the pills it sent');
+		assert.match(submit, /captureSend\(requestId, sentImages, sentPastes\);[\s\S]+await Promise\.all\(reads\)/, 'the pending send remembers the pills it sent');
 		assert.match(submit, /type: 'send', text, references, referenceSpans: spans, attachments/);
-		const accept = js.slice(js.indexOf('function acceptPendingSend('), js.indexOf('function refusePendingSend('));
-		assert.match(accept, /composer\.getText\(\) === pendingSend\.text/, 'a prompt edited while the host accepted it is not cleared');
-		assert.match(accept, /composer\.clear\(\)/);
-		const refuse = js.slice(js.indexOf('function refusePendingSend('), js.indexOf('async function submit()'));
-		assert.match(refuse, /composer\.setDocument\(text, spans\);/, 'a refusal hands the text and its pills back');
+		const accept = js.slice(js.indexOf('function acceptPendingSend('), js.indexOf('function finishPendingSend('));
+		assert.match(accept, /target\.version === version/, 'edits, including a different reference with the same text, survive acceptance');
+		assert.match(accept, /target === owner[\s\S]{0,50}composer\.restore\(\)/, 'only the original composer may be cleared');
+		const refuse = js.slice(js.indexOf('function finishPendingSend('), js.indexOf('async function submit()'));
+		assert.match(refuse, /target\.previous = original/, 'a later draft can coexist with a refusal');
+		assert.match(refuse, /Object\.assign\(target, original\)/, 'a refusal restores the original editor state and attachments');
 		// Edit: the stored spans put every pick back where the composer wrote it, and the host validates
 		// the document it gets.
 		assert.ok(js.includes('referencesOfAttachments(turn.promptAttachments)'), 'an edited prompt rebuilds its chips');
@@ -2752,8 +2768,8 @@ suite('Images', () => {
 		assert.ok(composerSrc.includes('pendingOps') && composerSrc.includes('defer('), 'an IME commit defers a programmatic replacement');
 		// Cmd+L queues a descriptor for the composer, not a token.
 		assert.match(panel, /const reference: ReferenceRequest = \{ kind: 'file', path, range: \{ start, end: Math\.max\(start, end\) \} \}/);
-		assert.ok(panel.includes('pendingReferences.push({ reference, notation })'), 'a pick queued before the composer loads keeps its request');
-		assert.match(panel, /post\(\{ type: 'addReference', reference, notation \}/);
+		assert.ok(panel.includes('pendingReferences.push({ reference, notation, target, sessionId })'), 'a pick queued before the composer loads keeps its request');
+		assert.match(panel, /post\(\{ type: 'addReference', reference, notation, sessionId \}/);
 	});
 
 	test('a composer pill opens its pick when clicked', () => {
@@ -2825,7 +2841,7 @@ suite('Images', () => {
 		const composerSrc = readFileSync(join(root, 'src', 'webview', 'composer.ts'), 'utf8');
 		assert.ok(composerSrc.includes("getData('text/plain')") && !composerSrc.includes("getData('text/html')"), 'the editor reads plain text only');
 		assert.ok(js.includes("kind: 'text'"), 'the block is sent as a text attachment');
-		assert.ok(js.includes('composerPastes.length = 0'), 'sending clears the pending blocks');
+		assert.ok(js.includes('[target.pastes, sentPastes]') && js.includes('list.splice(at, 1)'), 'acceptance clears just the sent blocks');
 		assert.ok(!js.includes('INPUT_MAX_HEIGHT') && !js.includes('composerCapped'), 'the editor caps its own height');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
 		assert.ok(panel.includes('data-placeholder=') && !panel.includes('<textarea'), 'the editor runs no spellchecker over a long prompt');
@@ -2839,10 +2855,10 @@ suite('Images', () => {
 		const root = join(__dirname, '..', '..');
 		const js = readFileSync(join(root, 'src', 'webview', 'chat.ts'), 'utf8');
 		assert.match(js, /toolCards\.set\(message\.id, step\);\s*tick\(\);\s*(?:\/\/[^\n]*\s*)*scroll\(\);/);
-		assert.match(js, /messagesEl\.appendChild\(root\);\s*\}\s*(?:\/\/[^\n]*\s*)*scroll\(\);/);
+		assert.match(js, /mountDecision\(root\);\s*scroll\(\);/);
 		// The deliberate jumps stay: a turn the user just sent, and the Latest control they press.
 		assert.match(js, /renderFoot\(turn\);\s*(?:\/\/[^\n]*\s*)*tick\(\);\s*refreshActions\(\);\s*scroll\(true\);/);
-		assert.match(js, /jumpButton\.addEventListener\('click', \(\) => \{\s*pinned = true;\s*scroll\(true\);/);
+		assert.match(js, /jumpButton\.addEventListener\('click', \(\) => \{[\s\S]{0,260}pending\.focus\(\{ preventScroll: true \}\);\s*return;[\s\S]{0,50}pinned = true;\s*scroll\(true\);/);
 	});
 
 	test('opening a tool card does not steal the reader’s scroll position', () => {
@@ -2872,7 +2888,7 @@ suite('Images', () => {
 		assert.match(js, /if \(!updateToolCard\(step\)\) \{\s*card\.replaceWith\(toolCard\(step\)\);/);
 		// The redraw path has to preserve a reader’s position rather than force the newest output.
 		assert.match(js, /const followEnd = pinned \|\| sessionId !== previousSession/);
-		assert.match(js, /if \(followEnd\) \{\s*pinned = true;\s*scroll\(true\);/);
+		assert.match(js, /if \(followEnd\) \{\s*if \(!restoreReadingPlace\(returning\)\) \{\s*pinned = true;\s*scroll\(true\);/);
 		// Nested output boxes hand a wheel at their edge back to the transcript.
 		assert.ok(js.includes('function relayWheelAtBoundary'));
 		assert.ok(js.includes("body.querySelectorAll('.tool-command, .tool-args, .tool-out')"));
@@ -2883,7 +2899,7 @@ suite('Images', () => {
 		// An unpinned reader keeps their place when the live markdown is replaced.
 		assert.match(js, /const atEnd = distanceToEnd\(\) < 8;\s*const keepTop = messagesEl\.scrollTop;/);
 		assert.match(js, /if \(!pinned\) \{\s*if \(atEnd\) \{\s*pinned = true;\s*\} else \{\s*messagesEl\.scrollTop = keepTop;/);
-		assert.match(js, /think\.textContent = live\.think;\s*think\.scrollTop = thinkTop;/);
+		assert.match(js, /think\.textContent = live\.thought\.text;\s*think\.scrollTop = thinkTop;/);
 	});
 
 	test('a tool read keeps its picture behind a chip until asked for', () => {
@@ -3086,7 +3102,7 @@ suite('Skill mention pills', () => {
 		// The picker row keeps its whole label: only the detail compresses.
 		assert.ok(!css.includes('max-width: 48%'), 'the label is no longer half-width');
 		assert.ok(/\.mention-label \{[^}]*flex: 0 0 auto/.test(css) && /\.mention-detail \{[^}]*min-width: 0/.test(css), 'the label never shrinks; the detail may');
-		assert.ok(js.includes("row.title = item.label + '\\n' + (item.description || '');"), 'the tooltip shows the full row');
+		assert.ok(js.includes("row.title = item.label + '\\n' + detail.textContent;"), 'the tooltip shows the full row');
 		// The host opens a skill pill through the catalog, without a workspace guard.
 		assert.ok(panel.includes("if (message.kind === 'skill') {"), 'the host knows the skill branch');
 		assert.ok(panel.includes("ctx.catalog.find(String(message.path ?? ''))"), 'the ref resolves through the catalog');
