@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Service, type Context, type Fiber, type Plugin } from 'cordis';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { writePrivateFile } from '../lib/atomic-file';
+import { syncPlugin, validPluginId } from './plugin-files';
 import { writeModuleShims } from './plugin-modules';
 
 /**
@@ -160,53 +162,6 @@ function waiting(fiber: Fiber): string {
 /** The state names, for a row that is not loaded: `pending` is a missing service, `failed` an error. */
 const STATE_NAMES: Record<number, string> = { 0: 'pending', 1: 'loading', 2: 'active', 3: 'failed', 4: 'disposed', 5: 'unloading' };
 
-/**
- * Copies `from` onto `to` when the bytes differ, creating folders as needed; answers whether anything
- * was written. A directory is walked, so a file that is already current is left alone.
- */
-function syncTree(from: string, to: string): boolean {
-	if (!statSync(from).isDirectory()) {
-		try {
-			if (readFileSync(from).equals(readFileSync(to))) {
-				return false;
-			}
-		} catch {
-			// Missing on one side: the copy below creates or replaces it.
-		}
-		mkdirSync(dirname(to), { recursive: true });
-		copyFileSync(from, to);
-		return true;
-	}
-	mkdirSync(to, { recursive: true });
-	let changed = false;
-	for (const entry of readdirSync(from)) {
-		changed = syncTree(join(from, entry), join(to, entry)) || changed;
-	}
-	return changed;
-}
-
-/**
- * The files an installed copy runs from: its manifest, plus what the manifest's `files` lists. The
- * packages here declare `dist` and `resources`; a manifest that says nothing gets those two.
- */
-function runtimeFiles(dir: string): string[] {
-	const names = new Set(['package.json', 'dist', 'resources']);
-	try {
-		const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { files?: unknown };
-		if (Array.isArray(manifest.files)) {
-			for (const name of manifest.files) {
-				// A glob is not a folder to copy: npm's `files` allows patterns, this host does not.
-				if (typeof name === 'string' && name.trim() && !/[{}*?[\]]/.test(name)) {
-					names.add(name.trim());
-				}
-			}
-		}
-	} catch {
-		// A manifest that cannot be read: the defaults above still cover the usual layout.
-	}
-	return [...names];
-}
-
 /** Whether a row's `name` is a file rather than a package: `./x`, `../x`, `/x`, `C:\\x` or `~/x`. */
 export function isPathName(name: string): boolean {
 	return name.startsWith('.') || name === '~' || name.startsWith('~/') || name.startsWith('~\\') || isAbsolute(name);
@@ -262,8 +217,7 @@ export function readRows(file: string): PluginRow[] {
 
 /** Writes a row list into a `cordis.yml` as it is (comments are not kept). */
 function writeRows(file: string, rows: PluginRow[]): void {
-	mkdirSync(dirname(file), { recursive: true });
-	writeFileSync(file, stringifyYaml(rows.map((row) => ({ ...row, name: row.name || undefined, config: row.config ?? undefined }))));
+	writePrivateFile(file, stringifyYaml(rows.map((row) => ({ ...row, name: row.name || undefined, config: row.config ?? undefined }))));
 }
 
 /** Writes one row's patch into a `cordis.yml`, keeping the rows already there (comments are not). */
@@ -305,7 +259,7 @@ export function bundledPlugins(folder?: string): BundledPlugin[] {
 			};
 			const info = manifest.comonad;
 			const required = info?.requires ?? [];
-			if (!info?.plugin || manifest.name !== entry.name || !Array.isArray(required) || required.some(item => typeof item !== 'string')) {
+			if (info?.plugin !== true || !validPluginId(entry.name) || manifest.name !== entry.name || !Array.isArray(required) || required.some(item => typeof item !== 'string')) {
 				continue;
 			}
 			found.push({
@@ -336,6 +290,7 @@ export class Plugins extends Service {
 	private readonly written = new Map<string, string>();
 	/** Defaults installed by this process, for the one-time notice `main.ts` shows. */
 	private installedDefaults: string[] = [];
+	private readonly refreshErrors = new Map<string, string>();
 
 	constructor(
 		ctx: Context,
@@ -377,21 +332,20 @@ export class Plugins extends Service {
 	 */
 	refreshBundled(): string[] {
 		const updated: string[] = [];
+		this.refreshErrors.clear();
 		for (const source of this.bundled()) {
-			const target = join(this.library, source.id);
-			if (!existsSync(target)) {
+			if (!existsSync(join(this.library, source.id))) {
 				continue;
 			}
-			let changed = false;
-			for (const name of runtimeFiles(source.dir)) {
-				const from = join(source.dir, name);
-				if (existsSync(from)) {
-					changed = syncTree(from, join(target, name)) || changed;
+			try {
+				if (syncPlugin(source.dir, this.library, source.id, true).changed) {
+					updated.push(source.id);
+					this.ctx.log.message(`plugins: refreshed the installed copy of ${source.id} from this build`);
 				}
-			}
-			if (changed) {
-				updated.push(source.id);
-				this.ctx.log.message(`plugins: refreshed the installed copy of ${source.id} from this build`);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this.refreshErrors.set(source.id, message);
+				this.ctx.log.message(`plugins: could not refresh ${source.id}: ${message}`);
 			}
 		}
 		return updated;
@@ -438,12 +392,8 @@ export class Plugins extends Service {
 				continue;
 			}
 			try {
-				const target = join(this.library, source.id);
-				cpSync(source.dir, target, { recursive: true, force: true });
-				if (!existsSync(this.userFile)) {
-					mkdirSync(dirname(this.userFile), { recursive: true });
-				}
-				writeRow(this.userFile, { id: source.id, name: `./plugins/${source.id}/${this.entryOf(source.id)}` });
+				const { entry } = syncPlugin(source.dir, this.library, source.id, true);
+				writeRow(this.userFile, { id: source.id, name: `./plugins/${source.id}/${entry}` });
 				this.written.set(this.userFile, readFileSync(this.userFile, 'utf8'));
 				decisions[source.id] = 'installed';
 				changed = true;
@@ -497,10 +447,7 @@ export class Plugins extends Service {
 
 	private writeDecisions(decisions: Record<string, 'installed' | 'uninstalled'>): void {
 		try {
-			mkdirSync(this.library, { recursive: true });
-			const temp = `${this.defaultsFile}.${process.pid}.tmp`;
-			writeFileSync(temp, `${JSON.stringify(decisions, null, 2)}\n`);
-			renameSync(temp, this.defaultsFile);
+			writePrivateFile(this.defaultsFile, `${JSON.stringify(decisions, null, 2)}\n`);
 		} catch (error) {
 			this.ctx.log.message(`plugins: could not write the default decisions: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -517,7 +464,7 @@ export class Plugins extends Service {
 	 */
 	async install(source: string, id?: string): Promise<PluginState[]> {
 		const name = (id ?? basename(source)).trim();
-		if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+		if (!validPluginId(name)) {
 			throw new Error(`"${name}" is not a plugin id — use letters, digits, dots, dashes and underscores`);
 		}
 		if (!existsSync(join(source, 'package.json'))) {
@@ -527,34 +474,16 @@ export class Plugins extends Service {
 		if (manifest.comonad?.plugin && manifest.name === `comonad-plugin-${basename(source)}` && existsSync(join(source, 'src', 'index.ts'))) {
 			throw new Error(`Choose the built plugin ${manifest.name} from the bundled list or apps/vscode/packages/${manifest.name}.`);
 		}
-		const target = join(this.library, name);
-		// Plugin bundles resolve the host's shared Cordis and platform modules.
-		cpSync(source, target, { recursive: true, force: true, filter: (path) => basename(path) !== 'node_modules' });
-		if (!existsSync(this.userFile)) {
-			mkdirSync(dirname(this.userFile), { recursive: true });
-		}
-		writeRow(this.userFile, { id: name, name: `./plugins/${name}/${this.entryOf(name)}` });
+		const bundled = this.bundled().some(item => item.id === name);
+		const { entry } = syncPlugin(source, this.library, name, bundled);
+		this.refreshErrors.delete(name);
+		writeRow(this.userFile, { id: name, name: `./plugins/${name}/${entry}` });
 		this.written.set(this.userFile, readFileSync(this.userFile, 'utf8'));
-		if (this.bundled().some((source) => source.id === name)) {
+		if (bundled) {
 			// A manual install is the user saying yes; clear a previous no.
 			this.rememberDefault(name, 'installed');
 		}
 		return this.reconcile();
-	}
-
-	/** What in an installed folder the row names: the manifest's own `main`, or the usual bundle. */
-	private entryOf(name: string): string {
-		try {
-			const manifest = JSON.parse(readFileSync(join(this.library, name, 'package.json'), 'utf8')) as { main?: string };
-			const main = String(manifest.main ?? '').replace(/^\.\//, '');
-			if (main && existsSync(join(this.library, name, main))) {
-				return main;
-			}
-		} catch {
-			// A manifest that cannot be read is answered with the default below: the row is still written,
-			// and a row that names a file that is not there is reported like any other broken row.
-		}
-		return 'dist/index.js';
 	}
 
 	/**
@@ -565,7 +494,7 @@ export class Plugins extends Service {
 	installedDirOf(id: string): string | undefined {
 		const row = this.resolveRows().rows.find((entry) => entry.id === id);
 		const name = row?.name ?? row?.id ?? '';
-		if (!row || !name || !isPathName(name) || this.config.plugins[name]) {
+		if (!row || !name || !isPathName(name) || Object.hasOwn(this.config.plugins, name)) {
 			return undefined;
 		}
 		const file = resolve(row.nameDir || this.ctx.host.home(), expandHome(name));
@@ -574,7 +503,8 @@ export class Plugins extends Service {
 		}
 		// The folder below the library the file sits in — and the lent modules are no plugin's folder.
 		const folder = relative(this.library, file).split(sep)[0];
-		return folder === 'node_modules' ? undefined : join(this.library, folder);
+		const dir = join(this.library, folder);
+		return folder === id && validPluginId(id) && lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? dir : undefined;
 	}
 
 	/**
@@ -1024,7 +954,7 @@ export class Plugins extends Service {
 	 */
 	private target(row: ResolvedRow): string {
 		const name = row.name ?? row.id;
-		if (this.config.plugins[name]) {
+		if (Object.hasOwn(this.config.plugins, name)) {
 			return 'built-in';
 		}
 		if (!isPathName(name)) {
@@ -1044,11 +974,10 @@ export class Plugins extends Service {
 	}
 
 	private async load(row: ResolvedRow): Promise<Plugin> {
-		const builtin = this.config.plugins[row.name ?? row.id];
-		if (builtin) {
-			return builtin;
-		}
 		const name = row.name ?? row.id;
+		if (Object.hasOwn(this.config.plugins, name)) {
+			return this.config.plugins[name];
+		}
 		if (name.startsWith('ui-') || name === 'localCatalog' || name === 'reactions') {
 			throw new Error(`${name} needs an editor host`);
 		}
@@ -1061,6 +990,10 @@ export class Plugins extends Service {
 			return pickDefault((await import(name)) as { default?: Plugin });
 		}
 		const file = resolve(row.nameDir || this.ctx.host.home(), expandHome(name));
+		const failed = this.refreshErrors.get(row.id);
+		if (failed && file.startsWith(join(this.library, row.id) + sep)) {
+			throw new Error(failed);
+		}
 		if (!existsSync(file)) {
 			throw new Error(`no plugin at ${file}`);
 		}

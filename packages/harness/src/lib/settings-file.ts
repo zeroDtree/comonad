@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { writePrivateFile } from './atomic-file';
 import { describe } from './util';
 
 /**
@@ -112,21 +112,7 @@ export function writeSettings(file: string, data: SettingsData): SettingsWriteRe
 			sorted[key] = value;
 		}
 	}
-	const text = `${JSON.stringify(sorted, null, 2)}\n`;
-	const temp = `${file}.${randomUUID()}.tmp`;
-	const fd = openSync(temp, 'wx', 0o600);
-	try {
-		try {
-			writeFileSync(fd, text);
-			fsyncSync(fd);
-		} finally {
-			closeSync(fd);
-		}
-		// A failed replacement leaves the previous document intact.
-		renameSync(temp, file);
-	} finally {
-		rmSync(temp, { force: true });
-	}
+	writePrivateFile(file, `${JSON.stringify(sorted, null, 2)}\n`);
 	return backup ? { backup } : {};
 }
 
