@@ -19,7 +19,16 @@ const { pdfOf } = fromEditor('@comonad/harness/testing');
 const { values } = parseArgs({ options: { baseline: { type: 'string' }, candidate: { type: 'string', default: root } } });
 const baseline = values.baseline && artifacts(values.baseline);
 const candidate = artifacts(values.candidate);
-const code = process.env.COMONAD_VSCODE_EXECUTABLE || await downloadAndUnzipVSCode('1.148.0');
+const code = process.env.COMONAD_VSCODE_EXECUTABLE || await downloadAndUnzipVSCode({
+	version: '1.148.0',
+	// Share the editor download with the single-extension and paired test suites.
+	cachePath: join(root, 'apps/vscode/.vscode-test'),
+});
+// Like @vscode/test-electron, launch the unpacked editor without Chromium's
+// setuid helper on hosted Linux runners. Keep local and custom installs unchanged.
+const editorArgs = process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true'
+	&& process.env.RUNNER_ENVIRONMENT === 'github-hosted' && !process.env.COMONAD_VSCODE_EXECUTABLE
+	? ['--no-sandbox', '--disable-gpu-sandbox'] : [];
 // Run the Windows CLI directly so a path with spaces or shell syntax is always a single argument.
 const windows = process.platform === 'win32';
 const cli = windows ? code : resolveCliPathFromVSCodeExecutablePath(code);
@@ -103,7 +112,7 @@ async function scenario(name, upgrade) {
 			Object.assign(installed, files);
 			const expected = { comonad: digest(installed.comonad), 'comonad-local': digest(installed['comonad-local']) };
 			await run(code, [
-				...common, '--disable-gpu', '--disable-telemetry', '--skip-welcome', '--skip-release-notes',
+				...editorArgs, ...common, '--disable-gpu', '--disable-telemetry', '--skip-welcome', '--skip-release-notes',
 				'--no-cached-data', '--disable-updates', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
 				`--extensionDevelopmentPath=${home}/driver`,
 				`--extensionTestsPath=${join(import.meta.dirname, 'vsix-tests/driver.cjs')}`,
