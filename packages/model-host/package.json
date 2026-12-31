@@ -13,7 +13,8 @@
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json",
 		"check-types": "tsc --noEmit -p tsconfig.json",
-		"lint": "eslint src"
+		"lint": "eslint src tests",
+		"test": "npm run build && node --test \"tests/*.test.cjs\""
 	},
 	"dependencies": {
 		"@comonad/model": "workspace:*",
