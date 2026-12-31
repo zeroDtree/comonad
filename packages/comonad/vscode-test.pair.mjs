@@ -10,5 +10,6 @@ const repo = resolve(packageDir, '..', '..');
 
 export default {
 	...base,
+	env: { ...base.env, COMONAD_TEST_PAIR: '1' },
 	extensionDevelopmentPath: [packageDir, join(repo, 'packages', 'comonad-local')],
 };

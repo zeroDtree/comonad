@@ -49,6 +49,9 @@ jobs:
       - name: Test
         run: xvfb-run -a pnpm test
 
+      - name: Test the paired extensions
+        run: xvfb-run -a pnpm --filter comonad test:pair
+
   docs:
     name: Build docs
     runs-on: ubuntu-latest

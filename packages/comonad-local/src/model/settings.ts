@@ -99,7 +99,7 @@ export class LocalModelSettings {
 	/** A hash of the last loaded provider set; the watcher and a save collapse into one notify. */
 	private revisionValue = '';
 
-	constructor(path = join(homedir(), '.comonad-local', 'settings.json')) {
+	constructor(path = join(process.env.COMONAD_HOME?.trim() || homedir(), '.comonad-local', 'settings.json')) {
 		this.path = path;
 	}
 

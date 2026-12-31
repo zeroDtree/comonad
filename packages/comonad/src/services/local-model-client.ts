@@ -62,7 +62,7 @@ export class LocalModelClient extends Service {
 					void this.check().catch(() => undefined);
 				}
 			});
-			if (ctx.host.remoteName() || vscode.extensions.getExtension('zeroDtree.comonad-local')) {
+			if (ctx.host.remoteName() || (ctx.host.extensionUri && vscode.extensions.getExtension('zeroDtree.comonad-local'))) {
 				void this.ensureReady().catch(() => undefined);
 			}
 			return () => {
@@ -95,7 +95,7 @@ export class LocalModelClient extends Service {
 	}
 
 	async ensureReady(): Promise<boolean> {
-		if (!this.ctx.host.remoteName() && !vscode.extensions.getExtension('zeroDtree.comonad-local')) {
+		if (!this.ctx.host.remoteName() && !(this.ctx.host.extensionUri && vscode.extensions.getExtension('zeroDtree.comonad-local'))) {
 			this.state = 'idle';
 			return false;
 		}

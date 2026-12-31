@@ -231,7 +231,28 @@ async function buildWebview(entry, outfile) {
 	}
 }
 
+// Each .test.ts is an entry point. Keep the same out/test depth for fixtures using __dirname.
+function testEntries() {
+	const entries = {};
+	for (const [dir, prefix] of [['src/test', ''], ['../comonad-model/tests', 'model-']]) {
+		for (const path of readdirSync(dir, { recursive: true }).sort()) {
+			if (!path.endsWith('.test.ts')) {
+				continue;
+			}
+			const name = prefix + path.slice(0, -3).replace(/[\\/]/g, '-');
+			if (entries[name]) {
+				throw new Error(`Duplicate test entry: ${name}`);
+			}
+			entries[name] = join(dir, path);
+		}
+	}
+	return entries;
+}
+
 async function main() {
+	if (tests) {
+		rmSync(join(__dirname, 'out', 'test'), { recursive: true, force: true });
+	}
 	const common = {
 		bundle: true,
 		format: 'cjs',
@@ -293,59 +314,7 @@ async function main() {
 		tests
 			? {
 					...common,
-					// Object form: output names stay flat under `out/test` no matter where a
-					// test entry lives (the kernel's under `src/test`, the model package's
-					// under `packages/comonad-model/tests`).
-					entryPoints: {
-						'extension.test': 'src/test/extension.test.ts',
-						'broker.test': 'src/test/broker.test.ts',
-						'activation.test': 'src/test/activation.test.ts',
-						'local-extension.test': 'src/test/local-extension.test.ts',
-						'local-model-client.test': 'src/test/local-model-client.test.ts',
-						'agent-output.test': 'src/test/agent-output.test.ts',
-						'authorization.test': 'src/test/authorization.test.ts',
-						'cancellation.test': 'src/test/cancellation.test.ts',
-						'chat-delete.test': 'src/test/chat-delete.test.ts',
-						'context-card.test': 'src/test/context-card.test.ts',
-						'cache.test': 'src/test/cache.test.ts',
-						'scratch.test': 'src/test/scratch.test.ts',
-						'composer.test': 'src/test/composer.test.ts',
-						'graph.test': 'src/test/graph.test.ts',
-						'policy.test': 'src/test/policy.test.ts',
-						'settings-file.test': 'src/test/settings-file.test.ts',
-						'trace.test': 'src/test/trace.test.ts',
-						'subagent.test': 'src/test/subagent.test.ts',
-						'agents.test': 'src/test/agents.test.ts',
-						'task-graph.test': 'src/test/task-graph.test.ts',
-						'locks.test': 'src/test/locks.test.ts',
-						'mailbox.test': 'src/test/mailbox.test.ts',
-						'notification.test': 'src/test/notification.test.ts',
-						'orchestration.test': 'src/test/orchestration.test.ts',
-						'plans.test': 'src/test/plans.test.ts',
-						'review.test': 'src/test/review.test.ts',
-						'danger-review.test': 'src/test/danger-review.test.ts',
-						'skill-mentions.test': 'src/test/skill-mentions.test.ts',
-						'skills.test': 'src/test/skills.test.ts',
-						'catalog-skills.test': 'src/test/catalog-skills.test.ts',
-						'skills-tool.test': 'src/test/skills-tool.test.ts',
-						'tool-call-validation.test': 'src/test/tool-call-validation.test.ts',
-						'model-errors.test': '../comonad-model/tests/errors.test.ts',
-						'model-routing.test': '../comonad-model/tests/routing.test.ts',
-						'model-liveness.test': '../comonad-model/tests/liveness.test.ts',
-						'model-sse.test': '../comonad-model/tests/sse.test.ts',
-						'model-merge.test': '../comonad-model/tests/merge.test.ts',
-						'model-thinking.test': '../comonad-model/tests/thinking.test.ts',
-						'model-facts.test': '../comonad-model/tests/facts.test.ts',
-						'model-pricing.test': '../comonad-model/tests/pricing.test.ts',
-						'model-runtime.test': '../comonad-model/tests/runtime.test.ts',
-						'model-replay.test': '../comonad-model/tests/replay.test.ts',
-						'model-boundary.test': '../comonad-model/tests/boundary.test.ts',
-						'model-conformance-openai-chat.test': '../comonad-model/tests/conformance/openai-chat.test.ts',
-						'model-providers.test': '../comonad-model/tests/providers.test.ts',
-						'model-conformance-anthropic.test': '../comonad-model/tests/conformance/anthropic-messages.test.ts',
-						'model-conformance-gemini.test': '../comonad-model/tests/conformance/gemini.test.ts',
-						'model-conformance-matrix.test': '../comonad-model/tests/conformance/cross-protocol.test.ts',
-					},
+					entryPoints: testEntries(),
 					outdir: 'out/test',
 					sourcemap: true,
 				}
