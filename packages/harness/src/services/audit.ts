@@ -27,12 +27,12 @@ export class Audit extends Service {
 		try {
 			const dir = this.ctx.host.storage.audit;
 			const day = new Date().toISOString().slice(0, 10);
-			this.queue.push({ file: join(dir, `${day}.jsonl`), line: `${JSON.stringify(record)}\n` });
+			this.queue.push({ file: join(dir, `${day}.jsonl`), line: `${this.ctx.log.redactor.json(record)}\n` });
 			void this.drain();
+			this.ctx.log.message(`[audit] ${this.ctx.log.redactor.json(entry)}`);
 		} catch {
 			// auditing must never break a turn
 		}
-		this.ctx.log.message(`[audit] ${JSON.stringify(entry)}`);
 	}
 
 	async flush(): Promise<void> {
@@ -61,8 +61,8 @@ export class Audit extends Service {
 			}
 			for (const [file, text] of byFile) {
 				try {
-					await mkdir(this.ctx.host.storage.audit, { recursive: true });
-					await appendFile(file, text);
+					await mkdir(this.ctx.host.storage.audit, { recursive: true, mode: 0o700 });
+					await appendFile(file, text, { mode: 0o600 });
 				} catch {
 					// auditing must never break a turn
 				}

@@ -232,7 +232,7 @@ export class Decisions extends Service {
 
 	private append(day: string, record: TraceRecord): void {
 		try {
-			this.queue.push({ file: join(this.dir(), `${day}.jsonl`), line: `${JSON.stringify(record)}\n` });
+			this.queue.push({ file: join(this.dir(), `${day}.jsonl`), line: `${this.ctx.log.redactor.json(record)}\n` });
 			// Reconstruct reads the files synchronously, so the queue is flushed before it returns.
 			this.flushSync();
 		} catch (error) {
@@ -262,8 +262,8 @@ export class Decisions extends Service {
 			}
 			for (const [file, text] of byFile) {
 				try {
-					await mkdir(this.dir(), { recursive: true });
-					await appendFile(file, text);
+					await mkdir(this.dir(), { recursive: true, mode: 0o700 });
+					await appendFile(file, text, { mode: 0o600 });
 				} catch (error) {
 					this.warn(`decisions: could not write trace: ${describe(error)}`);
 				}
@@ -329,8 +329,8 @@ export class Decisions extends Service {
 		}
 		for (const [file, text] of byFile) {
 			try {
-				mkdirSync(this.dir(), { recursive: true });
-				appendFileSync(file, text);
+				mkdirSync(this.dir(), { recursive: true, mode: 0o700 });
+				appendFileSync(file, text, { mode: 0o600 });
 			} catch (error) {
 				this.warn(`decisions: could not write trace: ${describe(error)}`);
 			}

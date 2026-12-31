@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
+import { SecretRedactor } from '../lib/redaction';
 
 /** Timestamped log with pluggable sinks (the VS Code output channel is one). */
 
@@ -18,10 +19,15 @@ const MAX_LINES = 2_000;
 
 export class Log extends Service {
 	private readonly lines: string[] = [];
+	private readonly localRedactor = new SecretRedactor();
 	private readonly sinks: LogSink[] = [];
 
 	constructor(ctx: Context) {
 		super(ctx, 'log');
+	}
+
+	get redactor(): SecretRedactor {
+		return this.ctx.get('host')?.redactor ?? this.localRedactor;
 	}
 
 	/** Attaches a sink for the lifetime of the calling plugin. */
@@ -38,7 +44,7 @@ export class Log extends Service {
 	}
 
 	message(text: string): void {
-		const line = `[${new Date().toISOString().slice(11, 19)}] ${text}`;
+		const line = `[${new Date().toISOString().slice(11, 19)}] ${this.redactor.text(text)}`;
 		this.lines.push(line);
 		if (this.lines.length > MAX_LINES) {
 			this.lines.splice(0, this.lines.length - MAX_LINES);

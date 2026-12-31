@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import './events';
+export { SecretRedactor } from './lib/redaction';
 export { type HostTransport, HostTransportMissingError } from './contracts/host-transport';
 export { type Host, hostStorage } from './contracts/host';
 export { CORE_PLUGINS, CORE_ROWS, createHarness, type Harness, type HarnessOptions, type PluginRow } from './create-harness';
