@@ -846,6 +846,8 @@ declare global {
 	let pinned = true;
 	/** Tool step per call id, so a result can be written back into the step that asked for it. */
 	const toolCards = new Map();
+	/** Explicit per-card open state by call id, so a redraw or a settled step keeps it. */
+	const openToolCards = new Map();
 	/** The subagent conversation requested or on screen, if any. */
 	let subagentView: any = null;
 	let subagentWanted: any = null;
@@ -897,11 +899,19 @@ declare global {
 
 	/* ------------------------------------------------------------------ message bricks */
 
+	/**
+	 * The scrollTop this code last asked for. A scroll event at that offset is our own follow, not
+	 * the reader leaving the end: reading it back as a reader decision would unpin the transcript
+	 * every frame while it streams.
+	 */
+	let requestedTop = -1;
+
 	/** The transcript follows the newest output only while the reader is still at the end. */
 	function scroll(force?: any) {
 		if (force || pinned) {
 			pinned = true;
-			messagesEl.scrollTop = messagesEl.scrollHeight;
+			requestedTop = Math.max(0, messagesEl.scrollHeight - messagesEl.clientHeight);
+			messagesEl.scrollTop = requestedTop;
 		}
 		paintJump();
 	}
@@ -911,34 +921,21 @@ declare global {
 		jumpButton.hidden = pinned;
 	}
 
-	// What the reader last saw, so a scroll the content itself caused is not read as the reader
-	// scrolling away.
-	let lastHeight = messagesEl.scrollHeight;
-	let lastTop = messagesEl.scrollTop;
-
 	messagesEl.addEventListener('scroll', () => {
 		if (planMenuState) {
 			closePlanMenu(false);
 		}
-		const height = messagesEl.scrollHeight;
 		const top = messagesEl.scrollTop;
-		const distance = height - top - messagesEl.clientHeight;
-		// A picture decoding above the reader grows the transcript, and scroll anchoring moves the
-		// offset to hold their place; that scroll event is not the reader leaving the end. Only growth
-		// that moved the offset down (never a wheel, which unpins first) keeps the transcript following.
-		const grew = height > lastHeight && top >= lastTop;
-		lastHeight = height;
-		lastTop = top;
-		if (distance < 8) {
-			// A few pixels of slack, not a screen line: reading the last lines while a reply streams is
-			// exactly when the transcript must stop moving under the pointer.
-			pinned = true;
-		} else if (pinned && grew) {
-			scroll(true);
+		if (requestedTop >= 0 && Math.abs(top - requestedTop) <= 1) {
+			requestedTop = -1;
 			return;
-		} else {
-			pinned = false;
 		}
+		requestedTop = -1;
+		// Any other scroll is either the reader or layout growth moving scrollTop (scroll anchoring).
+		// In both cases the real distance to the end is the truth; the old height/top heuristic
+		// mistook a `<details>` opening for growth at the end and pulled the reader back down.
+		const distance = messagesEl.scrollHeight - top - messagesEl.clientHeight;
+		pinned = distance < 8;
 		paintJump();
 	});
 
@@ -953,19 +950,22 @@ declare global {
 		}
 	}
 
-	// A wheel turned upward unpins before its scroll event lands, so a token painted in the same
-	// frame cannot snap the reader back to the bottom first.
+	// Any input that can scroll the transcript unpins before its scroll event lands, so a token
+	// painted in the same frame cannot snap the reader back to the bottom first. This covers wheel,
+	// touch, scrollbar dragging and keyboard paging; `scroll` then settles the exact position.
 	messagesEl.addEventListener(
 		'wheel',
 		(event?: any) => {
-			if (event.deltaY < 0) {
+			const distance = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
+			// A downward wheel while already at the end is the reader asking for the newest output,
+			// not leaving it; any upward wheel or a wheel away from the end unpins.
+			if (event.deltaY < 0 || distance >= 8) {
 				pinned = false;
 				paintJump();
 			}
 		},
 		{ passive: true },
 	);
-
 	let touchY = 0;
 	messagesEl.addEventListener(
 		'touchstart',
@@ -978,6 +978,8 @@ declare global {
 		'touchmove',
 		(event?: any) => {
 			const y = event.touches[0]?.clientY ?? 0;
+			// A finger moving down drags the transcript toward its beginning; that is the reader
+			// leaving the end. Moving up keeps following the newest output.
 			if (y > touchY) {
 				pinned = false;
 				paintJump();
@@ -986,6 +988,91 @@ declare global {
 		},
 		{ passive: true },
 	);
+	messagesEl.addEventListener('pointerdown', () => {
+		pinned = false;
+		paintJump();
+	});
+	messagesEl.addEventListener(
+		'keydown',
+		(event?: any) => {
+			if (
+				event.key === 'PageUp' ||
+				event.key === 'PageDown' ||
+				event.key === 'Home' ||
+				event.key === 'End' ||
+				event.key === 'ArrowUp' ||
+				event.key === 'ArrowDown' ||
+				event.key === ' '
+			) {
+				pinned = false;
+				paintJump();
+			}
+		},
+		true,
+	);
+
+	/**
+	 * A nested output box must not trap the wheel at its end. When the pointer is over an open
+	 * tool's output and that box has nowhere left to go, continue the gesture in the transcript.
+	 */
+	function relayWheelAtBoundary(el?: any) {
+		if (!el) {
+			return;
+		}
+		el.addEventListener(
+			'wheel',
+			(event?: any) => {
+				const atTop = el.scrollTop <= 0 && event.deltaY < 0;
+				const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 1 && event.deltaY > 0;
+				if (!atTop && !atBottom) {
+					return;
+				}
+				event.preventDefault();
+				messagesEl.scrollTop += event.deltaY;
+				pinned = false;
+				paintJump();
+			},
+			{ passive: false },
+		);
+	}
+
+	/**
+	 * Keeps a `<details>` summary at the viewport offset where the reader clicked it. The native
+	 * toggle changes the transcript height below the summary; measuring the summary before and after
+	 * catches a browser scroll-anchoring adjustment that would otherwise move the card under the
+	 * pointer. A programmatic `open` never arms the anchor, so rebuilding a card stays inert.
+	 */
+	function anchorDetailsToggle(details?: any, summary?: any) {
+		if (!details || !summary) {
+			return;
+		}
+		let before = 0;
+		let armed = false;
+		summary.addEventListener(
+			'click',
+			(event?: any) => {
+				// A button inside the summary opens a menu or the card itself; it does not activate
+				// the summary, so leaving an anchor armed there would misapply the next toggle.
+				if (event.target.closest?.('button, a, input, textarea, select')) {
+					return;
+				}
+				before = summary.getBoundingClientRect().top;
+				armed = true;
+			},
+			true,
+		);
+		details.addEventListener('toggle', () => {
+			if (!armed) {
+				return;
+			}
+			armed = false;
+			const delta = summary.getBoundingClientRect().top - before;
+			if (delta) {
+				messagesEl.scrollTop += delta;
+				paintJump();
+			}
+		});
+	}
 
 	function add(cls?: any, html?: any) {
 		const el = document.createElement('div');
@@ -3049,6 +3136,56 @@ declare global {
 		}
 	});
 
+	/** The facts a tool card paints, shared by its first draw and its in-place updates. */
+	function toolCardParts(step?: any) {
+		const parsed = toolArgs(step);
+		const shell = SHELL_TOOL.test(step.name || '');
+		const command = shellCommandOf(step);
+		const failed = step.status === 'error' || /^Error:/.test(step.result || '');
+		const state = step.result === undefined ? 'running' : failed ? 'error' : 'ok';
+		const title = shell ? oneLine(shellDescriptionOf(step), 120) || humanToolName(step.name) : humanToolName(step.name);
+		const summary = shell ? shellUtilities(command) || oneLine(command, 100) : argSummary(step, parsed);
+		return { parsed, shell, command, state, title, summary };
+	}
+
+	/** The copy menu shared by the first draw and an in-place update. */
+	function toolActions(step?: any, command?: any) {
+		const inputText = command || step.args || '';
+		if (!inputText && !step.result) {
+			return null;
+		}
+		const more = document.createElement('button');
+		more.type = 'button';
+		more.className = 'tool-more';
+		more.setAttribute('aria-haspopup', 'menu');
+		more.setAttribute('aria-expanded', 'false');
+		more.setAttribute('aria-label', 'Tool actions');
+		more.dataset.tip = 'Copy command or output';
+		more.textContent = '…';
+
+		const menu = document.createElement('div');
+		menu.className = 'tool-menu';
+		menu.setAttribute('role', 'menu');
+		menu.hidden = true;
+		if (inputText) {
+			const copy = document.createElement('button');
+			copy.type = 'button';
+			copy.setAttribute('role', 'menuitem');
+			copy.dataset.copy = 'input';
+			copy.textContent = command ? 'Copy command' : 'Copy arguments';
+			menu.appendChild(copy);
+		}
+		if (step.result) {
+			const copy = document.createElement('button');
+			copy.type = 'button';
+			copy.setAttribute('role', 'menuitem');
+			copy.dataset.copy = 'output';
+			copy.textContent = 'Copy output';
+			menu.appendChild(copy);
+		}
+		return { more, menu };
+	}
+
 	/**
 	 * One tool call: a title, a utility summary and a preview of the output while closed; the whole
 	 * command (highlighted) and the whole output when open. The preview lives in the summary so it
@@ -3060,13 +3197,7 @@ declare global {
 		if (plan) {
 			return planCard(step, plan);
 		}
-		const parsed = toolArgs(step);
-		const shell = SHELL_TOOL.test(step.name || '');
-		const command = shellCommandOf(step);
-		const failed = step.status === 'error' || /^Error:/.test(step.result || '');
-		const state = step.result === undefined ? 'running' : failed ? 'error' : 'ok';
-		const title = shell ? oneLine(shellDescriptionOf(step), 120) || humanToolName(step.name) : humanToolName(step.name);
-		const summary = shell ? shellUtilities(command) || oneLine(command, 100) : argSummary(step, parsed);
+		const { parsed, command, state, title, summary } = toolCardParts(step);
 		// A delegation card names the whole task, not just the one worker child it may link.
 		const delegation = step.name === 'delegate' || step.name === 'resume';
 		const delegationIds = delegation ? taskIdsOf(step) : [];
@@ -3101,7 +3232,14 @@ declare global {
 		details.className = 'tool-details';
 		// Set the state before listening: a programmatic open must not be read back as a click.
 		// An explicit per-card toggle wins; otherwise the configured mode decides the first state.
-		details.open = step._open === undefined ? mode === 'open' : step._open === true;
+		// The map carries that toggle across a full redraw, where the step object is rebuilt.
+		const rememberedOpen = step.id ? openToolCards.get(step.id) : undefined;
+		details.open =
+			rememberedOpen === undefined
+				? step._open === undefined
+					? mode === 'open'
+					: step._open === true
+				: rememberedOpen === true;
 
 		const head = document.createElement('summary');
 		head.className = 'tool-head';
@@ -3128,6 +3266,7 @@ declare global {
 		if (reveal) {
 			head.appendChild(reveal);
 		}
+		anchorDetailsToggle(details, head);
 
 		const body = document.createElement('div');
 		body.className = 'tool-body';
@@ -3153,53 +3292,26 @@ declare global {
 			body.appendChild(out);
 		}
 
+		for (const pre of body.querySelectorAll('.tool-command, .tool-args, .tool-out')) {
+			relayWheelAtBoundary(pre);
+		}
+
 		details.appendChild(head);
 		details.appendChild(body);
 		card.appendChild(details);
 
-		const inputText = command || step.args || '';
-		if (inputText || step.result) {
-			const more = document.createElement('button');
-			more.type = 'button';
-			more.className = 'tool-more';
-			more.setAttribute('aria-haspopup', 'menu');
-			more.setAttribute('aria-expanded', 'false');
-			more.setAttribute('aria-label', 'Tool actions');
-			more.dataset.tip = 'Copy command or output';
-			more.textContent = '…';
-
-			const menu = document.createElement('div');
-			menu.className = 'tool-menu';
-			menu.setAttribute('role', 'menu');
-			menu.hidden = true;
-			if (inputText) {
-				const copy = document.createElement('button');
-				copy.type = 'button';
-				copy.setAttribute('role', 'menuitem');
-				copy.dataset.copy = 'input';
-				copy.textContent = command ? 'Copy command' : 'Copy arguments';
-				menu.appendChild(copy);
-			}
-			if (step.result) {
-				const copy = document.createElement('button');
-				copy.type = 'button';
-				copy.setAttribute('role', 'menuitem');
-				copy.dataset.copy = 'output';
-				copy.textContent = 'Copy output';
-				menu.appendChild(copy);
-			}
-			card.appendChild(more);
-			card.appendChild(menu);
+		const actions = toolActions(step, command);
+		if (actions) {
+			card.appendChild(actions.more);
+			card.appendChild(actions.menu);
 		}
 
 		// The pictures are built the first time the body is shown, not while the card is folded: the
 		// bytes are fetched only when someone asked to look, and folding the card puts them away.
-		let imagesShown = false;
 		const showImages = () => {
-			if (imagesShown) {
+			if (body.querySelector('.thumbs')) {
 				return;
 			}
-			imagesShown = true;
 			const thumbs = imageThumbs(step.images);
 			if (thumbs) {
 				body.insertBefore(thumbs, body.firstChild);
@@ -3208,6 +3320,13 @@ declare global {
 
 		details.addEventListener('toggle', () => {
 			step._open = details.open;
+			if (step.id) {
+				openToolCards.set(step.id, details.open);
+			}
+			// Opening a card is a request to read it, not to follow the stream into the bottom of
+			// the body it just revealed. Pointerdown already unpins; this covers keyboard toggles.
+			pinned = false;
+			paintJump();
 			if (details.open) {
 				showImages();
 			}
@@ -3219,6 +3338,120 @@ declare global {
 		step._details = details;
 		step._timer = head.querySelector('.tool-time');
 		return card;
+	}
+
+	/**
+	 * Redraws a live tool card in place. `toolResult` and a resumed `toolStart` used to replace the
+	 * whole node; that destroyed the open `<details>`, its focus and the output's scroll position,
+	 * and made the browser drop its scroll anchor mid-stream. Returns false when the call turned into
+	 * a plan card, which has a different shell and has to be rebuilt.
+	 */
+	function updateToolCard(step?: any) {
+		const card = step._card;
+		const details = step._details;
+		if (!card || !details || !card.isConnected || card.classList.contains('plan-card')) {
+			return false;
+		}
+		if (step.plan && typeof step.plan.name === 'string') {
+			return false;
+		}
+		const { parsed, command, state, title, summary } = toolCardParts(step);
+		card.dataset.status = state;
+		const head = details.querySelector('.tool-head');
+		if (!head) {
+			return false;
+		}
+		const titleEl = head.querySelector('.tool-title');
+		if (titleEl) {
+			titleEl.textContent = title;
+		}
+		let summaryEl = head.querySelector('.tool-summary');
+		if (summary) {
+			if (!summaryEl && titleEl) {
+				summaryEl = document.createElement('span');
+				summaryEl.className = 'tool-summary';
+				titleEl.insertAdjacentElement('afterend', summaryEl);
+			}
+			if (summaryEl) {
+				summaryEl.textContent = summary;
+			}
+		} else if (summaryEl) {
+			summaryEl.remove();
+		}
+		let previewEl = head.querySelector('.tool-preview');
+		const preview = toolCardMode() === 'collapsed' ? '' : previewOf(step);
+		if (preview) {
+			if (!previewEl) {
+				previewEl = document.createElement('span');
+				previewEl.className = 'tool-preview';
+				head.appendChild(previewEl);
+			}
+			previewEl.textContent = preview;
+		} else if (previewEl) {
+			previewEl.remove();
+		}
+		let reveal = head.querySelector('.image-reveal');
+		if (reveal) {
+			reveal.remove();
+		}
+		reveal = imageReveal(step, details);
+		if (reveal) {
+			head.appendChild(reveal);
+		}
+
+		const body = details.querySelector('.tool-body');
+		if (!body) {
+			return false;
+		}
+		const oldOut = body.querySelector('.tool-out');
+		const oldOutTop = oldOut ? oldOut.scrollTop : 0;
+		body.replaceChildren();
+		if (command) {
+			const pre = document.createElement('pre');
+			pre.className = 'tool-command';
+			pre.innerHTML = '<span class="tool-prompt">$ </span><code>' + highlightCode('bash', command) + '</code>';
+			body.appendChild(pre);
+		} else if (step.args) {
+			const formatted = parsed && Object.keys(parsed).length ? JSON.stringify(parsed, null, 2) : step.args;
+			const pre = document.createElement('pre');
+			pre.className = 'tool-args';
+			pre.textContent = formatted;
+			if (pre.textContent) {
+				body.appendChild(pre);
+			}
+		}
+		if (step.result !== undefined) {
+			const out = document.createElement('pre');
+			out.className = 'tool-out';
+			out.textContent = step.result || '(no output)';
+			body.appendChild(out);
+			out.scrollTop = oldOutTop;
+		}
+		if (details.open) {
+			const thumbs = imageThumbs(step.images);
+			if (thumbs) {
+				body.insertBefore(thumbs, body.firstChild);
+			}
+		}
+		for (const pre of body.querySelectorAll('.tool-command, .tool-args, .tool-out')) {
+			relayWheelAtBoundary(pre);
+		}
+
+		const oldMore = card.querySelector('.tool-more');
+		const oldMenu = card.querySelector('.tool-menu');
+		if (oldMore) {
+			oldMore.remove();
+		}
+		if (oldMenu) {
+			oldMenu.remove();
+		}
+		const actions = toolActions(step, command);
+		if (actions) {
+			card.appendChild(actions.more);
+			card.appendChild(actions.menu);
+		}
+		step._timer = head.querySelector('.tool-time');
+		return true;
 	}
 
 	/**
@@ -3271,6 +3504,8 @@ declare global {
 			) +
 			'</span></span>';
 
+		anchorDetailsToggle(details, head);
+
 		const body = document.createElement('div');
 		body.className = 'tool-body compaction-body';
 
@@ -3310,6 +3545,8 @@ declare global {
 
 		details.addEventListener('toggle', () => {
 			step._open = details.open;
+			pinned = false;
+			paintJump();
 			if (details.open) {
 				fill();
 			}
@@ -3329,16 +3566,25 @@ declare global {
 		if (step.kind === 'thought') {
 			const fold = document.createElement('details');
 			fold.className = 'thinking';
+			fold.open = step._open === true;
 			fold.innerHTML =
 				'<summary><span class="label">' +
 				(busy ? 'Thinking…' : 'Thought') +
 				'</span><span class="timer"></span><span class="thought-tokens"></span></summary><div class="think"></div>';
-			fold.querySelector('.think').textContent = step.text || '';
-			step._think = fold.querySelector('.think');
+			const think = fold.querySelector('.think');
+			think.textContent = step.text || '';
+			relayWheelAtBoundary(think);
+			anchorDetailsToggle(fold, fold.querySelector('summary'));
+			step._think = think;
 			step._summary = fold.querySelector('.label');
 			step._timer = fold.querySelector('.timer');
 			step._tokens = fold.querySelector('.thought-tokens');
 			paintThoughtTokens(step, false);
+			fold.addEventListener('toggle', () => {
+				step._open = fold.open;
+				pinned = false;
+				paintJump();
+			});
 			return fold;
 		}
 		if (step.kind === 'tool') {
@@ -4208,6 +4454,16 @@ declare global {
 		}
 	}
 
+	/** The first top-level turn whose bottom is below the transcript's top edge. */
+	function firstVisibleTurn(container: any = messagesEl) {
+		const top = container.getBoundingClientRect().top;
+		return (
+			[...container.querySelectorAll(':scope > .turn')].find(
+				(node?: any) => node.getBoundingClientRect().bottom > top + 1,
+			) || null
+		);
+	}
+
 	let renderedSession: any = null;
 	let renderedView = '';
 	let renderedCard = '';
@@ -4232,6 +4488,14 @@ declare global {
 
 	function renderTurns(list?: any, sessionId?: any, summary?: any, page?: any, runningHere?: any) {
 		closePlanMenu(false);
+		// A redraw of the chat the reader is already reading must hold their place. Only a new chat,
+		// a first draw or a reader still at the end follows the newest output.
+		const previousSession = renderedSession;
+		const followEnd = pinned || sessionId !== previousSession;
+		const oldTop = messagesEl.scrollTop;
+		const anchorTurn = followEnd ? null : firstVisibleTurn();
+		const anchorIndex = anchorTurn && anchorTurn._turn ? anchorTurn._turn.index : undefined;
+		const anchorTop = anchorTurn ? anchorTurn.getBoundingClientRect().top : 0;
 		turns = list || [];
 		summaryInfo = summary || null;
 		pageInfo = page || {
@@ -4304,8 +4568,25 @@ declare global {
 			message.classList.add('no-anim');
 		}
 		syncDelegations();
-		pinned = true;
-		scroll(true);
+		if (followEnd) {
+			pinned = true;
+			scroll(true);
+		} else {
+			pinned = false;
+			const anchored = anchorIndex === undefined ? null : turns.find((turn?: any) => turn.index === anchorIndex);
+			const node = anchored && anchored._root;
+			if (node) {
+				const delta = node.getBoundingClientRect().top - anchorTop;
+				if (delta) {
+					messagesEl.scrollTop += delta;
+				}
+			} else {
+				messagesEl.scrollTop = oldTop;
+			}
+			// If the held position happens to be the end, follow again; otherwise keep the reader.
+			pinned = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 8;
+			paintJump();
+		}
 		// A reload or a resync while a turn runs: the transcript the host persisted ends at the last
 		// settled step, and the rest of the stream continues in this same turn. Whether this page is
 		// the running turn's chat is decided by the host on the message itself, beside the transcript:
@@ -4453,6 +4734,9 @@ declare global {
 		const root = $('subagent-messages');
 		const atBottom = root.scrollTop + root.clientHeight >= root.scrollHeight - 24;
 		const keepScroll = root.scrollTop;
+		const anchorTurn = atBottom ? null : firstVisibleTurn(root);
+		const anchorIndex = anchorTurn && anchorTurn._turn ? anchorTurn._turn.index : undefined;
+		const anchorTop = anchorTurn ? anchorTurn.getBoundingClientRect().top : 0;
 		root.innerHTML = '';
 		for (const turn of message.turns || []) {
 			for (const step of turn.steps || []) {
@@ -4489,7 +4773,17 @@ declare global {
 		for (const node of root.querySelectorAll('.msg')) {
 			node.classList.add('no-anim');
 		}
-		root.scrollTop = atBottom ? root.scrollHeight : keepScroll;
+		if (atBottom) {
+			root.scrollTop = root.scrollHeight;
+		} else {
+			const anchored = anchorIndex === undefined ? null : [...root.querySelectorAll(':scope > .turn')].find((node?: any) => node._turn && node._turn.index === anchorIndex);
+			if (anchored) {
+				const delta = anchored.getBoundingClientRect().top - anchorTop;
+				root.scrollTop += delta;
+			} else {
+				root.scrollTop = keepScroll;
+			}
+		}
 	}
 
 	/** A card already on screen (a repaint cleared the live step map) still gets its link. */
@@ -5014,7 +5308,7 @@ declare global {
 			known.ms = undefined;
 			known.startedAt = Date.now();
 			known._open = (known._details && known._details.open) || known._open === true;
-			if (known._card) {
+			if (known._card && !updateToolCard(known)) {
 				known._card.replaceWith(toolCard(known));
 			}
 			toolCards.set(message.id, known);
@@ -5096,15 +5390,16 @@ declare global {
 		step.plan = message.plan && typeof message.plan.name === 'string' ? message.plan : undefined;
 		step.status = /^Error:/.test(step.result) ? 'error' : 'ok';
 		freeze(step);
-		// A click may not have dispatched its toggle yet: read the live element, then redraw the card
-		// in place. `toolCard` stores the new element on the step, so the old one has to be held first
-		// or the swapped-out card would replace itself.
+		// A click may not have dispatched its toggle yet: read the live element. The card is updated
+		// in place so an open `<details>` and the output's own scroll position survive the result.
 		step._open = (step._details && step._details.open) || step._open === true;
 		const card = step._card;
 		if (planMenuState && card.contains(planMenuState.trigger)) {
 			closePlanMenu(false);
 		}
-		card.replaceWith(toolCard(step));
+		if (!updateToolCard(step)) {
+			card.replaceWith(toolCard(step));
+		}
 		syncDelegations();
 		paintTimer(step, false, Date.now());
 		scroll();
@@ -6260,6 +6555,7 @@ declare global {
 			}
 			// A query belongs to the session that was active when it was typed.
 			shownSession = state.sessionId;
+			openToolCards.clear();
 			closeMention();
 			closePlanMenu(false);
 			// The overlay, the task graph and the context card belong to the chat they were opened from.
@@ -6304,6 +6600,7 @@ declare global {
 		const foldChanged = shownFoldLines > 0 && shownFoldLines !== foldLines;
 		if ((viewChanged || cardsChanged || autoChanged || foldChanged) && !running && !live) {
 			if (cardsChanged) {
+				openToolCards.clear();
 				for (const turn of turns) {
 					for (const step of turn.steps || []) {
 						delete step._open;
@@ -6847,15 +7144,11 @@ declare global {
 				if (step) {
 					step.subagentId = message.id;
 					step.subagentName = message.name;
-					const card = step._card;
-					if (card) {
-						step._open = (step._details && step._details.open) || step._open === true;
-						card.replaceWith(toolCard(step));
-						syncDelegations();
-					}
-				} else {
-					attachSubagentLink(message.callId, message.id);
 				}
+				// A link belongs in the existing header; rebuilding the card would close an open
+				// `<details>` and reset the output's scroll position for a one-button change.
+				attachSubagentLink(message.callId, message.id);
+				syncDelegations();
 				break;
 			}
 			case 'subagent-open':

@@ -12927,6 +12927,34 @@ suite('Images', () => {
 		assert.match(js, /jumpButton\.addEventListener\('click', \(\) => \{\s*pinned = true;\s*scroll\(true\);/);
 	});
 
+	test('opening a tool card does not steal the reader’s scroll position', () => {
+		const root = join(__dirname, '..', '..');
+		const js = readFileSync(join(root, 'src', 'webview', 'chat.ts'), 'utf8');
+		// A programmatic follow must be recognised as ours; otherwise its own scroll event is read as
+		// the reader leaving the end and the transcript unpins every frame while it streams.
+		assert.match(js, /let requestedTop = -1;/);
+		assert.match(js, /requestedTop = Math\.max\(0, messagesEl\.scrollHeight - messagesEl\.clientHeight\)/);
+		assert.match(js, /Math\.abs\(top - requestedTop\) <= 1/);
+		assert.ok(!js.includes('const grew = height > lastHeight'), 'the stale height/top heuristic is gone');
+		// The card toggle is a reader action, not a new bottom to follow; it also remembers its state
+		// across a full transcript redraw, where the step object is rebuilt.
+		assert.match(js, /const openToolCards = new Map\(\)/);
+		assert.match(
+			js,
+			/details\.addEventListener\('toggle', \(\) => \{\s*step\._open = details\.open;\s*if \(step\.id\) \{\s*openToolCards\.set\(step\.id, details\.open\);/,
+		);
+		assert.match(js, /pinned = false;\s*paintJump\(\);\s*if \(details\.open\) \{\s*showImages\(\);/);
+		// A tool result updates its own card instead of replacing the node the reader has open.
+		assert.ok(js.includes('function updateToolCard(step'));
+		assert.match(js, /if \(!updateToolCard\(step\)\) \{\s*card\.replaceWith\(toolCard\(step\)\);/);
+		// The redraw path has to preserve a reader’s position rather than force the newest output.
+		assert.match(js, /const followEnd = pinned \|\| sessionId !== previousSession/);
+		assert.match(js, /if \(followEnd\) \{\s*pinned = true;\s*scroll\(true\);/);
+		// Nested output boxes hand a wheel at their edge back to the transcript.
+		assert.ok(js.includes('function relayWheelAtBoundary'));
+		assert.ok(js.includes("body.querySelectorAll('.tool-command, .tool-args, .tool-out')"));
+	});
+
 
 	test('a tool read keeps its picture behind a chip until asked for', () => {
 		const root = join(__dirname, '..', '..');
