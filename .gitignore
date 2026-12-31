@@ -13,3 +13,7 @@ pkgs/
 .comonad/
 .security/
 .test-tmp/
+
+# Local reference repositories and migration evidence
+/ref-pkgs/
+/.migration/

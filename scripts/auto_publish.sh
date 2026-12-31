@@ -7,6 +7,12 @@
 
 set -euo pipefail
 
+# Local delivery only until the repository owner enables release workflows.
+if [[ "${1:-}" != "--help" && "${1:-}" != "-h" ]]; then
+    echo "Publishing is disabled. Build local artifacts with bash scripts/reinstall.sh --build-only." >&2
+    exit 1
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
