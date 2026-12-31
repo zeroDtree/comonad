@@ -2,19 +2,19 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "paths": {
-      "@comonad/model": ["../comonad-model/src/index.ts"],
-      "@comonad/model/*": ["../comonad-model/src/*"],
-      "@comonad/model-host": ["../model-host/src/index.ts"],
-      "@comonad/model-host/*": ["../model-host/src/*"],
-      "@comonad/protocol": ["../protocol/src/index.ts"],
-      "@comonad/protocol/*": ["../protocol/src/*"],
+      "@comonad/model": ["../../packages/comonad-model/src/index.ts"],
+      "@comonad/model/*": ["../../packages/comonad-model/src/*"],
+      "@comonad/model-host": ["../../packages/model-host/src/index.ts"],
+      "@comonad/model-host/*": ["../../packages/model-host/src/*"],
+      "@comonad/protocol": ["../../packages/protocol/src/index.ts"],
+      "@comonad/protocol/*": ["../../packages/protocol/src/*"],
       "@comonad/*": ["./src/*"],
-      "comonad-plugin-math": ["../comonad-plugin-math/src/index.ts"],
-      "comonad-plugin-math/*": ["../comonad-plugin-math/src/*"],
-      "comonad-plugin-pdf": ["../comonad-plugin-pdf/src/index.ts"],
-      "comonad-plugin-pdf/*": ["../comonad-plugin-pdf/src/*"]
+      "comonad-plugin-math": ["../../plugins/math/src/index.ts"],
+      "comonad-plugin-math/*": ["../../plugins/math/src/*"],
+      "comonad-plugin-pdf": ["../../plugins/pdf/src/index.ts"],
+      "comonad-plugin-pdf/*": ["../../plugins/pdf/src/*"]
     }
   },
-  "include": ["src", "../comonad-plugin-math/src", "../comonad-plugin-pdf/src"],
-  "exclude": ["src/webview", "../comonad-plugin-math/src/webview.ts", "../comonad-plugin-math/src/copy.ts", "../comonad-plugin-math/src/format.ts"]
+  "include": ["src", "../../plugins/math/src", "../../plugins/pdf/src"],
+  "exclude": ["src/webview", "../../plugins/math/src/webview.ts", "../../plugins/math/src/copy.ts", "../../plugins/math/src/format.ts"]
 }

@@ -36,7 +36,7 @@ commit.
 
 What it does:
   1. checks the branch is clean and not behind origin
-  2. validates packages/comonad, packages/comonad-local, root and extension pack versions
+  2. validates apps/vscode, apps/vscode-local, root and extension pack versions
   3. validates the versioned VSIX install snippets and tag
   4. checks the Marketplace version
   5. runs the production build (typecheck + lint + esbuild)
@@ -105,17 +105,17 @@ git rev-parse --verify "origin/$BRANCH" >/dev/null 2>&1 || die "origin/$BRANCH n
 git merge-base --is-ancestor "origin/$BRANCH" HEAD || \
 	die "local $BRANCH is behind origin/$BRANCH; pull or rebase first"
 
-VERSION="$(node -p "require('./packages/comonad/package.json').version")"
+VERSION="$(node -p "require('./apps/vscode/package.json').version")"
 ROOT_VERSION="$(node -p "require('./package.json').version")"
 PACK_VERSION="$(node -p "require('./packaging/comonad-extension-pack/package.json').version")"
-LOCAL_VERSION="$(node -p "require('./packages/comonad-local/package.json').version")"
+LOCAL_VERSION="$(node -p "require('./apps/vscode-local/package.json').version")"
 
 [ "$ROOT_VERSION" = "$VERSION" ] || \
-	die "package.json is $ROOT_VERSION but packages/comonad/package.json is $VERSION; run scripts/bump-version.sh"
+	die "package.json is $ROOT_VERSION but apps/vscode/package.json is $VERSION; run scripts/bump-version.sh"
 [ "$PACK_VERSION" = "$VERSION" ] || \
-	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but packages/comonad/package.json is $VERSION; run scripts/bump-version.sh"
+	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but apps/vscode/package.json is $VERSION; run scripts/bump-version.sh"
 [ "$LOCAL_VERSION" = "$VERSION" ] || \
-	die "packages/comonad-local/package.json is $LOCAL_VERSION but packages/comonad/package.json is $VERSION; run scripts/bump-version.sh"
+	die "apps/vscode-local/package.json is $LOCAL_VERSION but apps/vscode/package.json is $VERSION; run scripts/bump-version.sh"
 
 node scripts/sync-vsix-version.mjs --check || \
 	die "versioned install snippets are out of sync; run scripts/bump-version.sh"
@@ -131,8 +131,8 @@ fi
 REMOTE_TAG="$(git ls-remote --tags origin "refs/tags/$TAG")"
 [ -z "$REMOTE_TAG" ] || die "tag $TAG already exists on origin"
 
-PUBLISHER="$(node -p "require('./packages/comonad/package.json').publisher")"
-EXTENSION="$(node -p "require('./packages/comonad/package.json').name")"
+PUBLISHER="$(node -p "require('./apps/vscode/package.json').publisher")"
+EXTENSION="$(node -p "require('./apps/vscode/package.json').name")"
 MARKETPLACE_LATEST=""
 
 query_marketplace() {

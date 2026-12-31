@@ -9,6 +9,7 @@
 		"plugin": true,
 		"label": "Markdown math (KaTeX)",
 		"bundledDefault": true,
+		"assets": ["resources/math.css", "resources/fonts/KaTeX_Main-Regular.woff2"],
 		"webview": {
 			"entry": "src/webview.ts",
 			"outfile": "resources/math.js"

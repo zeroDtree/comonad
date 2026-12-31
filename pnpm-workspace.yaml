@@ -1,5 +1,7 @@
 packages:
+  - "apps/*"
   - "packages/*"
+  - "plugins/*"
 
 # esbuild's install script links its platform binary. It is required by the
 # workspace build and its version is pinned by pnpm-lock.yaml.

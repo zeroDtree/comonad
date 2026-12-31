@@ -24,17 +24,17 @@ importers:
         specifier: ^8.61.1
         version: 8.75.0(eslint@10.16.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3)
 
-  packages/comonad:
+  apps/vscode:
     dependencies:
       '@agnai/web-tokenizers':
         specifier: ^0.1.6-pre3
         version: 0.1.6-pre3
       '@comonad/model':
         specifier: workspace:*
-        version: link:../comonad-model
+        version: link:../../packages/comonad-model
       '@comonad/protocol':
         specifier: workspace:*
-        version: link:../protocol
+        version: link:../../packages/protocol
       cordis:
         specifier: 4.0.0-rc.10
         version: 4.0.0-rc.10
@@ -124,17 +124,17 @@ importers:
         specifier: ^1.9.1
         version: 1.9.1
 
-  packages/comonad-local:
+  apps/vscode-local:
     dependencies:
       '@comonad/model':
         specifier: workspace:*
-        version: link:../comonad-model
+        version: link:../../packages/comonad-model
       '@comonad/model-host':
         specifier: workspace:*
-        version: link:../model-host
+        version: link:../../packages/model-host
       '@comonad/protocol':
         specifier: workspace:*
-        version: link:../protocol
+        version: link:../../packages/protocol
     devDependencies:
       '@types/vscode':
         specifier: ^1.137.0
@@ -144,24 +144,6 @@ importers:
         version: 0.28.2
 
   packages/comonad-model: {}
-
-  packages/comonad-plugin-math:
-    dependencies:
-      cordis:
-        specifier: 4.0.0-rc.10
-        version: 4.0.0-rc.10
-      katex:
-        specifier: ^0.16.47
-        version: 0.16.47
-
-  packages/comonad-plugin-pdf:
-    dependencies:
-      cordis:
-        specifier: 4.0.0-rc.10
-        version: 4.0.0-rc.10
-      unpdf:
-        specifier: ^1.9.1
-        version: 1.9.1
 
   packages/model-host:
     dependencies:
@@ -177,6 +159,24 @@ importers:
       '@comonad/model':
         specifier: workspace:*
         version: link:../comonad-model
+
+  plugins/math:
+    dependencies:
+      cordis:
+        specifier: 4.0.0-rc.10
+        version: 4.0.0-rc.10
+      katex:
+        specifier: ^0.16.47
+        version: 0.16.47
+
+  plugins/pdf:
+    dependencies:
+      cordis:
+        specifier: 4.0.0-rc.10
+        version: 4.0.0-rc.10
+      unpdf:
+        specifier: ^1.9.1
+        version: 1.9.1
 
 packages:
 

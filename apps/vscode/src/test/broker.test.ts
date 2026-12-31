@@ -32,6 +32,28 @@ import {
 } from '../lib/broker-protocol';
 import { isInsideReal, realPathFor } from '../lib/scratch';
 
+function testExecutable(source: string): string {
+	const platformName =
+		process.platform === 'darwin'
+			? process.arch === 'arm64'
+				? 'darwin-arm64'
+				: 'darwin'
+			: process.platform === 'win32'
+				? process.arch === 'arm64'
+					? 'win32-arm64-archive'
+					: 'win32-x64-archive'
+				: process.arch === 'arm64'
+					? 'linux-arm64'
+					: 'linux-x64';
+	const hostCode = process.env.COMONAD_VSCODE_EXECUTABLE?.trim() || [
+		join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Visual Studio Code.app', 'Contents', 'MacOS', 'Code'),
+		join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'code'),
+		join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Code.exe'),
+	].find((candidate) => existsSync(candidate));
+	assert.ok(hostCode && existsSync(hostCode), 'the host VS Code install is available');
+	return hostCode;
+}
+
 function authReply(socket: string, token: string): Promise<Record<string, unknown>> {
 	return new Promise((resolve, reject) => {
 		const client = connect(socket);
@@ -333,25 +355,8 @@ suite('Sandbox broker', () => {
 			this.skip();
 			return;
 		}
-		const source = resolve(__dirname, '..', '..');
-		const platformName =
-			process.platform === 'darwin'
-				? process.arch === 'arm64'
-					? 'darwin-arm64'
-					: 'darwin'
-				: process.platform === 'win32'
-					? process.arch === 'arm64'
-						? 'win32-arm64-archive'
-						: 'win32-x64-archive'
-					: process.arch === 'arm64'
-						? 'linux-arm64'
-						: 'linux-x64';
-		const hostCode = [
-			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Visual Studio Code.app', 'Contents', 'MacOS', 'Code'),
-			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'code'),
-			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Code.exe'),
-		].find((candidate) => existsSync(candidate));
-		assert.ok(hostCode, 'the host VS Code install is available');
+		const source = resolve(__dirname, '..', '..', '..', '..');
+		const hostCode = testExecutable(source);
 		const kernel = await createTestKernel();
 		await kernel.ctx.plugin(shellTools);
 		const scratch = scratchDirectory(source, 'broker-smoke');
@@ -362,7 +367,7 @@ suite('Sandbox broker', () => {
 			mkdirSync(join(smoke, 'scripts'), { recursive: true });
 			cpSync(join(source, 'scripts', 'broker-vscode'), join(smoke, 'scripts', 'broker-vscode'));
 			chmodSync(join(smoke, 'scripts', 'broker-vscode'), 0o755);
-			symlinkSync(join(source, 'node_modules'), join(smoke, 'node_modules'), 'dir');
+			symlinkSync(join(source, 'apps', 'vscode', 'node_modules'), join(smoke, 'node_modules'), 'dir');
 			writeFileSync(
 				join(smoke, 'package.json'),
 				JSON.stringify({
@@ -402,7 +407,7 @@ suite('Sandbox broker', () => {
 					id: 'smoke',
 					name: 'run_shell_test',
 					arguments: JSON.stringify({
-						command: `cd ${JSON.stringify(smoke)} && COMONAD_VSCODE_EXECUTABLE=${JSON.stringify(hostCode!)} npx vscode-test --config nested-smoke.mjs > smoke.log 2>&1`,
+						command: `cd ${JSON.stringify(smoke)} && COMONAD_VSCODE_EXECUTABLE=${JSON.stringify(hostCode)} ./node_modules/.bin/vscode-test --config nested-smoke.mjs > smoke.log 2>&1`,
 						description: 'nested smoke',
 						timeout: 120,
 					}),
@@ -449,31 +454,14 @@ suite('Sandbox broker', () => {
 			this.skip();
 			return;
 		}
-		const source = resolve(__dirname, '..', '..');
+		const source = resolve(__dirname, '..', '..', '..', '..');
 		const kernel = await createTestKernel();
 		await kernel.ctx.plugin(shellTools);
-		const platformName =
-			process.platform === 'darwin'
-				? process.arch === 'arm64'
-					? 'darwin-arm64'
-					: 'darwin'
-				: process.platform === 'win32'
-					? process.arch === 'arm64'
-						? 'win32-arm64-archive'
-						: 'win32-x64-archive'
-					: process.arch === 'arm64'
-						? 'linux-arm64'
-						: 'linux-x64';
-		const hostCode = [
-			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Visual Studio Code.app', 'Contents', 'MacOS', 'Code'),
-			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'code'),
-			join(source, '.vscode-test', `vscode-${platformName}-1.148.0`, 'Code.exe'),
-		].find((candidate) => existsSync(candidate));
-		assert.ok(hostCode, 'the host VS Code install is available');
+		const hostCode = testExecutable(source);
 		const scratch = scratchDirectory(source, 'broker-e2e');
 		assert.ok(scratch, 'the outer session gets a scratch tree');
 		const copy = join(scratch!, 'repo');
-		const installBefore = statSync(hostCode!).mtimeMs;
+		const installBefore = statSync(hostCode).mtimeMs;
 		try {
 			cpSync(source, copy, {
 				recursive: true,
@@ -483,30 +471,18 @@ suite('Sandbox broker', () => {
 						return true;
 					}
 					const top = rel.split(sep)[0];
-					if (['.git', 'node_modules', '.vscode-test', '.comonad', '.codeartsdoer', 'pkgs'].includes(top)) {
+					if (!['apps', 'packages', 'plugins', 'scripts', 'packaging', 'docs', '.github', 'README.md', 'package.json'].includes(top)) {
 						return false;
 					}
-					if (
-						rel === 'docs/node_modules' ||
-						rel.startsWith(`docs${sep}node_modules${sep}`) ||
-						rel === 'docs/.vitepress/dist' ||
-						rel.startsWith(`docs${sep}.vitepress${sep}dist${sep}`) ||
-						rel === 'docs/.vitepress/cache' ||
-						rel.startsWith(`docs${sep}.vitepress${sep}cache${sep}`)
-					) {
-						return false;
-					}
-					if (rel.endsWith('.vsix')) {
+					if (rel.split(sep).some((part) => ['.comonad', 'node_modules', '.vscode-test', '.vitepress'].includes(part))) {
 						return false;
 					}
 					return true;
 				},
 			});
-			// A filter that walks a symlinked entry is not guaranteed to fire on every Node version;
-			// remove whatever landed at the destination before linking the host's read-only deps.
-			const linkedModules = join(copy, 'node_modules');
-			rmSync(linkedModules, { recursive: true, force: true });
-			symlinkSync(join(source, 'node_modules'), linkedModules, 'dir');
+			// Run the exact test bundle that requested the sandbox, using read-only dependencies.
+			const nestedApp = join(copy, 'apps', 'vscode');
+			symlinkSync(join(source, 'apps', 'vscode', 'node_modules'), join(nestedApp, 'node_modules'), 'dir');
 			const policy = { ...kernel.ctx.agent.policyFor(), workingDirectory: source };
 			const signal = new AbortController().signal;
 			const context = {
@@ -534,7 +510,7 @@ suite('Sandbox broker', () => {
 					id: 'e2e',
 					name: 'run_shell_test',
 					arguments: JSON.stringify({
-						command: `cd ${JSON.stringify(copy)} && unset COMONAD_RUN_NESTED_E2E && npm test > ${JSON.stringify(nestedLog)} 2>&1`,
+						command: `cd ${JSON.stringify(nestedApp)} && unset COMONAD_RUN_NESTED_E2E && COMONAD_VSCODE_EXECUTABLE=${JSON.stringify(hostCode)} ./node_modules/.bin/vscode-test > ${JSON.stringify(nestedLog)} 2>&1`,
 						description: 'nested E2E',
 						timeout: 120,
 					}),
@@ -544,7 +520,7 @@ suite('Sandbox broker', () => {
 			const log = existsSync(nestedLog) ? readFileSync(nestedLog, 'utf8') : '';
 			assert.strictEqual(result.isError, false, result.content);
 			assert.match(result.content, /exit_code: 0/, `${result.content}\n--- nested log tail ---\n${log.slice(-12_000)}`);
-			assert.strictEqual(statSync(hostCode!).mtimeMs, installBefore, 'the VS Code install stayed read-only');
+			assert.strictEqual(statSync(hostCode).mtimeMs, installBefore, 'the VS Code install stayed read-only');
 			const logs = join(scratch!, 'ud', 'logs');
 			assert.ok(existsSync(logs), 'the nested VS Code wrote its user-data logs');
 			assert.ok(readdirSync(logs).length > 0, 'the nested VS Code log directory is not empty');

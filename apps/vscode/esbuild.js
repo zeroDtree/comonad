@@ -11,47 +11,21 @@ const tests = process.argv.includes('--tests');
 // beside its own resources, so it cannot be folded into the extension's one file.
 const plugin = process.argv.includes('--plugin');
 
-/**
- * Every package under `packages/` that declares itself a plugin row, with the bundle it builds to.
- * The list is read rather than written down, so a plugin added to the tree needs no build change.
- */
-function pluginPackages() {
-	const found = [];
-	const packagesDir = join(repoRoot, 'packages');
-	for (const entry of readdirSync(packagesDir, { withFileTypes: true })) {
-		if (!entry.isDirectory()) {
-			continue;
-		}
-		const dir = join(packagesDir, entry.name);
-		try {
-			const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-			if (manifest.comonad && manifest.comonad.plugin) {
-				found.push({
-					name: manifest.name ?? entry.name,
-					dir,
-					manifest,
-					entry: join(dir, 'src', 'index.ts'),
-					outfile: join(dir, 'dist', 'index.js'),
-				});
-			}
-		} catch {
-			// A folder without a readable manifest is not a plugin package.
-		}
-	}
-	return found;
-}
+const { discoverPlugins, verifyPlugin } = require('../../scripts/plugins.cjs');
+const pluginPackages = () => discoverPlugins(join(repoRoot, 'plugins'));
 
-/** A browser bundle a plugin declares (its webview half), and the files it copies from the repo. */
 /**
  * A VSIX is an isolated folder, so the plugin packages that ship beside the extension must be
  * copied below its own `packages/` directory. Runtime installation reads from
  * `extensionUri/packages`.
  */
 function syncBundledPlugins() {
+	const targets = pluginPackages();
+	targets.forEach(verifyPlugin);
 	const targetRoot = join(__dirname, 'packages');
 	rmSync(targetRoot, { recursive: true, force: true });
 	mkdirSync(targetRoot, { recursive: true });
-	for (const target of pluginPackages()) {
+	for (const target of targets) {
 		const destination = join(targetRoot, target.name);
 		mkdirSync(destination, { recursive: true });
 		copyFileSync(join(target.dir, 'package.json'), join(destination, 'package.json'));
@@ -167,6 +141,7 @@ async function buildPluginAssets(target) {
 			plugins: [esbuildProblemMatcherPlugin],
 		});
 		if (watch) {
+			await ctx.rebuild();
 			await ctx.watch();
 		} else {
 			await ctx.rebuild();
@@ -177,7 +152,7 @@ async function buildPluginAssets(target) {
 		const from = existsSync(join(repoRoot, item.from)) ? join(repoRoot, item.from) : join(target.dir, item.from);
 		const to = join(target.dir, item.to);
 		if (!existsSync(from)) {
-			throw new Error(`[${target.name}] missing asset ${item.from} — run npm install first`);
+			throw new Error(`[${target.name}] missing asset ${item.from} — run pnpm install first`);
 		}
 		mkdirSync(dirname(to), { recursive: true });
 		if (statSync(from).isDirectory()) {
@@ -234,7 +209,7 @@ async function buildWebview(entry, outfile) {
 // Each .test.ts is an entry point. Keep the same out/test depth for fixtures using __dirname.
 function testEntries() {
 	const entries = {};
-	for (const [dir, prefix] of [['src/test', ''], ['../comonad-model/tests', 'model-']]) {
+	for (const [dir, prefix] of [['src/test', ''], ['../../packages/comonad-model/tests', 'model-']]) {
 		for (const path of readdirSync(dir, { recursive: true }).sort()) {
 			if (!path.endsWith('.test.ts')) {
 				continue;
@@ -270,7 +245,7 @@ async function main() {
 	// Every plugin package, each as its own bundle: the platform modules are the host's, and it lends
 	// them to the plugin at run time (`src/services/plugin-modules.ts`) — bundling a second cordis would
 	// give the plugin a context class no Comonad service belongs to.
-	if (plugin) {
+	if (plugin || watch) {
 		for (const target of pluginPackages()) {
 			const ctx = await esbuild.context({
 				...common,
@@ -282,6 +257,7 @@ async function main() {
 				sourcesContent: false,
 			});
 			if (watch) {
+				await ctx.rebuild();
 				await ctx.watch();
 			} else {
 				await ctx.rebuild();
@@ -290,7 +266,9 @@ async function main() {
 			await buildPluginAssets(target);
 		}
 		syncBundledPlugins();
-		return;
+		if (plugin) {
+			return;
+		}
 	}
 
 	// The chat's markdown renderer, as its own browser bundle: it carries markdown-it, the highlighter

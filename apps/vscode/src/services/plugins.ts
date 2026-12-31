@@ -513,10 +513,13 @@ export class Plugins extends Service {
 		if (!existsSync(join(source, 'package.json'))) {
 			throw new Error(`${source} is not a plugin folder: it has no package.json`);
 		}
+		const manifest = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8')) as { name?: string; comonad?: { plugin?: boolean } };
+		if (manifest.comonad?.plugin && manifest.name === `comonad-plugin-${basename(source)}` && existsSync(join(source, 'src', 'index.ts'))) {
+			throw new Error(`Choose the built plugin ${manifest.name} from the bundled list or apps/vscode/packages/${manifest.name}.`);
+		}
 		const target = join(this.library, name);
-		cpSync(source, target, { recursive: true, force: true });
-		// An installed plugin brings its build and its files, never a `node_modules` of its own: the
-		// modules it requires are the ones Comonad lends it.
+		// Plugin bundles resolve the host's shared Cordis and platform modules.
+		cpSync(source, target, { recursive: true, force: true, filter: (path) => basename(path) !== 'node_modules' });
 		if (!existsSync(this.userFile)) {
 			mkdirSync(dirname(this.userFile), { recursive: true });
 		}

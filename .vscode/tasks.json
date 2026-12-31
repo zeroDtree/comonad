@@ -75,7 +75,7 @@
 		{
 			"label": "tasks: watch-tests",
 			"dependsOn": [
-				"npm: watch",
+				"watch",
 				"npm: watch-tests"
 			],
 			"problemMatcher": []
@@ -92,7 +92,7 @@
 		{
 			"label": "host-tests-log",
 			"type": "shell",
-			"command": "npm test > .comonad/host-tests.log 2>&1",
+			"command": "mkdir -p .comonad && pnpm test > .comonad/host-tests.log 2>&1",
 			"problemMatcher": [],
 			"presentation": {
 				"reveal": "silent"
@@ -101,7 +101,7 @@
 		{
 			"label": "nested-e2e",
 			"type": "shell",
-			"command": "COMONAD_RUN_NESTED_E2E=1 npm test -- --grep \"minimal VS Code test\" > .comonad/nested-e2e.log 2>&1",
+			"command": "mkdir -p .comonad && COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad test --grep \"minimal VS Code test\" > .comonad/nested-e2e.log 2>&1",
 			"problemMatcher": [],
 			"presentation": {
 				"reveal": "silent"
@@ -110,7 +110,7 @@
 		{
 			"label": "nested-suite",
 			"type": "shell",
-			"command": "COMONAD_RUN_NESTED_E2E=1 npm test -- --grep \"VS Code suite runs inside\" > .comonad/nested-suite.log 2>&1",
+			"command": "mkdir -p .comonad && COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad test --grep \"VS Code suite runs inside\" > .comonad/nested-suite.log 2>&1",
 			"problemMatcher": [],
 			"presentation": {
 				"reveal": "silent"

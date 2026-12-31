@@ -1,8 +1,8 @@
 # Architecture and development
 
 Comonad is a pnpm monorepo with two VS Code extensions. The workspace extension is one
-[Cordis](https://github.com/cordiverse/cordis) plugin tree: `packages/comonad/src/app.ts` composes
-it, and `packages/comonad/src/main.ts` creates the root context and mounts the app. Deactivation
+[Cordis](https://github.com/cordiverse/cordis) plugin tree: `apps/vscode/src/app.ts` composes
+it, and `apps/vscode/src/main.ts` creates the root context and mounts the app. Deactivation
 disposes the root fiber, and every registration unwinds with its plugin. `comonad-local` runs in
 the local UI extension host and serves `model.*` RPC to the workspace extension.
 
@@ -39,8 +39,8 @@ flowchart TB
 ## Source layout
 
 ```text
-packages/
-  comonad/          workspace extension: agent, tools, UI, sessions
+apps/
+  vscode/           workspace extension: agent, tools, UI, sessions
     src/
       main.ts       activate/deactivate
       app.ts        the plugin tree
@@ -50,11 +50,13 @@ packages/
       tools/        tool plugins
       ui/           chat panel, participant, settings, views, commands
       plugins/      watchers that reload catalogs and MCP on config/trust changes
-  comonad-local/    UI extension: local provider settings, SecretStorage, local ModelHost, model.* RPC
+  vscode-local/     UI extension: local provider settings, SecretStorage, local ModelHost, model.* RPC
+packages/
   protocol/         @comonad/protocol: versioned model.* RPC contract
   model-host/       @comonad/model-host: shared catalog/runtime adapter
   comonad-model/    @comonad/model: provider/protocol/runtime/transport
-  comonad-plugin-*  plugin bundles shipped beside the workspace extension
+plugins/
+  math/, pdf/       plugin bundles shipped beside the workspace extension
 ```
 
 ## Build and test
@@ -76,7 +78,7 @@ checkout does not need a separate `pnpm build` before the suite.
 
 esbuild bundles the extension into one CJS file; the test bundle is built the same way, so the fast
 suite runs the real services on a headless Cordis context with a fake host
-(`packages/comonad/src/test/harness.ts`).
+(`apps/vscode/src/test/harness.ts`).
 Tests cover the policy gate, rule syntax, graph parse/compile/suspend, frontmatter, path guards,
 diff parsing, session persistence, the journal and the Cordis kernel itself.
 
@@ -84,8 +86,8 @@ diff parsing, session persistence, the journal and the Cordis kernel itself.
 
 Two packages ship beside the bundle as plugins:
 
-- `packages/comonad-plugin-math` — KaTeX, its stylesheet and its fonts.
-- `packages/comonad-plugin-pdf` — PDF text extraction.
+- `plugins/math` — KaTeX, its stylesheet and its fonts.
+- `plugins/pdf` — PDF text extraction.
 
 Each is built as its own bundle by `pnpm --filter comonad build:plugins` (part of the workspace
 extension build). A plugin imports the host's shared vocabulary by name (`@comonad/*`) and ships as
@@ -101,7 +103,7 @@ pnpm version:bump patch --notes "Add the new tool; fix the parser"
 pnpm release:publish
 ```
 
-`version:bump` updates `packages/comonad/package.json`, `packages/comonad-local/package.json`, the
+`version:bump` updates `apps/vscode/package.json`, `apps/vscode-local/package.json`, the
 root package and the extension pack, syncs the versioned VSIX name in README and the docs, updates
 `CHANGELOG.md`, and commits `release: x.y.z`. It refuses to run unless those four versions already
 match, and it moves all four together, so the workspace extension and its local host always ship the

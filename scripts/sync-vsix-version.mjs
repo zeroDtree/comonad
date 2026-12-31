@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TARGETS = [
 	{ file: "README.md", count: 0 },
-	{ file: "packages/comonad/README.md", count: 0 },
+	{ file: "apps/vscode/README.md", count: 0 },
 	{ file: "docs/index.md", count: 0 },
 	{ file: "docs/zh/index.md", count: 0 },
 ];
@@ -22,7 +22,7 @@ function fail(message) {
 
 if (UNKNOWN.length > 0) fail(`unknown argument: ${UNKNOWN[0]}`);
 
-const version = JSON.parse(readFileSync(join(ROOT, "packages", "comonad", "package.json"), "utf8")).version;
+const version = JSON.parse(readFileSync(join(ROOT, "apps", "vscode", "package.json"), "utf8")).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) fail(`package.json has an invalid version: ${version}`);
 
 const files = TARGETS.map(({ file, count }) => {

@@ -31,22 +31,22 @@ pnpm --filter comonad test:pair
 
 `pnpm test` activates the real extension in VS Code and builds the shared model packages first. The
 fast suite runs the real services on a headless Cordis context with a fake host
-(`packages/comonad/src/test/harness.ts`). A change to a gate, a graph route, a tool schema or a
+(`apps/vscode/src/test/harness.ts`). A change to a gate, a graph route, a tool schema or a
 settings key needs a test.
 
 ## Code
 
-- `packages/comonad/src/lib/` is pure domain code: no `vscode`, no `cordis`.
-- `packages/comonad/src/services/` are Cordis services;
-  `packages/comonad/src/tools/`, `packages/comonad/src/ui/` and `packages/comonad/src/plugins/`
+- `apps/vscode/src/lib/` is pure domain code: no `vscode`, no `cordis`.
+- `apps/vscode/src/services/` are Cordis services;
+  `apps/vscode/src/tools/`, `apps/vscode/src/ui/` and `apps/vscode/src/plugins/`
   are plugins. The model runtime lives in `packages/comonad-model` and the host adapter in
   `packages/model-host`.
 - Registrations are effects. If it is not registered through `ctx`, it does not disappear with its
   plugin, and that is a bug.
-- Cross-module signals go through typed events (`packages/comonad/src/events.ts`), not callbacks.
+- Cross-module signals go through typed events (`apps/vscode/src/events.ts`), not callbacks.
 - Comonad settings live in `~/.comonad/settings.json` and the trusted workspace's
   `.comonad/settings.json`, not in VS Code configuration. Read them through
-  `packages/comonad/src/services/settings.ts`; provider entries are documented in
+  `apps/vscode/src/services/settings.ts`; provider entries are documented in
   `docs/reference/settings.md`.
 
 ## Testing in a sandbox
@@ -55,7 +55,7 @@ A test shell is itself sandboxed, so it cannot apply a second seatbelt. The exte
 capability broker instead; `run_shell*` and `scripts/broker-vscode` use it. To run the VS Code suite
 inside a test shell, copy the repository into `$COMONAD_SCRATCH/repo`, keep `node_modules` a
 read-only link, and run `pnpm build:test-deps && pnpm --filter comonad test` there.
-`packages/comonad/.vscode-test.mjs` uses
+`apps/vscode/.vscode-test.mjs` uses
 `COMONAD_WORKSPACE` to find the host install and puts `ud`/`ext` in the short scratch. See
 `docs/internal/test-runtime.md` for the protocol, capability rules and failure modes.
 
@@ -74,7 +74,7 @@ npm run build
 When changing user-visible behavior, update the page that owns it — not the README. The README is a
 landing page and should stay short.
 
-The root `README.md` and `packages/comonad/README.md` must stay identical. The Marketplace listing
+The root `README.md` and `apps/vscode/README.md` must stay identical. The Marketplace listing
 uses the package copy.
 
 | Topic | Page |

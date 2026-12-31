@@ -37,8 +37,8 @@ if [ ! -d node_modules ]; then
 	pnpm install
 fi
 
-VERSION="$(node -p "require('./packages/comonad/package.json').version")"
-LOCAL_VERSION="$(node -p "require('./packages/comonad-local/package.json').version")"
+VERSION="$(node -p "require('./apps/vscode/package.json').version")"
+LOCAL_VERSION="$(node -p "require('./apps/vscode-local/package.json').version")"
 [ "$LOCAL_VERSION" = "$VERSION" ] || {
 	echo "comonad-local is $LOCAL_VERSION but comonad is $VERSION; align them before packaging." >&2
 	exit 1
@@ -56,8 +56,8 @@ rm -f "$MAIN_VSIX" "$LOCAL_VSIX"
 # with an install script; it only fetches signing binaries, so allowing it keeps
 # packaging non-interactive.
 VSCE_DLX=(pnpm dlx --allow-build=@vscode/vsce-sign "@vscode/vsce@$VSCE_VERSION")
-(cd "$ROOT/packages/comonad" && "${VSCE_DLX[@]}" package --no-dependencies --out "$MAIN_VSIX")
-(cd "$ROOT/packages/comonad-local" && "${VSCE_DLX[@]}" package --no-dependencies --out "$LOCAL_VSIX")
+(cd "$ROOT/apps/vscode" && "${VSCE_DLX[@]}" package --no-dependencies --out "$MAIN_VSIX")
+(cd "$ROOT/apps/vscode-local" && "${VSCE_DLX[@]}" package --no-dependencies --out "$LOCAL_VSIX")
 
 for file in "$MAIN_VSIX" "$LOCAL_VSIX"; do
 	if [ ! -f "$file" ]; then

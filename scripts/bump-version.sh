@@ -26,7 +26,7 @@ Usage:
 
 What it does:
   1. checks the branch is clean and not behind origin
-  2. bumps packages/comonad/package.json, packages/comonad-local/package.json, the root package and the extension pack
+  2. bumps apps/vscode/package.json, apps/vscode-local/package.json, the root package and the extension pack
   3. syncs the versioned VSIX name in README.md and the docs landing pages
   4. prepends a CHANGELOG.md section
   5. commits "release: x.y.z"
@@ -109,17 +109,17 @@ json_version() {
 	node -p "require('./$1').version"
 }
 
-OLD_VERSION="$(json_version packages/comonad/package.json)"
+OLD_VERSION="$(json_version apps/vscode/package.json)"
 ROOT_VERSION="$(json_version package.json)"
 PACK_VERSION="$(json_version packaging/comonad-extension-pack/package.json)"
-LOCAL_VERSION="$(json_version packages/comonad-local/package.json)"
+LOCAL_VERSION="$(json_version apps/vscode-local/package.json)"
 
 [ "$ROOT_VERSION" = "$OLD_VERSION" ] || \
-	die "package.json is $ROOT_VERSION but packages/comonad/package.json is $OLD_VERSION; align them first"
+	die "package.json is $ROOT_VERSION but apps/vscode/package.json is $OLD_VERSION; align them first"
 [ "$PACK_VERSION" = "$OLD_VERSION" ] || \
-	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but packages/comonad/package.json is $OLD_VERSION; align them first"
+	die "packaging/comonad-extension-pack/package.json is $PACK_VERSION but apps/vscode/package.json is $OLD_VERSION; align them first"
 [ "$LOCAL_VERSION" = "$OLD_VERSION" ] || \
-	die "packages/comonad-local/package.json is $LOCAL_VERSION but packages/comonad/package.json is $OLD_VERSION; align them first"
+	die "apps/vscode-local/package.json is $LOCAL_VERSION but apps/vscode/package.json is $OLD_VERSION; align them first"
 
 bump_semver() {
 	node -e '
@@ -178,7 +178,7 @@ Release plan
   branch:      $BRANCH
   version:     $OLD_VERSION -> $NEW_VERSION
   tag:         $TAG
-  snippets:    README.md, packages/comonad/README.md, docs/index.md, docs/zh/index.md
+  snippets:    README.md, apps/vscode/README.md, docs/index.md, docs/zh/index.md
   changelog:   $([ "$NO_CHANGELOG" = 1 ] && echo "skipped" || echo "CHANGELOG.md")
 $LOCAL_LINE
   changes:
@@ -216,13 +216,13 @@ function bump(file, expected, nextVersion) {
 	fs.writeFileSync(file, text.replace(/"version"\s*:\s*"[^"]+"/, `"version": "${nextVersion}"`));
 }
 
-bump("packages/comonad/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
-bump("packages/comonad-local/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
+bump("apps/vscode/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
+bump("apps/vscode-local/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
 bump("package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
 bump("packaging/comonad-extension-pack/package.json", process.env.OLD_VERSION, process.env.NEW_VERSION);
 
-const main = JSON.parse(fs.readFileSync("packages/comonad/package.json", "utf8"));
-const local = JSON.parse(fs.readFileSync("packages/comonad-local/package.json", "utf8"));
+const main = JSON.parse(fs.readFileSync("apps/vscode/package.json", "utf8"));
+const local = JSON.parse(fs.readFileSync("apps/vscode-local/package.json", "utf8"));
 const root = JSON.parse(fs.readFileSync("package.json", "utf8"));
 const pack = JSON.parse(fs.readFileSync("packaging/comonad-extension-pack/package.json", "utf8"));
 if (main.version !== process.env.NEW_VERSION || local.version !== process.env.NEW_VERSION ||
@@ -268,12 +268,12 @@ node scripts/sync-vsix-version.mjs --check
 git diff --check || die "diff has whitespace errors"
 
 FILES=(
-	packages/comonad/package.json
-	packages/comonad-local/package.json
+	apps/vscode/package.json
+	apps/vscode-local/package.json
 	package.json
 	packaging/comonad-extension-pack/package.json
 	README.md
-	packages/comonad/README.md
+	apps/vscode/README.md
 	docs/index.md
 	docs/zh/index.md
 )

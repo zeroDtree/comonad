@@ -3,7 +3,10 @@ import typescriptEslint from "typescript-eslint";
 
 export default [{
     // Build output is not source: the plugin packages have a `dist` of their own beside their sources.
-    ignores: ["**/dist/**", "out/**", "node_modules/**", "packages/comonad-plugin-math/resources/math.js"],
+    ignores: [
+        "**/dist/**", "**/out/**", "**/node_modules/**", "ref-pkgs/**", ".migration/**",
+        "apps/vscode/packages/**", "{apps,packages,plugins}/*/resources/*.js",
+    ],
 }, {
     files: ["**/*.ts"],
 }, {

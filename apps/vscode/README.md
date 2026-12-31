@@ -1,6 +1,6 @@
 <div align="center">
 
-<a href="https://github.com/zeroDtree/comonad-vscode-extension"><img src="https://raw.githubusercontent.com/zeroDtree/comonad-vscode-extension/main/packages/comonad/resources/icon.png" width="112" alt="Comonad"></a>
+<a href="https://github.com/zeroDtree/comonad-vscode-extension"><img src="https://raw.githubusercontent.com/zeroDtree/comonad-vscode-extension/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/resources/icon.png" width="112" alt="Comonad"></a>
 
 # Comonad
 

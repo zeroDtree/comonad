@@ -1,8 +1,8 @@
 # 架构与开发
 
 Comonad 是一个 pnpm monorepo，包含两个 VS Code 扩展。workspace 扩展是一棵
-[Cordis](https://github.com/cordiverse/cordis) 插件树：`packages/comonad/src/app.ts` 负责组装，
-`packages/comonad/src/main.ts` 创建根上下文并挂载应用。停用时会 dispose 根 fiber，所有注册随所属
+[Cordis](https://github.com/cordiverse/cordis) 插件树：`apps/vscode/src/app.ts` 负责组装，
+`apps/vscode/src/main.ts` 创建根上下文并挂载应用。停用时会 dispose 根 fiber，所有注册随所属
 插件撤销。`comonad-local` 在本地 UI 扩展宿主运行，通过 `model.*` RPC 为 workspace 扩展提供本地模型。
 
 ```mermaid
@@ -37,8 +37,8 @@ flowchart TB
 ## 源码布局
 
 ```text
-packages/
-  comonad/          workspace 扩展：agent、工具、UI、session
+apps/
+  vscode/           workspace 扩展：agent、工具、UI、session
     src/
       main.ts       activate/deactivate
       app.ts        插件树
@@ -48,11 +48,13 @@ packages/
       tools/        工具插件
       ui/           聊天面板、participant、设置、视图、命令
       plugins/      配置/信任变化时重载目录与 MCP 的 watcher
-  comonad-local/    UI 扩展：本地 provider 设置、SecretStorage、本地 ModelHost、model.* RPC
+  vscode-local/     UI 扩展：本地 provider 设置、SecretStorage、本地 ModelHost、model.* RPC
+packages/
   protocol/         @comonad/protocol：版本化 model.* RPC 契约
   model-host/       @comonad/model-host：共享 catalog/runtime 适配层
   comonad-model/    @comonad/model：provider/protocol/runtime/transport
-  comonad-plugin-*  随 workspace 扩展发布的插件包
+plugins/
+  math/, pdf/       随 workspace 扩展发布的插件包
 ```
 
 ## 构建与测试
@@ -73,15 +75,15 @@ pnpm build                         # 全部 package
 checkout 不需要额外先跑 `pnpm build`。
 
 esbuild 把扩展打成单个 CJS 文件；测试包用同样方式构建，所以快速套件在无头 Cordis 上下文和假 Host
-（`packages/comonad/src/test/harness.ts`）上运行真实服务。测试覆盖策略门控、规则语法、图解析/编译/挂起、frontmatter、
+（`apps/vscode/src/test/harness.ts`）上运行真实服务。测试覆盖策略门控、规则语法、图解析/编译/挂起、frontmatter、
 路径防护、diff、会话持久化、日志以及 Cordis 内核本身。
 
 ## 插件包
 
 两个包作为插件随 bundle 发布：
 
-- `packages/comonad-plugin-math` —— KaTeX、样式与字体。
-- `packages/comonad-plugin-pdf` —— PDF 文本提取。
+- `plugins/math` —— KaTeX、样式与字体。
+- `plugins/pdf` —— PDF 文本提取。
 
 每个都通过 `pnpm --filter comonad build:plugins`（包含在 workspace 扩展构建中）构建为独立 bundle。
 插件按名字引用宿主共享词汇（`@comonad/*`），并以一个文件夹发布。
@@ -96,7 +98,7 @@ pnpm version:bump patch --notes "Add the new tool; fix the parser"
 pnpm release:publish
 ```
 
-`version:bump` 更新 `packages/comonad/package.json`、`packages/comonad-local/package.json`、根 package
+`version:bump` 更新 `apps/vscode/package.json`、`apps/vscode-local/package.json`、根 package
 和 extension pack，同步 README/docs 中的版本化 VSIX 名称，更新 `CHANGELOG.md`，并提交
 `release: x.y.z`。它要求这四个版本事先一致，并把它们一起推进，因此 workspace 扩展和它的本地宿主
 永远同版本。它不 build、不 tag、不 push。

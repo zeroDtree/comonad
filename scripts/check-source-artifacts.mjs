@@ -6,7 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const PACKAGES = join(ROOT, "packages");
+const roots = ["apps", "packages", "plugins"].map((name) => join(ROOT, name));
 function walk(dir, files = []) {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		const path = join(dir, entry.name);
@@ -19,13 +19,13 @@ function walk(dir, files = []) {
 	return files;
 }
 
-function sourceArtifacts() {
+function sourceArtifacts(root) {
 	const hits = [];
-	if (!existsSync(PACKAGES)) {
+	if (!existsSync(root)) {
 		return hits;
 	}
-	for (const name of readdirSync(PACKAGES)) {
-		const src = join(PACKAGES, name, "src");
+	for (const name of readdirSync(root)) {
+		const src = join(root, name, "src");
 		if (!existsSync(src) || !statSync(src).isDirectory()) {
 			continue;
 		}
@@ -52,26 +52,26 @@ function trackedBuildOutputs() {
 	const listed = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" });
 	const tracked = listed.split("\0").filter(Boolean);
 	return tracked.filter((file) => {
-		if (/^packages\/[^/]+\/resources\/[^/]+\.js(\.map)?$/.test(file)) {
+		if (/^(apps|packages|plugins)\/[^/]+\/resources\/[^/]+\.js(\.map)?$/.test(file)) {
 			return true;
 		}
-		if (file === "packages/comonad-plugin-math/resources/katex.min.css") {
+		if (file === "plugins/math/resources/katex.min.css") {
 			return true;
 		}
-		if (file.startsWith("packages/comonad-plugin-math/resources/fonts/")) {
+		if (file.startsWith("plugins/math/resources/fonts/")) {
 			return true;
 		}
-		if (/^packages\/[^/]+\/(dist|out)\//.test(file)) {
+		if (/^(apps|packages|plugins)\/[^/]+\/(dist|out)\//.test(file)) {
 			return true;
 		}
-		if (file.startsWith("packages/comonad/packages/")) {
+		if (file.startsWith("apps/vscode/packages/")) {
 			return true;
 		}
 		return false;
 	});
 }
 
-const sourceHits = sourceArtifacts();
+const sourceHits = roots.flatMap(sourceArtifacts);
 const trackedHits = trackedBuildOutputs();
 
 if (sourceHits.length === 0 && trackedHits.length === 0) {
@@ -80,7 +80,7 @@ if (sourceHits.length === 0 && trackedHits.length === 0) {
 }
 
 if (sourceHits.length > 0) {
-	console.error("error: compile output found under packages/*/src:");
+	console.error("error: compile output found under workspace src directories:");
 	for (const file of sourceHits) {
 		console.error(`  ${file}`);
 	}

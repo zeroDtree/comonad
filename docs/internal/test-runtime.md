@@ -6,19 +6,19 @@ so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one
 
 ## Pieces
 
-- `packages/comonad/src/lib/scratch.ts` gives every session a short private scratch tree outside the
+- `apps/vscode/src/lib/scratch.ts` gives every session a short private scratch tree outside the
   workspace (`/private/tmp/comonad-<hash>` on macOS, `/tmp/...` on Linux). The length matters: VS Code
   puts its instance socket below `user-data`, and a `sun_path` above 103 bytes fails with `EINVAL`.
-- `packages/comonad/src/services/broker.ts` listens on `<scratch>/.broker/broker.sock` (0700/0600).
+- `apps/vscode/src/services/broker.ts` listens on `<scratch>/.broker/broker.sock` (0700/0600).
   A token is bound to one session and one capability. Requests carry a tool name and arguments,
   never a profile.
-- `packages/comonad/src/lib/broker-protocol.ts` checks requests. The profile is the narrower of the
+- `apps/vscode/src/lib/broker-protocol.ts` checks requests. The profile is the narrower of the
   request and the outer capability. The broker can only tighten; a request wider than the outer
   sandbox is `BrokerCapabilityDenied`.
-- `packages/comonad/src/lib/broker-client.ts` is the nested side:
+- `apps/vscode/src/lib/broker-client.ts` is the nested side:
   `COMONAD_BROKER_SOCKET`/`TOKEN` in the environment makes `run_shell*` ask the host instead of
   calling `sandbox-exec`.
-- `scripts/broker-vscode` is a transparent launcher. `packages/comonad/.vscode-test.mjs` points
+- `scripts/broker-vscode` is a transparent launcher. `apps/vscode/.vscode-test.mjs` points
   `useInstallation` at it when a broker endpoint exists; the real VS Code is spawned by the broker
   with the scratch-write profile (install read-only, `ud`/`ext`/test copy writable).
 
@@ -27,7 +27,7 @@ so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one
 1. Copy the repository into `$COMONAD_SCRATCH/repo` (or a subdirectory); keep `node_modules` a
    read-only link to the host.
 2. Run `pnpm build:test-deps && pnpm --filter comonad test` from the copy.
-   `packages/comonad/.vscode-test.mjs` finds the host
+   `apps/vscode/.vscode-test.mjs` finds the host
    install through `COMONAD_WORKSPACE` (or `COMONAD_VSCODE_EXECUTABLE`), creates
    `$COMONAD_SCRATCH/ud` and `ext`, checks the socket path length, and points `useInstallation` at
    `scripts/broker-vscode`.

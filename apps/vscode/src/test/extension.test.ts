@@ -87,7 +87,7 @@ import { MAX_REFERENCES, asReferenceRequests, findSymbolRange, formatReference, 
 import { SKILL_REF_PATTERN, asReferenceLike, isSkillRef, type ReferenceLike } from '../lib/reference-format';
 import { renderPromptHtml } from '../lib/prompt-html';
 import { messageTime } from '../lib/message-time';
-import { fenceFor, inlineCode, selectsWholeBlock, wrapTex } from '../../../comonad-plugin-math/src/format';
+import { fenceFor, inlineCode, selectsWholeBlock, wrapTex } from 'comonad-plugin-math/format';
 import { asReferenceSpans } from '../lib/reference-spans';
 import { expandSkillMentions } from '../lib/skill-mentions';
 import { parseSkill, type Skill } from '../lib/skills';
@@ -3440,18 +3440,18 @@ suite('Comonad domain', () => {
 	});
 
 	test('the workspace extension and its local host share one version', () => {
-		// `out/test` → packages/comonad → packages → the monorepo root.
+		// `out/test` → apps/vscode → apps → the monorepo root.
 		const repo = join(__dirname, '..', '..', '..', '..');
 		const versionOf = (path: string): string =>
 			(JSON.parse(readFileSync(join(repo, path), 'utf8')) as { version: string }).version;
-		const version = versionOf('packages/comonad/package.json');
-		assert.strictEqual(versionOf('packages/comonad-local/package.json'), version, 'both extensions ship one version');
+		const version = versionOf('apps/vscode/package.json');
+		assert.strictEqual(versionOf('apps/vscode-local/package.json'), version, 'both extensions ship one version');
 		assert.strictEqual(versionOf('package.json'), version, 'the monorepo root follows');
 		assert.strictEqual(versionOf('packaging/comonad-extension-pack/package.json'), version, 'the extension pack follows');
 		const bump = readFileSync(join(repo, 'scripts', 'bump-version.sh'), 'utf8');
-		assert.ok(bump.includes('bump("packages/comonad-local/package.json"'), 'the release bump moves both extensions');
+		assert.ok(bump.includes('bump("apps/vscode-local/package.json"'), 'the release bump moves both extensions');
 		const publish = readFileSync(join(repo, 'scripts', 'auto_publish.sh'), 'utf8');
-		assert.ok(publish.includes('packages/comonad-local/package.json'), 'publishing validates the local manifest');
+		assert.ok(publish.includes('apps/vscode-local/package.json'), 'publishing validates the local manifest');
 	});
 
 	test('the manifest contributes the file review custom editor, not a webview panel', () => {
@@ -5509,8 +5509,8 @@ suite('Cordis kernel', () => {
 
 	test('a local provider edit reaches the workspace extension', () => {
 		const root = join(__dirname, '..', '..');
-		const local = join(root, '..', 'comonad-local');
-		const protocol = join(root, '..', 'protocol', 'src', 'commands.ts');
+		const local = join(root, '..', 'vscode-local');
+		const protocol = join(root, '..', '..', 'packages', 'protocol', 'src', 'commands.ts');
 		const notify = readFileSync(join(local, 'src', 'notify.ts'), 'utf8');
 		const panel = readFileSync(join(local, 'src', 'model-panel.ts'), 'utf8');
 		const extension = readFileSync(join(local, 'src', 'extension.ts'), 'utf8');
@@ -11827,11 +11827,25 @@ suite('Explicit references', () => {
 });
 
 suite('Markdown math plugin', () => {
+	test('workspace plugin sources cannot be installed under a short folder name', async () => {
+		const kernel = await createTestKernel();
+		try {
+			await kernel.ctx.plugin(pluginHost, { rows: [], plugins: {} });
+			for (const name of ['math', 'pdf']) {
+				const source = join(__dirname, '..', '..', '..', '..', 'plugins', name);
+				await assert.rejects(kernel.ctx.plugins.install(source, name), /Choose the built plugin/);
+				assert.ok(!existsSync(join(kernel.ctx.plugins.library, name)));
+			}
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
 	test('math is the bundled default and pdf stays opt-in', () => {
-		const math = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', 'comonad-plugin-math', 'package.json'), 'utf8')) as {
+		const math = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', 'plugins', 'math', 'package.json'), 'utf8')) as {
 			comonad?: { bundledDefault?: boolean };
 		};
-		const pdf = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', 'comonad-plugin-pdf', 'package.json'), 'utf8')) as {
+		const pdf = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', 'plugins', 'pdf', 'package.json'), 'utf8')) as {
 			comonad?: { bundledDefault?: boolean };
 		};
 		assert.strictEqual(math.comonad?.bundledDefault, true);
