@@ -84,15 +84,22 @@ export async function sendRpc(
 					: typeof response.error?.message !== 'string' || typeof response.error.code !== 'string')) {
 				throw new ModelError('protocol', `Invalid or mismatched response to ${method}`);
 			}
-			if (options.onLateStart && signal.aborted && response.ok) {
-				const id = (response.result as ModelStartResult | undefined)?.streamId;
-				if (typeof id === 'string' && id) {
-					options.onLateStart(id);
-				}
-			}
 			return response;
 		});
-		return await waitForSignal(pending, signal);
+		try {
+			return await waitForSignal(pending, signal);
+		} catch (error) {
+			if (signal.aborted && options.onLateStart) {
+				// Cover a response arriving either side of the cancellation microtask.
+				void pending.then((response) => {
+					const id = response.ok && (response.result as ModelStartResult | undefined)?.streamId;
+					if (typeof id === 'string' && id) {
+						options.onLateStart?.(id);
+					}
+				}).catch(() => undefined);
+			}
+			throw error;
+		}
 	} finally {
 		clearTimeout(timer);
 	}

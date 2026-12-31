@@ -442,7 +442,7 @@ suite('Comonad domain', () => {
 			assert.deepStrictEqual(await kernel.ctx.model.availableModels(), []);
 			assert.ok(kernel.ctx.model.setupChoices().length > 0, 'definitions remain as setup rows');
 			assert.strictEqual(kernel.ctx.model.describe('auto'), 'no model — add a provider');
-			assert.throws(
+			await assert.rejects(
 				() => kernel.ctx.model.chat({ model: 'auto', messages: [], tools: [], ctx: makeCtx('empty', 0, 'chat') }),
 				/No provider is configured/,
 			);

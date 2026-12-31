@@ -6,9 +6,10 @@ import {
 	costFor,
 	definitionIdOf,
 	parseModelRef,
-	type ChatOptions,
 	type ChatRequest,
 	type ChatResult,
+	type CompleteRequest,
+	type Disposable,
 	type InvocationContext,
 	type KeyProvider,
 	type ModelInfo,
@@ -25,6 +26,18 @@ import type {
 	ModelSetupChoiceWire,
 } from '@comonad/protocol';
 import { MODEL_DEFINITIONS, MODEL_PROTOCOLS, providerLabel } from './definitions';
+
+/** Catalog rows can cross a host boundary. URL credentials, queries and fragments stay here. */
+function displayEndpoint(base: string): string {
+	try {
+		const url = new URL(base);
+		return url.protocol === 'https:' || url.protocol === 'http:'
+			? url.origin + url.pathname.replace(/\/+$/, '')
+			: '';
+	} catch {
+		return '';
+	}
+}
 
 /** The ladder a menu may offer for one model, with the endpoint's own default when it names one. */
 function thinkingWire(view: {
@@ -50,83 +63,66 @@ export interface ModelHostOptions {
 	log?(line: string): void;
 }
 
-export interface CompleteCall {
-	model: string;
-	system: string;
-	prompt: string;
-	ctx: InvocationContext;
-	options?: ChatOptions;
-	timeoutMs?: number;
-	rejectReasoningOnly?: boolean;
-	onUsage?(usage: UsageRecord): void;
-}
+export type CompleteCall = CompleteRequest;
 
 export interface QuietCall extends CompleteCall {
 	maxTokens: number;
 	thinkingMaxTokens: number;
 }
 
-const DEFAULT_CONTEXT: InvocationContext = {
-	conversationId: 'model-host',
-	turnId: 'model-host:0',
-	requestId: 'model-host',
-	signal: AbortSignal.timeout(8_000),
-};
-
-/**
- * The portable half of the old Model service. Both the remote extension and
- * comonad-local instantiate this with their own settings, keys and transport.
- * It never reads VS Code state or SecretStorage.
- */
+/** Shared provider registry, catalog and inference policy for each physical model host. */
 export class ModelHost {
-	private readonly runtime: ModelRuntime;
-	private readonly definitions = new Map<string, ProviderDefinition>();
+	/** The same runtime serves host-specific operations such as key probes and wire previews. */
+	readonly runtime: ModelRuntime;
+	private readonly definitionMap = new Map<string, ProviderDefinition>();
 	private readonly labels = new Map<string, string>();
 	private readonly quietThinking = new Set<string>();
 
 	constructor(private readonly options: ModelHostOptions) {
-		const definitions = options.definitions ?? MODEL_DEFINITIONS;
-		const protocols = options.protocols ?? MODEL_PROTOCOLS;
-		for (const definition of definitions) {
-			this.definitions.set(definition.id, definition);
-		}
 		this.runtime = new ModelRuntime({
 			transport: options.transport ?? new HttpTransport(),
 			keys: options.keys,
 			entries: options.entries,
 			log: (line) => this.options.log?.(line),
 		});
-		for (const protocol of protocols) {
+		for (const protocol of options.protocols ?? MODEL_PROTOCOLS) {
 			this.runtime.registerProtocol(protocol);
 		}
-		for (const definition of definitions) {
-			this.runtime.registerDefinition(definition);
+		for (const definition of options.definitions ?? MODEL_DEFINITIONS) {
+			this.registerDefinition(definition);
 		}
+	}
+
+	registerDefinition(definition: ProviderDefinition): Disposable {
+		const registered = this.runtime.registerDefinition(definition);
+		this.definitionMap.set(definition.id, definition);
+		return {
+			dispose: () => {
+				if (this.definitionMap.get(definition.id) === definition) {
+					this.definitionMap.delete(definition.id);
+					registered.dispose();
+				}
+			},
+		};
+	}
+
+	definitions(): ProviderDefinition[] {
+		return [...this.definitionMap.values()];
 	}
 
 	private ensureProvider(): void {
 		if (!this.options.entries().length) {
-			throw new ModelError('invalid_request', 'No provider is configured — open Comonad Local model settings.');
+			throw new ModelError('invalid_request', 'No provider is configured. Add a provider in model settings.');
 		}
 	}
 
 	async catalog(options: { refresh?: boolean } = {}): Promise<ModelCatalogResult> {
+		this.ensureProvider();
 		const choices = await this.availableModels(options);
 		const profiles = this.profiles();
 		for (const choice of choices) {
 			try {
-				const preview = this.preview(choice.id);
-				const info = preview.wire.models.get(preview.model);
-				profiles[choice.id] = {
-					providerId: preview.entry.id,
-					providerLabel: providerLabel(definitionIdOf(preview.entry)),
-					base: preview.entry.base,
-					model: preview.model,
-					...(info ? { info } : {}),
-					...(typeof preview.wire.options.maxTokens === 'number' ? { maxTokens: preview.wire.options.maxTokens } : {}),
-					thinking: thinkingWire(this.runtime.thinkingFor({ providerId: preview.entry.id, model: preview.model }, 'auto')),
-					needsKey: choice.needsKey,
-				};
+				profiles[choice.id] = this.profile(choice.id, choice.needsKey);
 			} catch {
 				// A row whose provider cannot preview still remains visible with its basic fields.
 			}
@@ -139,12 +135,7 @@ export class ModelHost {
 	}
 
 	async availableModels(options: { refresh?: boolean } = {}): Promise<ModelChoiceWire[]> {
-		this.ensureProvider();
 		const entries = this.options.entries();
-		const first = entries[0];
-		if (!first) {
-			return [];
-		}
 		const counts = new Map<string, number>();
 		for (const entry of entries) {
 			const key = definitionIdOf(entry);
@@ -158,11 +149,15 @@ export class ModelHost {
 			try {
 				resolved = await this.runtime.resolveCall({ providerId: entry.id }, ctx);
 			} catch {
+				this.options.log?.(`model resolution of ${entry.id} failed`);
 				continue;
 			}
 			const hasKey = resolved.provider.keySource !== 'none';
-			const where = hasKey ? '' : ' · no key';
+			const where = hasKey ? ''
+				: resolved.provider.keyEnvNames.length ? ` · no key — set ${resolved.provider.keyEnvNames.join(' or ')}`
+					: ' · no key — configure a provider key';
 			const hint = (counts.get(definitionIdOf(entry)) ?? 0) > 1 ? `${entry.id} · ` : '';
+			const endpoint = displayEndpoint(entry.base);
 			let listed: ModelInfo[] = [];
 			let failed = false;
 			try {
@@ -172,6 +167,7 @@ export class ModelHost {
 				listed = await this.runtime.listModels(entry.id, ctx);
 			} catch {
 				failed = true;
+				this.options.log?.(`model list of ${entry.id} failed`);
 			}
 			const models = listed.length ? listed : this.catalogModels(entry);
 			for (const info of models) {
@@ -188,7 +184,7 @@ export class ModelHost {
 					id: ref,
 					label,
 					modelId: info.id,
-					description: `${hint}${info.id} · ${entry.base}${failed ? ' · models not listed' : ''}${where}`,
+					description: `${hint}${info.id} · ${endpoint}${failed ? ' · models not listed' : ''}${where}`,
 					needsKey: !hasKey,
 					definitionId: definitionIdOf(entry),
 					providerLabel: providerLabel(definitionIdOf(entry)),
@@ -203,14 +199,14 @@ export class ModelHost {
 	setupChoices(): ModelSetupChoiceWire[] {
 		const configured = this.options.entries();
 		const rows: ModelSetupChoiceWire[] = [];
-		for (const definition of this.definitions.values()) {
+		for (const definition of this.definitionMap.values()) {
 			if (definition.id === 'custom') {
 				continue;
 			}
 			if (configured.some((entry) => definitionIdOf(entry) === definition.id)) {
 				continue;
 			}
-			const base = definition.baseURL?.trim();
+			const base = displayEndpoint(definition.baseURL ?? '');
 			if (!base) {
 				continue;
 			}
@@ -239,49 +235,48 @@ export class ModelHost {
 		return rows;
 	}
 
+	private profile(ref: string, needsKey: boolean): ModelProfileWire {
+		const { entry, model, wire, wireKey } = this.preview(ref);
+		const info = this.runtime.modelInfo(entry, model);
+		return {
+			providerId: entry.id,
+			providerLabel: providerLabel(definitionIdOf(entry)),
+			base: displayEndpoint(entry.base),
+			model,
+			...(info ? { info } : {}),
+			...(typeof wire.options.maxTokens === 'number' ? { maxTokens: wire.options.maxTokens } : {}),
+			thinking: thinkingWire(this.runtime.thinkingFor({ providerId: entry.id, model }, 'auto')),
+			needsKey,
+			family: wireKey,
+		};
+	}
+
 	profiles(): Record<string, ModelProfileWire> {
 		const profiles: Record<string, ModelProfileWire> = {};
 		for (const entry of this.options.entries()) {
-			let preview;
 			try {
-				preview = this.runtime.previewCall({ providerId: entry.id });
+				const profile = this.profile(entry.id, false);
+				profiles[`${entry.id}:${profile.model}`] = profile;
 			} catch {
 				continue;
 			}
-			const info = this.runtime.modelInfo(entry, preview.model) ?? preview.wire.models.get(preview.model);
-			const profile: ModelProfileWire = {
-				providerId: entry.id,
-				providerLabel: providerLabel(definitionIdOf(entry)),
-				base: entry.base,
-				model: preview.model,
-				...(info ? { info } : {}),
-				...(typeof preview.wire.options.maxTokens === 'number' ? { maxTokens: preview.wire.options.maxTokens } : {}),
-				thinking: thinkingWire(this.runtime.thinkingFor({ providerId: entry.id, model: preview.model }, 'auto')),
-				needsKey: false,
-				family: preview.wireKey,
-			};
-			profiles[`${entry.id}:${preview.model}`] = profile;
 		}
 		return profiles;
 	}
 
-	chat(request: ChatRequest): Promise<ChatResult> {
+	async chat(request: ChatRequest): Promise<ChatResult> {
 		this.ensureProvider();
 		return this.runtime.chat(request);
 	}
 
-	complete(call: CompleteCall): Promise<string> {
+	async stream(request: ChatRequest): Promise<ChatResult> {
 		this.ensureProvider();
-		return this.runtime.complete({
-			model: call.model,
-			system: call.system,
-			prompt: call.prompt,
-			ctx: call.ctx,
-			options: call.options,
-			timeoutMs: call.timeoutMs,
-			rejectReasoningOnly: call.rejectReasoningOnly,
-			onUsage: call.onUsage,
-		});
+		return this.runtime.stream(request);
+	}
+
+	async complete(call: CompleteCall): Promise<string> {
+		this.ensureProvider();
+		return this.runtime.complete(call);
 	}
 
 	async completeQuiet(call: QuietCall): Promise<string> {
@@ -290,7 +285,7 @@ export class ModelHost {
 		const ref = `${entry.id}:${model}`;
 		const declared = typeof wire.options.thinkingOff === 'string' ? wire.options.thinkingOff : '';
 		const key = `${ref}|${declared}|${wire.baseURL}`;
-		const ceiling = this.modelInfo(call.model)?.maxOutput ?? call.thinkingMaxTokens;
+		const ceiling = this.runtime.modelInfo(entry, model)?.maxOutput ?? call.thinkingMaxTokens;
 		const escalated = Math.max(call.maxTokens, Math.min(call.thinkingMaxTokens, ceiling));
 		const attempt = (effort: string, maxTokens: number): Promise<string> =>
 			this.complete({
@@ -319,11 +314,13 @@ export class ModelHost {
 		}
 	}
 
+	/** Soft routing may use a different model host. The caller supplies that completion path. */
 	async choose(
 		model: string,
 		request: { instruct: string; choices: { id: string; description: string }[] },
 		ctx: InvocationContext,
 		onUsage?: (usage: UsageRecord) => void,
+		complete: (call: CompleteCall) => Promise<string> = (call) => this.complete(call),
 	): Promise<string> {
 		const ids = request.choices.map((choice) => choice.id);
 		const system = [
@@ -333,7 +330,7 @@ export class ModelHost {
 		].join('\n');
 		for (let attempt = 0; attempt < 2; attempt += 1) {
 			try {
-				const text = await this.complete({ model, system, prompt: 'Choose the next node.', ctx, onUsage });
+				const text = await complete({ model, system, prompt: 'Choose the next node.', ctx, onUsage });
 				const match = text.match(/\{[\s\S]*?\}/);
 				if (match) {
 					const parsed = JSON.parse(match[0]) as { id?: string };
@@ -343,7 +340,10 @@ export class ModelHost {
 				}
 			} catch (error) {
 				ctx.signal.throwIfAborted();
-				this.options.log?.(`choose failed: ${error instanceof Error ? error.message : String(error)}`);
+				if (error instanceof ModelError && error.outcome) {
+					throw error;
+				}
+				this.options.log?.('Model choice unavailable. Using the first option.');
 				break;
 			}
 			ctx.signal.throwIfAborted();
@@ -413,8 +413,8 @@ export class ModelHost {
 		return this.runtime.previewCall(parseModelRef(ref));
 	}
 
-	private catalogModels(entry: ProviderEntry, includeDeclared = true): ModelInfo[] {
-		const definition = this.definitions.get(definitionIdOf(entry));
+	catalogModels(entry: ProviderEntry, includeDeclared = true): ModelInfo[] {
+		const definition = this.definitionMap.get(definitionIdOf(entry));
 		const models = (definition?.modelCatalog ?? []).map((model) => ({ ...model }));
 		if (includeDeclared && entry.model && !models.some((model) => model.id === entry.model)) {
 			models.push({ id: entry.model });
@@ -424,7 +424,8 @@ export class ModelHost {
 
 	private ctxOf(requestId: string): InvocationContext {
 		return {
-			...DEFAULT_CONTEXT,
+			conversationId: 'model-host',
+			turnId: 'model-host:0',
 			requestId,
 			signal: AbortSignal.timeout(8_000),
 		};

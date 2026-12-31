@@ -20,6 +20,7 @@ import {
 	PROTOCOL_VERSION,
 	type HelloResult,
 	type ModelChunkParams,
+	type ModelChoiceWire,
 	type ModelStartParams,
 	type RpcErrorCode,
 	type RpcRequest,
@@ -190,6 +191,233 @@ test('headless mode keeps runtime models and rejects an explicitly local ref', a
 	assert.equal(ctx.model.localStatus().catalogError, undefined);
 });
 
+test('unmounting the model service aborts a pending Auto turn without starting a runtime request', async (t) => {
+	let catalogSignal: AbortSignal | undefined;
+	const { transport } = endpoint((request, signal) => {
+		if (request.method === 'model.catalog') {
+			catalogSignal = signal;
+			return new Promise<never>(() => {});
+		}
+	});
+	const ctx = await setup(t, transport);
+	const fake = makeFakeProtocol();
+	ctx.model.registerProtocol(fake.definition);
+	const pending = ctx.model.chat({ ...chat(), model: 'auto' });
+	const rejected = assert.rejects(pending, (error) => error instanceof ModelError && error.code === 'aborted');
+	await nextTick();
+	const [model] = ctx.registry.get(modelPlugin)!.fibers;
+	await model.dispose();
+	await rejected;
+	assert.equal(catalogSignal?.aborted, true);
+	assert.equal(fake.calls.length, 0);
+});
+
+test('host routes cover streams, chats, completions and a first Auto turn while discovery is pending', async (t) => {
+	let release!: () => void;
+	const choice = (id: string, needsKey: boolean): ModelChoiceWire => ({
+		id: `fake:${id}`, label: id, definitionId: 'fake', providerLabel: 'Fake', description: id, needsKey,
+	});
+	const { transport, seen } = endpoint((request) => {
+		if (request.method === 'model.catalog') {
+			return new Promise<RpcResponse>((resolve) => {
+				release = () => resolve(ok(request, { ...catalog, choices: [choice('first', true), choice('second', false)] }));
+			});
+		}
+	});
+	const ctx = await setup(t, transport);
+	const fake = makeFakeProtocol();
+	ctx.model.registerProtocol(fake.definition);
+	assert.deepEqual(ctx.model.resolveRoute('local/fake:vendor/model'), { hostId: 'test-host', model: 'local/fake:vendor/model' });
+	assert.deepEqual(ctx.model.resolveRoute('remote/fake:vendor/model'), { hostId: 'runtime', model: 'fake:vendor/model' });
+	assert.deepEqual(ctx.model.resolveRoute('fake'), { hostId: 'runtime', model: 'fake' });
+	const first = ctx.model.chat({ ...chat(), model: 'auto' });
+	const controller = new AbortController();
+	const cancelled = ctx.model.chat({ ...chat(controller.signal), model: 'auto' });
+	controller.abort();
+	await assert.rejects(cancelled, (error) => error instanceof ModelError && error.code === 'aborted');
+	await nextTick();
+	assert.equal(fake.calls.length, 0);
+	release();
+	assert.deepEqual(await first, result);
+	assert.deepEqual(ctx.model.resolveRoute('auto'), { hostId: 'test-host', model: 'local/fake:second' });
+	assert.equal(await ctx.model.resolveKey('local/fake:second'), '');
+	assert.equal(await ctx.model.resolveKey('auto'), '');
+	assert.deepEqual(await ctx.model.stream(chat()), result);
+	assert.equal(await ctx.model.complete(complete()), 'hello');
+	assert.equal(await ctx.model.completeQuiet({ ...complete(), maxTokens: 50, thinkingMaxTokens: 100 }), 'hello');
+	assert.deepEqual(seen.filter((request) => request.method === 'model.start').map((request) => (request.params as ModelStartParams).model),
+		['local/fake:second', 'local/fake:vendor/model']);
+	assert.equal(fake.calls.length, 0);
+	await ctx.model.stream({ ...chat(), model: 'remote/auto' });
+	await ctx.model.chat({ ...chat(), model: 'fake:vendor/model' });
+	await ctx.model.complete({ ...complete(), model: 'remote/fake' });
+	await ctx.model.completeQuiet({ ...complete(), model: 'remote/fake:quiet', maxTokens: 50, thinkingMaxTokens: 100 });
+	assert.deepEqual(fake.calls.map((call) => call.model), ['fake-small', 'vendor/model', 'fake-small', 'quiet']);
+});
+
+test('a bare local provider uses its default metadata and the catalog recovers after an explicit reconnect', async (t) => {
+	const choice = (model: string, preferred: boolean) => ({
+		id: `fake:${model}`, label: model, modelId: model, definitionId: 'fake', providerLabel: 'Fake',
+		description: model, needsKey: false, default: preferred,
+	});
+	let offline = false;
+	const { transport } = endpoint((request) => {
+		if (offline) {
+			throw new Error('Disconnected');
+		}
+		if (request.method === 'model.catalog') {
+			return ok(request, {
+				choices: [choice('small', false), choice('large', true)], setup: [],
+				profiles: { 'fake:large': { model: 'large', maxTokens: 4_000, info: { id: 'large', contextWindow: 32_000 } } },
+			});
+		}
+	});
+	const ctx = await setup(t, transport, { reconnectWaitMs: 0 });
+	ctx.model.registerProtocol(makeFakeProtocol().definition);
+	await ctx.model.availableModels();
+	assert.equal(ctx.model.modelName('local/fake'), 'large');
+	assert.equal(ctx.model.maxTokensFor('local/fake'), 4_000);
+	assert.equal(await ctx.model.keyReady('local/fake'), true);
+	assert.equal(ctx.model.providerFor('local/fake'), undefined);
+	assert.equal(ctx.model.known('remote/auto'), true);
+	assert.equal(ctx.model.known('local/auto'), true);
+	assert.equal(ctx.model.resolveRoute('local/fake').model, 'local/fake');
+	offline = true;
+	await assert.rejects(ctx.model.chat(chat()), paused('unknown'));
+	assert.equal(ctx.model.localStatus().stale, true);
+	assert.equal(ctx.model.known('local/fake:large'), true);
+	offline = false;
+	assert.equal(await ctx.model.reconnectLocalHost(), true);
+	assert.equal(ctx.model.localStatus().stale, false);
+	assert.equal(ctx.model.localStatus().catalogError, undefined);
+});
+
+test('soft routing delegates to the selected host and propagates an ambiguous failure', async (t) => {
+	let dropped = false;
+	const { transport, methods } = endpoint((request) => {
+		if (request.method === 'model.complete') {
+			return dropped ? failed(request, 'timeout') : ok(request, { text: '{"id":"b"}' });
+		}
+	});
+	const ctx = await setup(t, transport);
+	const choose = () => ctx.model.choose('local/fake', {
+		instruct: 'Choose', choices: [{ id: 'a', description: 'first' }, { id: 'b', description: 'second' }],
+	}, makeCtx('session', 3, 'soft-route'));
+	assert.equal(await choose(), 'b');
+	dropped = true;
+	await assert.rejects(choose(), paused('unknown', 'timeout'));
+	assert.equal(methods().filter((method) => method === 'model.complete').length, 2);
+});
+
+test('only a configured runtime fallback can replace an unavailable bridge before dispatch', async (t) => {
+	for (const configured of [false, true]) {
+		const { transport, methods } = endpoint();
+		transport.available = () => false;
+		const ctx = await setup(t, transport, configured ? { fallbackModel: 'remote/fake:backup' } : {});
+		const fake = makeFakeProtocol();
+		ctx.model.registerProtocol(fake.definition);
+		const events: RuntimeStreamEvent[] = [];
+		const pending = ctx.model.chat({ ...chat(), onEvent: (event) => events.push(event) });
+		if (configured) {
+			assert.equal((await pending).message.content, 'ok');
+			assert.equal(events[0]?.type, 'notice');
+			assert.match(JSON.stringify(events[0]), /fallback/);
+			assert.equal(await ctx.model.complete(complete()), 'ok');
+			assert.deepEqual(fake.calls.map((call) => call.model), ['backup', 'backup']);
+		} else {
+			await assert.rejects(pending, paused('not-sent'));
+			assert.equal(fake.calls.length, 0);
+		}
+		assert.deepEqual(methods(), []);
+	}
+	assert.throws(() => new ModelBridgeClient(endpoint().transport, { fallbackModel: 'local/fake' }), /runtime provider/);
+	assert.throws(() => new ModelBridgeClient(endpoint().transport, { fallbackModel: 'auto' }), /runtime provider/);
+	assert.throws(() => new ModelBridgeClient({ ...endpoint().transport, hostId: 'runtime' }), /hostId/);
+});
+
+test('an explicit fallback cannot replay an ambiguous completion, stream or timeout', async (t) => {
+	for (const lost of ['model.complete', 'model.completeQuiet', 'model.start', 'model.next']) {
+		const { transport, methods } = endpoint((request) => {
+			if (request.method === lost) {
+				return failed(request, 'timeout');
+			}
+		});
+		const ctx = await setup(t, transport, { fallbackModel: 'fake:backup' });
+		const fake = makeFakeProtocol();
+		ctx.model.registerProtocol(fake.definition);
+		const pending = lost === 'model.complete' ? ctx.model.complete(complete())
+			: lost === 'model.completeQuiet' ? ctx.model.completeQuiet({ ...complete(), maxTokens: 100, thinkingMaxTokens: 200 })
+				: ctx.model.chat(chat());
+		await assert.rejects(pending, paused('unknown', 'timeout'));
+		assert.equal(fake.calls.length, 0);
+		assert.equal(methods().filter((method) => method === lost).length, 1);
+	}
+});
+
+test('shared catalog uses merged endpoint facts and excludes URL credentials and secrets', async () => {
+	const fake = makeFakeProtocol({ listModels: async () => [{ id: 'fake-small', maxOutput: 2_000 }] });
+	const entry = makeFakeEntry({
+		base: 'https://account:credential@fake.example/v1?token=query-secret#private',
+		models: { 'fake-small': { maxOutput: 3_000 } },
+	});
+	const host = new ModelHost({
+		entries: () => [entry],
+		keys: { keyFor: async () => 'secret-key', env: () => undefined },
+		definitions: [],
+		protocols: [fake.definition],
+	});
+	const registration = host.registerDefinition(makeFakeProvider());
+	assert.equal(host.definitions().length, 1);
+	const catalog = await host.catalog();
+	assert.equal(catalog.profiles['fake:fake-small']?.info?.maxOutput, 3_000);
+	assert.equal(catalog.profiles['fake:fake-small']?.family, 'chat-completions');
+	assert.equal(catalog.profiles['fake:fake-small']?.base, 'https://fake.example/v1');
+	assert.doesNotMatch(JSON.stringify(catalog), /account|credential|query-secret|secret-key|private/);
+	registration.dispose();
+	assert.deepEqual(host.definitions(), []);
+	assert.deepEqual(await host.availableModels(), []);
+});
+
+test('an unconfigured host keeps the v3 catalog refusal and rejects model calls asynchronously', async () => {
+	const entries = [makeFakeEntry()];
+	const host = new ModelHost({
+		entries: () => entries,
+		keys: { keyFor: async () => 'test-only', env: () => undefined },
+		definitions: [makeFakeProvider()],
+		protocols: [makeFakeProtocol().definition],
+	});
+	assert.ok((await host.catalog()).choices.length);
+	entries.length = 0;
+	assert.deepEqual(await host.availableModels(), []);
+	await assert.rejects(host.catalog({ refresh: true }), /No provider/);
+	await assert.rejects(host.chat(chat()), /No provider/);
+	await assert.rejects(host.stream(chat()), /No provider/);
+	await assert.rejects(host.complete(complete()), /No provider/);
+});
+
+test('the menu preserves endpoint identity, key hints, defaults and labels from the shared catalog', async (t) => {
+	const ctx = await setup(t);
+	const providers = {
+		one: makeFakeEntry({ id: 'one', base: 'https://a.example', keyEnv: 'KEY_A' }),
+		two: makeFakeEntry({ id: 'two', base: 'https://a.example/', keyEnv: 'KEY_B' }),
+		three: makeFakeEntry({ id: 'three', base: 'https://b.example', keyEnv: 'KEY_C' }),
+	};
+	t.mock.method(ctx.settings, 'get', () => ({ providers }));
+	t.mock.method(ctx.host, 'secret', async () => undefined);
+	t.mock.method(ctx.host, 'env', (name: string) => name === 'KEY_B' ? 'test-only' : undefined);
+	ctx.model.registerProtocol(makeFakeProtocol({
+		listModels: async () => [{ id: 'fake-small', label: 'Small' }],
+	}).definition);
+	const choices = await ctx.model.availableModels();
+	assert.deepEqual(choices.map((row) => row.id), ['two:fake-small', 'three:fake-small', 'auto']);
+	assert.equal(choices[0]?.default, true);
+	assert.equal(choices[0]?.needsKey, false);
+	assert.equal(choices[0]?.scope, 'remote');
+	assert.match(choices[1]!.description, /no key — set KEY_C/);
+	assert.equal(ctx.model.describe('two:fake-small'), 'Small');
+	assert.ok(ctx.model.setupChoices().every((row) => row.providerId !== 'fake'));
+});
+
 test('a forgotten lease is re-helloed and the refused call is retried just once', async (t) => {
 	let refused = false;
 	const { transport, methods } = endpoint((request) => {
@@ -295,6 +523,39 @@ test('one cancelled waiter does not abort discovery for another caller', async (
 	release();
 	assert.deepEqual(await second, catalog);
 	assert.deepEqual(methods(), ['bridge.hello', 'model.catalog']);
+});
+
+test('disposing a pending handshake never revives a closed client', async () => {
+	let release!: () => void;
+	const { transport, methods } = endpoint((request) => {
+		if (request.method === 'bridge.hello') {
+			return new Promise<RpcResponse>((resolve) => {
+				release = () => resolve(hello(request));
+			});
+		}
+	});
+	const client = new ModelBridgeClient(transport);
+	const pending = client.ensureReady();
+	await client.dispose();
+	release();
+	assert.equal(await pending, false);
+	assert.equal(client.active, false);
+	assert.equal(client.status().state, 'idle');
+	assert.deepEqual(methods(), ['bridge.hello', 'bridge.close']);
+});
+
+test('a refused completion can re-establish its lease once without cancelling the later attempt', async (t) => {
+	let refused = false;
+	const { transport, methods } = endpoint((request) => {
+		if (request.method === 'model.complete' && !refused) {
+			refused = true;
+			return failed(request, 'connection_closed');
+		}
+	});
+	const client = new ModelBridgeClient(transport);
+	t.after(() => client.dispose());
+	assert.equal(await client.complete(complete()), 'hello');
+	assert.deepEqual(methods(), ['bridge.hello', 'model.complete', 'bridge.hello', 'model.complete']);
 });
 
 test('a lost stream or a missing start acknowledgement never causes a second model request', async (t) => {
@@ -409,6 +670,43 @@ test('a lost completion response times out and cancels without replay', async (t
 	assert.equal(client.status().state, 'degraded');
 	assert.ok(signal?.aborted);
 	assert.deepEqual(methods(), ['bridge.hello', 'model.complete', 'model.cancel']);
+});
+
+test('a duplicate in-flight completion id cannot replace or cancel the original request', async (t) => {
+	let release!: () => void;
+	const { transport, methods } = endpoint((request) => {
+		if (request.method === 'model.complete') {
+			return new Promise<RpcResponse>((resolve) => {
+				release = () => resolve(ok(request, { text: 'only once' }));
+			});
+		}
+	});
+	const client = new ModelBridgeClient(transport);
+	t.after(() => client.dispose());
+	const call = complete();
+	const first = client.complete(call);
+	await nextTick();
+	await assert.rejects(client.complete(call), /already running/);
+	release();
+	assert.equal(await first, 'only once');
+	assert.deepEqual(methods(), ['bridge.hello', 'model.complete']);
+});
+
+test('invalid usage and stream envelopes cannot influence accounting or trigger automatic fallback', async (t) => {
+	const { transport } = endpoint((request) => {
+		if (request.method === 'model.complete') {
+			return ok(request, { text: 'untrusted', usage: [{ input: -1, output: 4 }] });
+		}
+		if (request.method === 'model.next') {
+			return ok(request, { events: [], done: true, result: { usage: { input: 10, output: 20 } } });
+		}
+	});
+	const client = new ModelBridgeClient(transport);
+	t.after(() => client.dispose());
+	let counted = false;
+	await assert.rejects(client.complete({ ...complete(), onUsage: () => { counted = true; } }), paused('unknown', 'protocol'));
+	assert.equal(counted, false);
+	await assert.rejects(client.chat(chat()), paused('unknown', 'protocol'));
 });
 
 test('a completion transmits data only and accepts usage reports from capable v3 hosts', async (t) => {
