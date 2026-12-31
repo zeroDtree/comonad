@@ -678,7 +678,9 @@
     "check-types": "tsc --noEmit && tsc --noEmit --project src/webview/tsconfig.json && tsc --noEmit --project src/webview/tsconfig.guest.json",
     "lint": "eslint --max-warnings=0 src",
     "test": "vscode-test",
+    "pretest:pair": "npm run pretest && pnpm --filter comonad-local run build",
     "test:pair": "vscode-test --config vscode-test.pair.mjs",
+    "pretest:broker": "npm run pretest",
     "test:broker": "vscode-test --grep \"Sandbox broker\"",
     "watch:plugins": "pnpm --parallel --fail-if-no-match --filter '../../plugins/*' run watch"
   },

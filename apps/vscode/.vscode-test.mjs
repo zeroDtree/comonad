@@ -25,7 +25,11 @@ mkdirSync(userData, { recursive: true, mode: 0o700 });
 mkdirSync(extensions, { recursive: true, mode: 0o700 });
 
 const home = mkdtempSync(join(runRoot, 'home-'));
-process.on('exit', () => rmSync(home, { recursive: true, force: true }));
+// The broker owns its scratch and inspects the editor logs after a nested run.
+// A standalone run owns the whole profile, including the extensions directory.
+process.once('exit', () => {
+	rmSync(scratch ? home : runRoot, { recursive: true, force: true, maxRetries: 3 });
+});
 
 const socketPath = join(userData, '1.14-main.sock');
 if (Buffer.byteLength(socketPath, 'utf8') > 103) {
@@ -100,6 +104,8 @@ export default defineConfig({
 	// The suite runs inside a real VS Code extension host: mocha's 2s unit-test default is not a
 	// budget anything here can meet on a shared runner. `slow` keeps a 1s+ test visible in the log.
 	mocha: {
+		failZero: true,
+		forbidOnly: true,
 		timeout: 10_000,
 		slow: 1_000,
 	},
