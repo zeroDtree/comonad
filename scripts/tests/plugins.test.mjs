@@ -52,6 +52,7 @@ test('malformed capabilities and copy destinations are rejected at the manifest'
 	const { root, plugin } = fixture(t);
 	for (const invalid of [
 		{ requires: 'chatWebview' },
+		{ localGlobals: ['not.an.identifier'] },
 		{ bundledDefault: 'true' },
 		{ webview: { entry: 'src/browser.ts', outfile: 'resources/../../outside.js' } },
 		{ copy: [{ from: 'node_modules/a', to: 'resources/../src/index.ts' }] },

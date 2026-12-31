@@ -13,6 +13,7 @@
 	"comonad": {
 		"plugin": true,
 		"requires": ["references"],
+		"localGlobals": ["navigator", "DOMMatrix", "pdfjsWorker", "pdfjsLib", "_pdfjsTestingUtils"],
 		"label": "PDF documents"
 	},
 	"files": [

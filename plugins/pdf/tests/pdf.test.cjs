@@ -28,7 +28,27 @@ test('PDF detection uses the header instead of trusting the filename', () => {
 	assert.equal(pdfResolver.claim({ head: Buffer.from('plain text'), path: 'file.pdf' }), false);
 });
 
-test('the built resolver extracts only requested pages from a real two-page PDF', async () => {
+test('cancelled PDF requests do not read or store documents', async () => {
+	const signal = AbortSignal.abort();
+	await assert.rejects(pdfResolver.resolve({ signal }), { name: 'AbortError' });
+});
+
+test('the built resolver extracts requested pages without changing extension host globals', async (t) => {
+	const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+	t.after(() => {
+		if (original) {
+			Object.defineProperty(globalThis, 'navigator', original);
+		} else {
+			delete globalThis.navigator;
+		}
+	});
+	Object.defineProperty(globalThis, 'navigator', {
+		configurable: true,
+		get() { throw new Error('navigator is unavailable in the extension host'); },
+	});
+	const globals = ['navigator', 'DOMMatrix', 'pdfjsWorker', 'pdfjsLib', '_pdfjsTestingUtils'];
+	const descriptors = () => globals.map(name => Object.getOwnPropertyDescriptor(globalThis, name));
+	const before = descriptors();
 	const bytes = new Uint8Array(pdfOf(['First page', 'Second page']));
 	const [document] = await pdfResolver.resolve({
 		displayPath: 'sample.pdf',
@@ -41,11 +61,28 @@ test('the built resolver extracts only requested pages from a real two-page PDF'
 			return { id: 'stored' };
 		},
 	});
+	assert.deepEqual(descriptors(), before);
 	assert.equal(document.id, 'stored');
 	assert.equal(document.pageCount, 2);
 	assert.deepEqual(document.pages, { start: 2, end: 2, unit: 'page' });
 	assert.match(document.text, /Second page/);
 	assert.doesNotMatch(document.text, /First page/);
+});
+
+test('a parse timeout tears down loading and the next parse succeeds', async (t) => {
+	const input = {
+		displayPath: 'sample.pdf',
+		reference: {},
+		readBytes: async () => new Uint8Array(pdfOf(['First page'])),
+		limits: { maxDocumentBytes: 65536, maxDocumentPages: 5 },
+		signal: new AbortController().signal,
+		store: async () => ({ id: 'stored' }),
+	};
+	const timer = t.mock.method(require('node:timers/promises'), 'setTimeout', async () => {});
+	await assert.rejects(pdfResolver.resolve(input), /PDF parsing timed out/);
+	timer.mock.restore();
+	const [document] = await pdfResolver.resolve(input);
+	assert.match(document.text, /First page/);
 });
 
 function pdfOf(pages) {

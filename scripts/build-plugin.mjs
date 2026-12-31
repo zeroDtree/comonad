@@ -9,7 +9,7 @@ const target = pluginAt(process.cwd());
 const { dir, manifest, entry, outfile } = target;
 const esbuild = createRequire(join(dir, 'package.json'))('esbuild');
 const watch = process.argv.includes('--watch');
-const { webview, copy = [] } = manifest.comonad;
+const { webview, copy = [], localGlobals = [] } = manifest.comonad;
 const options = {
 	absWorkingDir: dir,
 	bundle: true,
@@ -34,6 +34,13 @@ const bundles = [{
 	format: 'cjs',
 	platform: 'node',
 	external: ['cordis', 'schemastery', 'vscode'],
+	// Libraries such as PDF.js install browser globals. Keep their shims inside this
+	// bundle so they never mutate the extension host or collide with another plugin.
+	banner: localGlobals.length ? { js: '"use strict"; var pluginGlobals = Object.create(null);' } : undefined,
+	define: Object.fromEntries(localGlobals.flatMap(key => [
+		[key, `pluginGlobals.${key}`],
+		[`globalThis.${key}`, `pluginGlobals.${key}`],
+	])),
 }];
 if (webview) {
 	bundles.push({

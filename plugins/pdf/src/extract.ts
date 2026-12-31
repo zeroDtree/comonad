@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { getDocumentProxy } from 'unpdf';
+import { setTimeout as delay } from 'node:timers/promises';
+import { getResolvedPDFJS } from 'unpdf';
+import type { PDFDocumentProxy } from 'unpdf/pdfjs';
 import type { DocumentAttachment, ReferenceResolver } from '@comonad/harness/plugin-api';
 
 /** The PDF resolver: text extraction only, page ranges included. Scanned pages are reported, not OCR'd. */
@@ -13,23 +15,21 @@ export const pdfResolver: ReferenceResolver = {
 	extensions: ['.pdf'],
 	claim: (input) => hasPdfMagic(input.head),
 	async resolve(input) {
+		input.signal.throwIfAborted();
 		const bytes = await input.readBytes(input.limits.maxDocumentBytes);
-		let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | undefined;
-		let timer: NodeJS.Timeout | undefined;
-		const deadline = Date.now() + 20_000;
+		input.signal.throwIfAborted();
+		// PDF.js takes ownership of the buffer when loading the document.
+		const stored = await input.store(bytes, input.displayPath);
+		const { getDocument } = await getResolvedPDFJS();
+		input.signal.throwIfAborted();
+		const task = getDocument({ data: bytes, useSystemFonts: true, disableFontFace: true });
+		const done = new AbortController();
+		const signal = AbortSignal.any([input.signal, done.signal]);
+		const interrupted = delay(20_000, undefined, { signal }).then(() => {
+			throw new Error('PDF parsing timed out');
+		});
 		try {
-			// Store before pdf.js sees the bytes: it transfers the typed array to its worker and takes
-			// ownership, which would leave `store` looking at an empty buffer.
-			const stored = await input.store(bytes, input.displayPath);
-			// PDF.js' serverless bundle assigns `globalThis.navigator` at module load. The VS Code
-			// extension host exposes it as a getter-only property; make the same value writable first.
-			relaxNavigator();
-			const timed = new Promise<never>((_, reject) => {
-				timer = setTimeout(() => reject(new Error('PDF parsing timed out')), 20_000);
-			});
-			pdf = await Promise.race([getDocumentProxy(bytes), timed]);
-			clearTimeout(timer);
-			timer = undefined;
+			const pdf = await Promise.race([task.promise, interrupted]);
 			const totalPages = pdf.numPages;
 			if (!totalPages) {
 				throw new Error('the PDF has no pages');
@@ -40,10 +40,7 @@ export const pdfResolver: ReferenceResolver = {
 			let empty = true;
 			for (let page = requested.start; page <= requested.end; page += 1) {
 				input.signal.throwIfAborted();
-				if (Date.now() > deadline) {
-					throw new Error('PDF parsing timed out');
-				}
-				const text = await pageText(pdf, page);
+				const text = await Promise.race([pageText(pdf, page), interrupted]);
 				if (text.trim()) {
 					empty = false;
 				}
@@ -67,22 +64,19 @@ export const pdfResolver: ReferenceResolver = {
 			};
 			return [part];
 		} catch (error) {
+			input.signal.throwIfAborted();
 			if (error instanceof Error && /password|encrypted/i.test(error.message)) {
 				throw new Error('encrypted PDFs are not supported');
 			}
 			throw error instanceof Error ? error : new Error(String(error));
 		} finally {
-			if (timer) {
-				clearTimeout(timer);
-			}
-			if (pdf) {
-				await pdf.cleanup().catch(() => undefined);
-			}
+			done.abort();
+			await task.destroy().catch(() => undefined);
 		}
 	},
 };
 
-async function pageText(pdf: Awaited<ReturnType<typeof getDocumentProxy>>, number: number): Promise<string> {
+async function pageText(pdf: PDFDocumentProxy, number: number): Promise<string> {
 	const page = await pdf.getPage(number);
 	const content = await page.getTextContent();
 	let text = '';
@@ -117,21 +111,4 @@ function hasPdfMagic(head: Uint8Array): boolean {
 
 function trim(text: string, limit: number): string {
 	return text.length <= limit ? text : `${text.slice(0, limit)}\n[... truncated, ${text.length - limit} chars]`;
-}
-
-function relaxNavigator(): void {
-	try {
-		const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-		if (!descriptor || descriptor.writable || !descriptor.configurable) {
-			return;
-		}
-		Object.defineProperty(globalThis, 'navigator', {
-			value: descriptor.get ? descriptor.get.call(globalThis) : undefined,
-			writable: true,
-			configurable: true,
-			enumerable: descriptor.enumerable,
-		});
-	} catch {
-		// A non-configurable global is left alone; the library error is reported to the model.
-	}
 }

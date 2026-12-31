@@ -16,7 +16,7 @@ function pluginAt(dir) {
 	if (config?.plugin !== true || typeof name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.toLowerCase() === 'node_modules') {
 		throw new Error(`Invalid plugin name or comonad.plugin in ${path}`);
 	}
-	const { webview, copy = [], assets = [], requires = [] } = config;
+	const { webview, copy = [], assets = [], requires = [], localGlobals = [] } = config;
 	const validPath = (value, prefix) => typeof value === 'string' && value.startsWith(prefix)
 		&& !value.includes('\\') && value.split('/').every(segment => segment && segment !== '.' && segment !== '..');
 	const main = typeof manifest.main === 'string' ? manifest.main.replace(/^\.\//, '') : '';
@@ -24,6 +24,7 @@ function pluginAt(dir) {
 		|| (config.bundledDefault !== undefined && typeof config.bundledDefault !== 'boolean')
 		|| !Array.isArray(assets) || !assets.every(file => validPath(file, 'resources/'))
 		|| !Array.isArray(copy) || !copy.every(item => validPath(item?.from, 'node_modules/') && validPath(item?.to, 'resources/'))
+		|| !Array.isArray(localGlobals) || !localGlobals.every(key => typeof key === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key))
 		|| !Array.isArray(requires) || !requires.every(name => typeof name === 'string' && name.trim())
 		|| (webview !== undefined && (!validPath(webview?.entry, 'src/') || !validPath(webview?.outfile, 'resources/')))) {
 		throw new Error(`Invalid plugin declaration in ${path}`);
