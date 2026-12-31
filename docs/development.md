@@ -152,6 +152,19 @@ Save drafts, finish active turns and run **Developer: Reload Window**.
 Keep the previous archives outside `dist/release/` before rebuilding.
 See [migration and recovery](/architecture/migration) for state backups and rollback.
 
+### Clean generated files
+
+Run these commands from the **repository root**. Stop test watchers and the documentation server first.
+
+| Command | Effect |
+| --- | --- |
+| `pnpm run clean --dry-run` | List what would be removed. Keep `run` so pnpm forwards the preview flag. |
+| `pnpm clean` | Remove test output in the CLI, VS Code, model and Harness workspaces, VitePress cache and site output, and Comonad VSIX files at the repository root. |
+| `pnpm clean:vsix` | Remove only those root-level VSIX files. |
+
+The root scripts keep dependencies, development builds, release archives in `dist/` and local backups.
+Move any root-level VSIX you want to keep into a backup directory before cleaning.
+
 ## <span id="releasing">Prepare a version</span>
 
 Write the user-facing notes under the leading `Unreleased` heading in `CHANGELOG.md` and commit them.

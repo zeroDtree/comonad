@@ -149,6 +149,19 @@ POSIX 的终端测试依赖 Python 3。
 重新构建前，将上一版安装包保存在 `dist/release/` 之外。
 数据备份和回退见[迁移与恢复](/zh/architecture/migration)。
 
+### 清理生成文件
+
+先停止测试监听和文档开发服务器，再在**仓库根目录**执行命令。
+
+| 命令 | 作用 |
+| --- | --- |
+| `pnpm run clean --dry-run` | 预览待删除的路径。保留 `run`，让 pnpm 把预览参数传给清理脚本。 |
+| `pnpm clean` | 清理 CLI、VS Code、模型库和 Harness 的测试输出、VitePress 缓存和生成站点，以及根目录的 Comonad VSIX 安装包。 |
+| `pnpm clean:vsix` | 只清理根目录的 Comonad VSIX 安装包。 |
+
+根目录的清理脚本保留依赖、开发构建、`dist/` 下的发布包和本机备份。
+如果要保留根目录中的某个 VSIX，请先把它移入备份目录。
+
 ## <span id="发布">准备版本</span>
 
 在 `CHANGELOG.md` 开头的 `Unreleased` 里写好面向用户的变更说明，提交后在干净的 `main` 分支上预览。本例升级次版本。

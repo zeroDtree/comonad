@@ -11,7 +11,7 @@ The [internal index](./index.md) links each verification record to its original 
 - Provider listings share in-flight work. Credential changes and endpoint edits invalidate affected data. Late replies cannot replace an updated selection.
 - Approval cards separate the current decision from remembering a rule for this chat. A matching rule can cover fewer calls than the current approval group.
 
-See [interaction checks](./ui-implementation.md), [timings](../guide/performance.md) and the [current approval guide](../guide/safety.md).
+See [interaction checks](./archive/ui-implementation.md), [timings](../guide/performance.md) and the [current approval guide](../guide/safety.md).
 
 ## Shared runtime and earlier implementation notes
 

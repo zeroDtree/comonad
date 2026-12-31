@@ -21,6 +21,10 @@ Run `node apps/cli/dist/comonad.cjs --help` for the terminal.
 Set `COMONAD_HOME` to an empty directory outside the checkout when experimenting with settings or models.
 Use the built-in fixtures in tests and keep personal credentials out of test processes.
 
+From the repository root, preview generated files with `pnpm run clean --dry-run`.
+Run `pnpm clean` to remove test output, the documentation cache and site build, and root-level Comonad VSIX files.
+Dependencies, development builds and release archives under `dist/` stay in place.
+
 ## Choose the checks for your change
 
 Build dependencies with `pnpm build:deps` before a focused check.

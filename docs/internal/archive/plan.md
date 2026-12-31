@@ -1,9 +1,9 @@
 # Comonad Harness 迁移计划
 
-> 本文保留迁移时的设计与基线。新开发请从[当前架构](docs/zh/architecture/overview.md)和[构建步骤](docs/zh/development.md)开始。
-> 基线源码链接指向迁移前仓库的固定提交，相关记录见[工程索引](docs/internal/index.md)。
+> 本文保留迁移时的设计与基线。新开发请从[当前架构](../../zh/architecture/overview.md)和[构建步骤](../../zh/development.md)开始。
+> 归档于 [v1.4.0 发布](https://github.com/zeroDtree/comonad/releases/tag/v1.4.0)之后。基线链接指向原提交，迁移和发布结果见[工程索引](../index.md#历史归档)。
 
-**状态**　M0–M6 已在本地实施。可独立运行的 Harness、VS Code 双扩展、CLI、SSH 模型桥与 ACP 适配器已交付。下文保留实施顺序和验收标准，逐项结果、验证范围、已知限制与发布交接见[迁移验收报告](docs/internal/migration-report.md)。未推送、打标签或发布。
+**本地验收时的状态**　M0–M6 已在本地实施。可独立运行的 Harness、VS Code 双扩展、CLI、SSH 模型桥与 ACP 适配器已交付。下文保留实施顺序和验收标准，逐项结果、验证范围、已知限制与发布交接见[迁移验收报告](./migration-report.md)。当时尚未推送、打标签或发布。
 
 **本次布局决策**　仓库顶层分为应用 `apps/`、共享库 `packages/` 和可独立安装的插件 `plugins/`。公式渲染与 PDF 解析分别迁到 `plugins/math/`、`plugins/pdf/`。源码目录使用短名，包名、插件 ID、VSIX 内路径和用户安装路径保持兼容。
 

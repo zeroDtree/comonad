@@ -1,6 +1,6 @@
 # Comonad 可以从 DeepSeek Harness 和 SillyTavern 借鉴什么
 
-> 本文保留评审当时的判断。请先查[实施记录](./ui-implementation.md)，再用当前[聊天指南](../zh/guide/chat.md)和[性能样本](../zh/guide/performance.md)复核结论。
+> 本文保留评审当时的判断。请先查[实施记录](./ui-implementation.md)，再用当前[聊天指南](../../zh/guide/chat.md)和[性能样本](../../zh/guide/performance.md)复核结论。
 
 2026-12-31，配合[聊天与设置 UI 优化计划](./ui-optimization-plan.md)阅读。比较对象是本轮改动后的 Comonad 工作树和下列两个本地源码快照。下文记录代码行为、设计判断和建议的验收场景，没有对两款参考产品做用户实验。
 
@@ -34,7 +34,7 @@
 
 **依据**　D `ui-chat/src/client/chat/use-chat-reading.ts` 的 `ChatReading.restore`、`followTail` 和 `ui-chat/src/client/contract/slots.ts` 的 `ChatScrollPosition`。它区分跟随最新内容和读者自己停下的位置，保存内容锚点、相对位置和滚动值。D `ui-session-status/src/client/acknowledge.ts` 的 `installReadingAcknowledgements` 又把可见、聚焦、正文已载入和一次绘制作为确认阅读的条件。
 
-**本轮采用**　[聊天视图](../../apps/vscode/src/webview/chat.ts)的 `rememberReadingPlace` 记录首个可见回合的序号、时间和相对纵向偏移，`restoreReadingPlace` 只在两项身份一致时恢复。侧栏和独立面板分别记忆。在底部离开就继续跟随末尾。读到的回合比当前页更早时，页面提供手动加载入口。若历史已被重新生成、删除或折进摘要，目标不可识别或不可见时回到底部。回归中还核对了翻页和聊天改写的情况。
+**本轮采用**　[聊天视图](../../../apps/vscode/src/webview/chat.ts)的 `rememberReadingPlace` 记录首个可见回合的序号、时间和相对纵向偏移，`restoreReadingPlace` 只在两项身份一致时恢复。侧栏和独立面板分别记忆。在底部离开就继续跟随末尾。读到的回合比当前页更早时，页面提供手动加载入口。若历史已被重新生成、删除或折进摘要，目标不可识别或不可见时回到底部。回归中还核对了翻页和聊天改写的情况。
 
 **取舍**　先用当前视图的内存保存位置。跨窗口“已读”需要额外协议，暂不把打开标签等同于读完整段回复。待审批与待读回复分开计数，阅读行为不能消除审批。
 
@@ -50,13 +50,13 @@
 
 **依据**　D `ui-conversation/src/client/skeleton/control-row-layout.ts` 的 `observeControlRow` 在行宽、文案和字体变化时测量完整控件所需宽度。尺寸通知推迟到下一帧测量，减小测量本身触发布局循环的风险。
 
-[现有样式](../../apps/vscode/resources/chat.css)已按短窗口与窄栏调整输入高度和按钮间距，[菜单](../../apps/vscode/src/webview/chat-layout.ts)已按实际尺寸防止越界。建议在超长自定义模型名、字体切换和高缩放条件下先量出缺口，再决定是否引入观察器。空间不足时先缩短模型的说明文字，保留宿主、工作模式、审批和发送状态，完整名称可用键盘查看。恢复宽度时按展开所需宽度判断，避免标签反复闪动。不要在每个流式片段上遍历工具栏。
+[现有样式](../../../apps/vscode/resources/chat.css)已按短窗口与窄栏调整输入高度和按钮间距，[菜单](../../../apps/vscode/src/webview/chat-layout.ts)已按实际尺寸防止越界。建议在超长自定义模型名、字体切换和高缩放条件下先量出缺口，再决定是否引入观察器。空间不足时先缩短模型的说明文字，保留宿主、工作模式、审批和发送状态，完整名称可用键盘查看。恢复宽度时按展开所需宽度判断，避免标签反复闪动。不要在每个流式片段上遍历工具栏。
 
 ### D4　配置冲突要能说明具体差异
 
 **依据**　D `ui-settings-models/src/client/ProviderEditor.tsx` 用 `draftAt` 从用户层建立草稿，用 `pathOps` 逐字段区分赋值和取消覆盖，写入时又通过版本号识别冲突。D `ui-settings-models/src/client/useInvalidFocus.ts` 的 `useInvalidFocus` 在保存被拒后定位首个无效控件。
 
-**本轮采用**　[字段校验](../../apps/vscode/src/webview/settings-validation.ts)会打开折叠项并定位错误，JSON 语法提示不回显原始片段。[设置宿主](../../apps/vscode/src/ui/settings-panel.ts)的 `checkProviderBaseline` 和 `saveMcp` 会核对目标层数据。[编辑器](../../apps/vscode/src/webview/settings.ts)记录已提交版本，保留保存期间的新编辑。
+**本轮采用**　[字段校验](../../../apps/vscode/src/webview/settings-validation.ts)会打开折叠项并定位错误，JSON 语法提示不回显原始片段。[设置宿主](../../../apps/vscode/src/ui/settings-panel.ts)的 `checkProviderBaseline` 和 `saveMcp` 会核对目标层数据。[编辑器](../../../apps/vscode/src/webview/settings.ts)记录已提交版本，保留保存期间的新编辑。
 
 **下一步**　若磁盘已改，给用户列出“你修改了超时，磁盘修改了启动命令”等差异，提供“查看最新配置”和“返回草稿”。先只比较字段名与变更种类。请求头、环境值、认证配置不进入提示或日志。服务商按 ID 合并，MCP 的 Workspace 列表会覆盖整份 User 列表，冲突预览也要遵循各自语义。跨层、同字段和传输类型冲突均须重新确认，不能静默覆盖。
 
@@ -64,7 +64,7 @@
 
 **依据**　D `ui-conversation/src/client/skeleton/ContextMeter.tsx` 的 `ContextMeter` 用服务商占用比例控制总长度，按启发式分类划分各段。模型容量不可用时收起失去依据的详情。
 
-Comonad 已在 [`contextCardOf`](../../packages/harness/src/lib/context-card.ts) 分开处理实测总量和估算比例，并说明窗口来自聊天、模型或回退值。值得补的是时间语义。切换模型后，上一请求的总量和新模型窗口可能并列出现。建议将“上次请求实测”和“下次预览估算”分列，显示对应模型、时间和窗口来源，明示未知。估算类别须保留文字说明，避免仅靠色块。如果需要解释变化，可共用 ST3 建议的比较入口。
+Comonad 已在 [`contextCardOf`](../../../packages/harness/src/lib/context-card.ts) 分开处理实测总量和估算比例，并说明窗口来自聊天、模型或回退值。值得补的是时间语义。切换模型后，上一请求的总量和新模型窗口可能并列出现。建议将“上次请求实测”和“下次预览估算”分列，显示对应模型、时间和窗口来源，明示未知。估算类别须保留文字说明，避免仅靠色块。如果需要解释变化，可共用 ST3 建议的比较入口。
 
 ## SillyTavern 的聊天与设置设计
 
@@ -72,7 +72,7 @@ Comonad 已在 [`contextCardOf`](../../packages/harness/src/lib/context-card.ts)
 
 **依据**　ST `swipe-picker.js` 的 `canOpenSwipePickerForMessage` 和 `canJumpToSwipeForMessage` 分别判断查看与切换能力。`openSwipePicker` 允许展开、复制和从选定版本创建分支。
 
-Comonad 的 `renderFoot` 已有 `‹ 2/4 ›` 导航。[会话服务](../../packages/harness/src/services/sessions.ts)的 `setSwipe` 会更新消息正文，令相关模型上下文失效，并保存聊天。想快速核对两个答案的人，可以有一条更轻的操作路径。
+Comonad 的 `renderFoot` 已有 `‹ 2/4 ›` 导航。[会话服务](../../../packages/harness/src/services/sessions.ts)的 `setSwipe` 会更新消息正文，令相关模型上下文失效，并保存聊天。想快速核对两个答案的人，可以有一条更轻的操作路径。
 
 **建议**　把版本计数做成可聚焦的“查看 4 个版本”。先展示摘要和当前标记，按需打开全文，支持复制。点击“采用此版本”才调用现有切换操作。对已存在后续轮次的历史版本，优先提供“从此版本新建聊天”。只读查看、取消、复制均不触发模型、不写聊天、不重放工具。版本文本不代表另一份工作区文件。
 
@@ -88,7 +88,7 @@ Comonad 已有 `forkAt`，会截取前缀、使用新会话 ID，文件检查点
 
 **依据**　ST `itemized-prompts.js` 的 `findItemizedPromptSet`、`promptItemize` 可从消息定位到提示内容，与前一次内容对比。消息移动、删除还要维护 `swapItemizedPrompts` 和 `deleteItemizedPromptForMessage` 的索引。
 
-Comonad 的 `renderInspectPrompts` 已显示聊天、刷新时间、模型、上下文形式和消息预览。[`promptPreview`](../../packages/harness/src/services/agent.ts) 发生在 `fitRequest` 之前，发送前还会发生压缩或裁剪。建议先做“比较两次预览”，按系统块、历史、工具及引用列出增减，分别标明估算与实测来源。若只有消息总量，就只比较消息总量，缺失分项明确显示未知。两份预览必须来自同一聊天，模型或窗口变化单独标注。
+Comonad 的 `renderInspectPrompts` 已显示聊天、刷新时间、模型、上下文形式和消息预览。[`promptPreview`](../../../packages/harness/src/services/agent.ts) 发生在 `fitRequest` 之前，发送前还会发生压缩或裁剪。建议先做“比较两次预览”，按系统块、历史、工具及引用列出增减，分别标明估算与实测来源。若只有消息总量，就只比较消息总量，缺失分项明确显示未知。两份预览必须来自同一聊天，模型或窗口变化单独标注。
 
 **边界**　第一版仅在面板内存保留上一份分类计数和标识，退出或切换聊天即清除。避免额外落盘整份提示、工具参数、引用正文或凭据。真实请求级别的比较需要单独记录裁剪后的统计，不能把刷新预览说成发送历史。
 
@@ -96,7 +96,7 @@ Comonad 的 `renderInspectPrompts` 已显示聊天、刷新时间、模型、上
 
 **依据**　ST `extensions/connection-manager/index.js` 的 `readProfileFromCommands` 允许排除部分字段，`applyConnectionProfile` 在应用自定义连接时保留旧状态，出现错误可恢复连接字段。该逻辑适用于特定连接变更，不能推导出所有设置都能无损回滚。
 
-Comonad 已在[配置向导](../../apps/vscode/src/ui/model-setup.ts)区分宿主、提供方和使用范围，在 `renderModelSummary` 展示目标层与下一轮信息。可试做“常用组合”，只引用现有模型标识、推理偏好、上下文窗口。确认前显示宿主、作用域和变更前后值，默认只用于当前聊天，使用已有能力校验与会话修订号。模型移除或本机掉线时保留组合并定位修复，不自动选另一台主机。
+Comonad 已在[配置向导](../../../apps/vscode/src/ui/model-setup.ts)区分宿主、提供方和使用范围，在 `renderModelSummary` 展示目标层与下一轮信息。可试做“常用组合”，只引用现有模型标识、推理偏好、上下文窗口。确认前显示宿主、作用域和变更前后值，默认只用于当前聊天，使用已有能力校验与会话修订号。模型移除或本机掉线时保留组合并定位修复，不自动选另一台主机。
 
 **边界**　组合不复制 URL、密钥、环境变量、请求头、命令、MCP 列表、工具授权和沙箱策略。不要通过串行执行多条 slash 命令来模拟一次保存。若不能保证同一层一次提交，第一版仅做预览。
 
@@ -104,11 +104,11 @@ Comonad 已在[配置向导](../../apps/vscode/src/ui/model-setup.ts)区分宿�
 
 **依据**　ST `extensions/quick-reply/src/QuickReplySet.js` 的 `executeWithOptions` 能把预设文字拼到现有输入前后，并区分仅填入、自动发送和命令执行。
 
-Comonad 已有 slash 命令、技能和 [CodeMirror 输入](../../apps/vscode/src/webview/composer.ts)。可先用命令面板提供“插入审阅提纲”，例如附加“列出变更文件、失败测试和未验证项”。通过编辑器事务插入光标位置，一次撤销恢复原稿，引用标记留在原位。避免在 320 px 宽度常驻另一排按钮。只考虑本地手动插入的纯文本，禁用自动发送、自动执行和来自工作区的隐式触发。
+Comonad 已有 slash 命令、技能和 [CodeMirror 输入](../../../apps/vscode/src/webview/composer.ts)。可先用命令面板提供“插入审阅提纲”，例如附加“列出变更文件、失败测试和未验证项”。通过编辑器事务插入光标位置，一次撤销恢复原稿，引用标记留在原位。避免在 320 px 宽度常驻另一排按钮。只考虑本地手动插入的纯文本，禁用自动发送、自动执行和来自工作区的隐式触发。
 
 ## 建议的验证顺序
 
-下表是后续实验的退出条件，优先级沿用原计划。可复用[浏览器回放](../../apps/vscode/ui-tests/webviews.test.cjs)和[宿主消息测试](../../apps/vscode/node-tests/)。表中场景没有全部执行。
+下表是后续实验的退出条件，优先级沿用原计划。可复用[浏览器回放](../../../apps/vscode/ui-tests/webviews.test.cjs)和[宿主消息测试](../../../apps/vscode/node-tests/)。表中场景没有全部执行。
 
 | 优先级 | 组合与触发 | 验收条件 |
 | --- | --- | --- |

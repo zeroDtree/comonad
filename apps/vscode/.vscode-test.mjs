@@ -94,7 +94,9 @@ const installation =
 			? { useInstallation: { fromPath: realCode } }
 			: { version: VERSION };
 
-const env = { COMONAD_HOME: home };
+// VS Code can drop empty GIT_CONFIG_VALUE_* entries. The test repositories are local
+// fixtures and need none of the launching shell's command-scoped Git settings.
+const env = { COMONAD_HOME: home, GIT_CONFIG_COUNT: '0' };
 if (broker && realCode) {
 	env.COMONAD_VSCODE_EXECUTABLE = realCode;
 }

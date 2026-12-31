@@ -1,11 +1,11 @@
 # Comonad 迁移验收报告
 
-> 下列结果只对应本轮迁移的产物。再次运行 `pnpm release:local` 会替换 `dist/release/`，请按报告内的提交和哈希核对历史构建。
-> 后续的[界面实施记录](./ui-implementation.md)和[性能样本](../zh/guide/performance.md)各有独立的验证范围。
+> 本文记录 1.3.1 本地验收。下文的日志和安装包路径仅代表当时的工作区。后续的 [v1.4.0 发布](https://github.com/zeroDtree/comonad/releases/tag/v1.4.0)和仓库迁移见[工程索引](../index.md#历史归档)。
+> 后续的[界面实施记录](./ui-implementation.md)和[性能样本](../../zh/guide/performance.md)各有独立的验证范围。
 
 2026-12-31 · 本地验收 · 应用代码 `63368033a046` · 安装包 `1.3.1`
 
-[迁移计划](../../plan.md)的 M0–M6 已在本地实施。主线继承 `40cde0d6deaf7e2ea71e359f822395dea998da3c`。本次未修改版本号，未推送、打标签、发布或切换站点。旧版与候选包的版本号相同，复核时请用提交号和 SHA-256 区分。
+[迁移计划](./plan.md)的 M0–M6 已在本地实施。主线继承 `40cde0d6deaf7e2ea71e359f822395dea998da3c`。验收时尚未修改版本号、推送、打标签、发布或切换站点。旧版与候选包的版本号相同，复核时请用提交号和 SHA-256 区分。
 
 ## 交付范围
 
@@ -91,7 +91,7 @@ pnpm test:installed-cli --ssh
 pnpm test:installed-vsix
 ```
 
-无显示器的 Linux 在编辑器命令前加 `xvfb-run -a`。SSH 验收需 OpenSSH、Python 3.12 和 `asyncssh==2.26.0`。详见[开发说明](../zh/development.md)。重建旧版时另取 `75e03f6` 的干净工作树并在其中冻结安装，运行 `bash scripts/reinstall.sh --build-only` 和 `pnpm package:extension-pack`。回到当前版本执行以下命令，其中 `M0_DIR` 指向该工作树。
+无显示器的 Linux 在编辑器命令前加 `xvfb-run -a`。SSH 验收需 OpenSSH、Python 3.12 和 `asyncssh==2.26.0`。详见[开发说明](../../zh/development.md)。重建旧版时另取 `75e03f6` 的干净工作树并在其中冻结安装，运行 `bash scripts/reinstall.sh --build-only` 和 `pnpm package:extension-pack`。回到当前版本执行以下命令，其中 `M0_DIR` 指向该工作树。
 
 ```sh
 node scripts/check-session-rollback.mjs "$M0_DIR"
@@ -99,9 +99,9 @@ pnpm test:installed-vsix --baseline "$M0_DIR"
 (cd docs && npm ci && npm run build)
 ```
 
-## 决策与交接
+## 验收时的决策与交接
 
 1. **宿主与协议**　保留 VS Code 进程内适配。ACP 已能独立运行，编辑器缓冲区和审查冲突仍需原生宿主处理。完整宿主类型消费使用 TypeScript 的 `moduleResolution: "bundler"`。Cordis 的声明含无扩展名导入，严格 Node ESM 解析有限制。浏览器入口和插件契约已通过 NodeNext 验证。
 2. **真实环境边界**　Remote-SSH 0.128.0 使用真实 VS Code 客户端、服务端和 OpenSSH，网络路径为同机回环。它验证连接与凭据隔离，未验证异地网络、跳板机或企业代理。真实推理使用本地 MLX 和 `mlx-community/Qwen2.5-0.5B-Instruct-4bit`。早期算术样例回答有误，最终验收检查流式数据与会话读回，模型回答质量不在验收范围内。
-3. **权限与恢复**　POSIX 凭据文件未加密，须保持私有。Windows 使用环境凭据与单次信任。进程内插件与宿主同权。模型响应丢失后会暂停，显式重试可能再次计费。回退前停止所有写者，保全会话、附件、检查点及 SQLite 伴随文件，在隔离副本验证旧版读取，保留升级后新增内容。详见[迁移与恢复](../zh/architecture/migration.md)与[安全说明](../zh/architecture/security.md)。
-4. **发布**　仓库所有者在正式发布前确定新版本，更新 Marketplace 的 OIDC 信任、仓库与文档链接、站点基路径和旧仓迁移说明，核对旧仓新增修复。CI 已在本地执行对应检查并通过工作流静态校验，未在 GitHub 上触发远端作业。正式推送、签名、打标签、发布、部署与旧仓归档需另行执行。
+3. **权限与恢复**　POSIX 凭据文件未加密，须保持私有。Windows 使用环境凭据与单次信任。进程内插件与宿主同权。模型响应丢失后会暂停，显式重试可能再次计费。回退前停止所有写者，保全会话、附件、检查点及 SQLite 伴随文件，在隔离副本验证旧版读取，保留升级后新增内容。详见[迁移与恢复](../../zh/architecture/migration.md)与[安全说明](../../zh/architecture/security.md)。
+4. **当时的发布交接**　仓库所有者需在正式发布前确定新版本，更新 Marketplace 的 OIDC 信任、仓库与文档链接、站点基路径和旧仓迁移说明，核对旧仓新增修复。CI 已在本地执行对应检查并通过工作流静态校验，未在 GitHub 上触发远端作业。正式推送、签名、打标签、发布、部署与旧仓归档需另行执行。
