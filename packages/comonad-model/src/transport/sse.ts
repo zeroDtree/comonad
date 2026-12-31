@@ -21,6 +21,7 @@ export async function* parseSse(
 	stream: ReadableStream<Uint8Array>,
 	limits: SseLimits = DEFAULT_SSE_LIMITS,
 	idleMs?: number,
+	signal?: AbortSignal,
 ): AsyncIterable<SseEvent> {
 	const reader = stream.getReader();
 	const decoder = new TextDecoder();
@@ -93,9 +94,18 @@ export async function* parseSse(
 		}
 	};
 
+	// Some fetch implementations leave a pending body read open after aborting the request.
+	// Cancelling the reader settles read() even if transport cleanup takes longer.
+	const abort = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
+	if (signal?.aborted) {
+		abort();
+	} else {
+		signal?.addEventListener('abort', abort, { once: true });
+	}
 	try {
 		for (;;) {
 			const { done, value } = await read();
+			signal?.throwIfAborted();
 			if (done) {
 				break;
 			}
@@ -108,6 +118,7 @@ export async function* parseSse(
 					throw new ModelError('protocol', `model stream event exceeded ${limits.maxEventBytes} bytes`);
 				}
 				yield event;
+				signal?.throwIfAborted();
 			}
 		}
 		// A trailing complete line without its dispatch blank line: forgive the missing blank.
@@ -118,8 +129,15 @@ export async function* parseSse(
 		if (pending) {
 			yield pending;
 		}
+	} catch (error) {
+		// A fetch can also reject the pending read with its own generic AbortError.
+		signal?.throwIfAborted();
+		throw error;
 	} finally {
-		await reader.cancel().catch(() => undefined);
+		signal?.removeEventListener('abort', abort);
+		if (!signal?.aborted) {
+			await reader.cancel().catch(() => undefined);
+		}
 		reader.releaseLock();
 	}
 }

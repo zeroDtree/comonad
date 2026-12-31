@@ -39,6 +39,21 @@ suite('sse parser', () => {
 		assert.deepStrictEqual(events.map((event) => event.data), ['{"a":1}', '{"b":2}']);
 	});
 
+	test('a stop before the first read or between events discards buffered data', async () => {
+		for (const afterFirst of [false, true]) {
+			const stream = streamOf('data: first\n\ndata: second\n\n');
+			const controller = new AbortController();
+			const events = parseSse(stream, undefined, undefined, controller.signal)[Symbol.asyncIterator]();
+			if (afterFirst) {
+				assert.strictEqual((await events.next()).value.data, 'first');
+			}
+			const reason = new Error('cancel buffered output');
+			controller.abort(reason);
+			await assert.rejects(events.next(), error => error === reason);
+			assert.strictEqual(stream.locked, false);
+		}
+	});
+
 	test('multi-line data joins with newlines; the event field rides along', async () => {
 		const events = await collect('event: message_start\ndata: {"x":\ndata: 1}\n\n');
 		assert.deepStrictEqual(events, [{ event: 'message_start', data: '{"x":\n1}' }]);

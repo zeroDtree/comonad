@@ -172,14 +172,49 @@ suite('liveness clocks', () => {
 				timeouts: { connectMs: 5_000, idleMs: 5_000 },
 			});
 			const events: SseEvent[] = [];
+			const reason = new Error('turn stopped by caller');
 			await assert.rejects(async () => {
 				for await (const event of response.sse()) {
 					events.push(event);
-					controller.abort();
+					controller.abort(reason);
 				}
-			});
+			}, error => error === reason);
 			assert.strictEqual(events.length, 1);
 			assert.strictEqual(bodySignal?.aborted, true, 'the fetch body was aborted with the caller');
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+
+	test('aborting a pending SSE read also cancels a body that ignores the fetch signal', async () => {
+		const original = globalThis.fetch;
+		const controller = new AbortController();
+		const reason = new Error('stop this turn');
+		let cancelled: unknown;
+		let waiting!: () => void;
+		const reading = new Promise<void>(resolve => { waiting = resolve; });
+		const body = new ReadableStream<Uint8Array>({
+			start(source) {
+				source.enqueue(new TextEncoder().encode('data: first\n\n'));
+			},
+			pull() { waiting(); },
+			cancel(value) { cancelled = value; },
+		}, { highWaterMark: 0 });
+		// After the headers arrive, the fetch implementation never touches the body again.
+		globalThis.fetch = async () => new Response(body);
+		try {
+			const response = await new HttpTransport().send({
+				url: 'https://example.test/v1/chat/completions', method: 'POST', headers: {}, body: '{}',
+				signal: controller.signal, ctx: ctxOf(controller.signal), timeouts: { connectMs: 5_000, idleMs: 1_000 },
+			});
+			const events = response.sse()[Symbol.asyncIterator]();
+			assert.strictEqual((await events.next()).value.data, 'first');
+			const pending = events.next();
+			await reading;
+			controller.abort(reason);
+			await assert.rejects(pending, error => error === reason);
+			assert.strictEqual(cancelled, reason);
+			assert.strictEqual(body.locked, false);
 		} finally {
 			globalThis.fetch = original;
 		}

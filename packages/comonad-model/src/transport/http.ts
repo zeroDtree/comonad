@@ -91,7 +91,7 @@ export class HttpTransport implements Transport {
 					cleanup();
 					throw new ModelError('protocol', 'model response had no body');
 				}
-				const events = parseSse(response.body, limits, request.timeouts?.idleMs);
+				const events = parseSse(response.body, limits, request.timeouts?.idleMs, controller.signal);
 				return (async function* (): AsyncIterable<SseEvent> {
 					try {
 						yield* events;
