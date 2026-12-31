@@ -48,6 +48,7 @@ import {
 	type InvocationContext,
 	type UsageRecord,
 } from '@comonad/model';
+import { ModelBridgePausedError } from './model-bridge-rpc';
 import { freshRequestId, makeCtx } from '../lib/invocation';
 import {
 	ALL_CAPABILITIES,
@@ -220,7 +221,23 @@ export interface TurnInput {
 	notice?: PromptNotice;
 }
 
+interface ModelPause {
+	kind: 'model';
+	phase: 'run' | 'exit';
+	outcome: 'not-sent' | 'unknown';
+	message: string;
+}
+
+function isModelPause(payload: unknown): payload is ModelPause {
+	const value = payload as Partial<ModelPause> | null;
+	return value?.kind === 'model' && (value.phase === 'run' || value.phase === 'exit') &&
+		(value.outcome === 'not-sent' || value.outcome === 'unknown') && typeof value.message === 'string';
+}
+
 export interface TurnResult {
+	/** A session cursor awaits an explicit decision before another request is sent. */
+	paused?: ModelPause['outcome'];
+	failed?: boolean;
 	sessionId: string;
 	text: string;
 	/** The turn ended because the user stopped it, not because the model or a hook finished. */
@@ -630,6 +647,15 @@ export class Agent extends Service {
 
 	async runTurn(input: TurnInput): Promise<TurnResult> {
 		const session = this.ctx.sessions.claim(input.sessionId);
+		if (session.cursor) {
+			const pending = session.cursor.payload;
+			return {
+				sessionId: session.id,
+				text: isModelPause(pending) ? pending.message : 'This session has a suspended tool call. Resume the turn to continue it.',
+				paused: isModelPause(pending) ? pending.outcome : undefined,
+				promptKept: false,
+			};
+		}
 		// The prompt is stored trimmed, and the pills move with the text they point into.
 		const submitted = trimWithSpans(input.text, input.referenceSpans);
 		let text = submitted.text;
@@ -692,14 +718,6 @@ export class Agent extends Service {
 		// that has said nothing yet the answer would hang on no message at all.
 		if (trigger === 'continue' && !session.transcript.length) {
 			return { sessionId: session.id, text: 'There is nothing to continue yet.' };
-		}
-		if (session.cursor) {
-			restoreReplay();
-			return {
-				sessionId: session.id,
-				text: 'This session has a suspended tool call. Run "Comonad: Resume Suspended Turn" to continue it.',
-				promptKept: false,
-			};
 		}
 		// A stale index must not fire the session hooks or drain pending contexts for a prompt that
 		// cannot be replaced; `rewriteAt` validates again after the hooks, before it cuts.
@@ -1244,7 +1262,7 @@ export class Agent extends Service {
 			this.ctx.log.message(`turn failed: ${describe(error)}`);
 			return {
 				sessionId: session.id,
-				text: `Error: ${describe(error)}`,
+				failed: true, text: `Error: ${describe(error)}`,
 				promptKept: committed || keep !== undefined,
 			};
 		} finally {
@@ -1252,18 +1270,18 @@ export class Agent extends Service {
 		}
 	}
 
-	/** Continues the suspended tool call of a session (after approval). */
+	/** Only explicit resumption may retry a paused model request. Tool approvals go back through the gate. */
 	async resume(sessionId: string, options: { surface?: string; signal?: AbortSignal } = {}): Promise<TurnResult> {
 		const session = this.ctx.sessions.claim(sessionId);
 		const cursor = session.cursor;
-		if (!cursor || !Array.isArray(cursor.payload)) {
-			if (cursor) {
-				session.cursor = null;
-				this.ctx.sessions.save(session);
-			}
+		if (!cursor) {
 			return { sessionId, text: 'This session has no suspended turn.' };
 		}
+		const pause = isModelPause(cursor.payload) ? cursor.payload : undefined;
 		const state = cursor.state as RunState;
+		if ((!pause && !Array.isArray(cursor.payload)) || state?.sessionId !== sessionId || state.ref?.sessionId !== sessionId) {
+			throw new Error('Invalid suspended turn for this session.');
+		}
 		state.runtime ??= session.runtime ?? [];
 		const ref: TurnRef = { sessionId, surface: options.surface ?? state.ref.surface };
 		const turn = this.beginTurn(
@@ -1277,25 +1295,27 @@ export class Agent extends Service {
 			return { sessionId, text: 'Error: a turn is already running in this chat.' };
 		}
 		try {
-			const answer = await this.ctx.approval.request({
-				calls: cursor.payload as ToolCall[],
-				reason: 'resume the suspended turn',
-				surface: options.surface,
-				sessionId,
-				signal: turn.signal,
-				response: session.policy.approvalResponse,
-			});
-			// A stop during the resume prompt leaves the original suspension intact and resumable.
+			let value: { allowed: boolean; reason: string } | undefined;
+			if (!pause) {
+				const answer = await this.ctx.approval.request({
+					calls: cursor.payload as ToolCall[],
+					reason: 'resume the suspended turn',
+					surface: options.surface,
+					sessionId,
+					signal: turn.signal,
+					response: session.policy.approvalResponse,
+				});
+				const reason = answer === 'deny'
+					? session.policy.approvalResponse === 'never'
+						? 'the approval response policy denies without asking'
+						: 'the approval surface denied the resumed call'
+					: 'the approval surface allowed the resumed call';
+				value = { allowed: answer !== 'deny', reason };
+			}
 			if (turn.signal.aborted) {
 				return { sessionId, text: '', stopped: true };
 			}
 			state.policy = session.policy;
-			const approvalReason =
-				answer === 'deny'
-					? state.policy.approvalResponse === 'never'
-						? 'the approval response policy denies without asking'
-						: 'the approval surface denied the resumed call'
-					: 'the approval surface allowed the resumed call';
 			state.ref.surface = options.surface ?? state.ref.surface;
 			this.ctx.sessions.verifyModelContext(session);
 			// A manual summary may have moved the model context while the turn was suspended. Rebuild
@@ -1313,7 +1333,8 @@ export class Agent extends Service {
 			this.ctx.sessions.save(session);
 			return await this.execute(session, state, turn, {
 				node: cursor.node,
-				value: { allowed: answer !== 'deny', reason: approvalReason },
+				phase: pause?.phase,
+				value,
 				payload: cursor.payload,
 				step: cursor.step,
 			});
@@ -2239,6 +2260,9 @@ export class Agent extends Service {
 
 			const outcome = await this.runStage(session, state, turn, resume);
 			state = outcome.state;
+			if (outcome.status === 'paused') {
+				return { sessionId: session.id, text: outcome.pause.message, paused: outcome.pause.outcome };
+			}
 			if (outcome.status === 'aborted') {
 				return this.aborted(session, state);
 			}
@@ -2262,6 +2286,9 @@ export class Agent extends Service {
 				};
 				const again = await this.runStage(session, state, turn);
 				state = again.state;
+				if (again.status === 'paused') {
+					return { sessionId: session.id, text: again.pause.message, paused: again.pause.outcome };
+				}
 				if (again.status === 'aborted') {
 					return this.aborted(session, state);
 				}
@@ -2279,7 +2306,7 @@ export class Agent extends Service {
 			if (state.restore) {
 				this.finish(session, state, { aborted: true });
 			}
-			return { sessionId: session.id, text: `Error: ${describe(error)}` };
+			return { sessionId: session.id, failed: true, text: `Error: ${describe(error)}` };
 		}
 	}
 
@@ -2292,7 +2319,7 @@ export class Agent extends Service {
 		state: RunState,
 		turn: Turn,
 		resume?: ResumeCursor,
-	): Promise<{ status: 'done' | 'aborted'; state: RunState; step: number }> {
+	): Promise<{ status: 'done' | 'aborted'; state: RunState; step: number } | { status: 'paused'; state: RunState; pause: ModelPause }> {
 		// The budget deadline interrupts a running model or tool, not only the next node. Link the
 		// turn's stop signal through a local controller so a budget timeout is distinguishable from
 		// the user's Stop.
@@ -2314,6 +2341,11 @@ export class Agent extends Service {
 				const outcome = await runGraph(graph, state, {
 					resume: cursor,
 					signal,
+					suspendOnError: (error, phase): ModelPause | undefined => {
+						if (error instanceof ModelBridgePausedError && !SILENT_TRIGGERS.has(state.trigger)) {
+							return { kind: 'model', outcome: error.outcome, message: error.message, phase };
+						}
+					},
 					choose: (request: SoftRequest) =>
 						this.ctx.model.choose(
 							this.ctx.model.route('softRoute') ?? state.policy.model,
@@ -2353,6 +2385,10 @@ export class Agent extends Service {
 				session.cursor = { node: outcome.node, payload: outcome.payload, step: outcome.step, state };
 				this.ctx.sessions.save(session);
 				this.ctx.sessions.flush();
+				if (isModelPause(outcome.payload)) {
+					this.notice(state.ref, outcome.payload.message);
+					return { status: 'paused', state, pause: outcome.payload };
+				}
 				const answer = calls.length
 					? await this.ctx.approval.request({
 							calls,

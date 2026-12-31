@@ -773,7 +773,8 @@ export class SessionStore {
 		const file = this.file(session.id);
 		const temp = `${file}.${randomUUID()}.tmp`;
 		try {
-			writeFileSync(temp, JSON.stringify(session), { flag: 'wx', mode: 0o600 });
+			// Run cursors carry sets of writes and tool names. Plain JSON would silently drop them.
+			writeFileSync(temp, JSON.stringify(session, (_key, value) => value instanceof Set ? [...value] : value), { flag: 'wx', mode: 0o600 });
 			// Never unlink the last good document on a transient rename failure.
 			renameSync(temp, file);
 		} catch (error) {
@@ -1340,6 +1341,9 @@ function sanitizeCursor(cursor: Cursor | null): Cursor | null {
 	// turn would crash on `writes.add`. Revive it from its array.
 	if (state.writes !== undefined) {
 		next.writes = new Set(Array.isArray(state.writes) ? state.writes.filter((path): path is string => typeof path === 'string') : []);
+	}
+	if (state.allowedTools !== undefined) {
+		next.allowedTools = new Set(Array.isArray(state.allowedTools) ? state.allowedTools.filter((name): name is string => typeof name === 'string') : []);
 	}
 	// A suspended swipe/regenerate keeps the markers it must restore with the transcript it replaced.
 	if (Array.isArray(state.restoreNotes)) {

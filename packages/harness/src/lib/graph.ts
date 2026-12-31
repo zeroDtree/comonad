@@ -83,6 +83,8 @@ export interface Aborted<S> {
 export type Outcome<S> = Finished<S> | Suspended<S> | Aborted<S>;
 
 export interface ResumeCursor {
+	/** A suspended route must not re-run the tool or other work at its source node. */
+	phase?: 'run' | 'exit';
 	node: string;
 	value: unknown;
 	payload: unknown;
@@ -93,6 +95,8 @@ export interface RunOptions<S = unknown> {
 	maxSteps?: number;
 	choose?: GraphRuntime['choose'];
 	resume?: ResumeCursor;
+	/** Return a durable suspension payload, or undefined to propagate the failure. */
+	suspendOnError?: (error: unknown, phase: 'run' | 'exit') => unknown;
 	signal?: AbortSignal;
 	/** Called after each node settles, with the state it produced: a child run persists its progress. */
 	onStep?: (state: S, step: number) => void;
@@ -239,6 +243,7 @@ export async function runGraph<S>(graph: CompiledGraph<S>, state: S, options: Ru
 			throw new GraphError(`unknown node ${current}`);
 		}
 		const resuming = pending?.node === current;
+		const resumeExit = resuming && pending?.phase === 'exit';
 		const runtime: GraphRuntime = {
 			resuming,
 			resume: resuming ? pending?.value : undefined,
@@ -253,35 +258,33 @@ export async function runGraph<S>(graph: CompiledGraph<S>, state: S, options: Ru
 				}),
 		};
 		pending = undefined;
+		let phase: 'run' | 'exit' = 'run';
 		try {
-			state = await node.run(state, runtime);
-		} catch (error) {
-			if (error instanceof SuspendSignal) {
-				// A stop that lands as the graph suspends wins: never park a turn the user just stopped.
-				return signal.aborted
-					? { status: 'aborted', state, step }
-					: { status: 'suspended', node: current, state, payload: error.payload, step };
+			if (!resumeExit) {
+				state = await node.run(state, runtime);
+				if (signal.aborted) {
+					return { status: 'aborted', state, step };
+				}
+				options.onStep?.(state, step);
 			}
 			if (signal.aborted) {
-				return { status: 'aborted', state, step };
+				return { status: 'aborted', state, step: step + 1 };
 			}
-			throw error;
-		}
-		if (signal.aborted) {
-			return { status: 'aborted', state, step };
-		}
-		options.onStep?.(state, step);
-		step += 1;
-		if (signal.aborted) {
-			return { status: 'aborted', state, step };
-		}
-		try {
+			phase = 'exit';
 			current = await node.exit(state, runtime);
+			step++;
 		} catch (error) {
 			if (signal.aborted) {
-				return { status: 'aborted', state, step };
+				return { status: 'aborted', state, step: phase === 'exit' ? step + 1 : step };
 			}
-			throw error;
+			if (error instanceof SuspendSignal) {
+				return { status: 'suspended', node: current, state, payload: error.payload, step };
+			}
+			const payload = options.suspendOnError?.(error, phase);
+			if (payload === undefined) {
+				throw error;
+			}
+			return { status: 'suspended', node: current, state, payload, step };
 		}
 	}
 	return { status: 'done', state, step };
