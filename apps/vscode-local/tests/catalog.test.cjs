@@ -9,10 +9,8 @@ test('provider files and panel actions notify the remote catalog', () => {
 	const notify = readFileSync(join(local, 'src', 'notify.ts'), 'utf8');
 	const panel = readFileSync(join(local, 'src', 'model-panel.ts'), 'utf8');
 	const extension = readFileSync(join(local, 'src', 'extension.ts'), 'utf8');
-	const settings = readFileSync(join(local, 'src', 'model', 'settings.ts'), 'utf8');
 	assert.match(notify, /LOCAL_CATALOG_CHANGED_COMMAND/, 'the local sender uses it');
-	assert.match(settings, /async load\(\): Promise<boolean>/, 'a read reports whether the file changed');
-	assert.match(settings, /revision\(\): string/, 'and exposes the hash');
+	assert.match(extension, /if \(await localSettings\.load\(\)\)/, 'the watcher only notifies real changes');
 	assert.ok((panel.match(/notifyChanged\(\)/g) || []).length >= 4, 'save/delete/reload/keys all notify');
 	assert.match(panel, /notifyRemoteCatalogChanged/, 'through the shared helper');
 	assert.match(notify, /setCatalogNotifyLog/, 'a failed delivery is visible');

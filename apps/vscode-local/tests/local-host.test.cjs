@@ -2,7 +2,7 @@
 const assert = require('node:assert');
 const { after, test } = require('node:test');
 const { mkdtempSync, rmSync } = require('node:fs');
-const { readFile, writeFile } = require('node:fs/promises');
+const { readFile, readdir, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { LocalKeys, LocalModelHost, LocalModelSettings, RpcServer } = require('../dist/index.js');
@@ -40,6 +40,30 @@ test('local provider settings survive a round trip', async () => {
 	});
 	assert.equal(settings.entries().length, 1);
 	assert.equal(settings.entries()[0].base, 'http://127.0.0.1:3425/v1');
+});
+
+test('overlapping provider edits preserve unrelated rows and refuse a damaged document', async () => {
+	const dir = join(mkdtempSync(join(root, 'case-')), '.comonad-local');
+	const path = join(dir, 'settings.json');
+	const settings = new LocalModelSettings(path);
+	const provider = id => ({ id, provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: id });
+	await Promise.all([settings.saveOne(provider('one')), settings.saveOne(provider('two')), settings.load()]);
+	assert.deepEqual(settings.entries().map(p => p.id), ['one', 'two']);
+	if (process.platform !== 'win32') {
+		assert.equal((await stat(dir)).mode & 0o777, 0o700);
+		assert.equal((await stat(path)).mode & 0o777, 0o600);
+	}
+	const edited = { other: 'keep', providers: { ' ONE ': provider('one'), manual: { ...provider('manual'), custom: true } } };
+	await writeFile(path, JSON.stringify(edited));
+	await settings.delete('one');
+	assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { other: 'keep', providers: { manual: edited.providers.manual } });
+	await writeFile(path, '{invalid-private');
+	await assert.rejects(settings.saveOne(provider('three')), /^Error: Invalid local model settings\./);
+	assert.equal(await readFile(path, 'utf8'), '{invalid-private');
+	await writeFile(path, '{}');
+	await settings.saveOne(provider('repaired'));
+	assert.equal(settings.entries()[0].id, 'repaired');
+	assert.deepEqual(await readdir(dir), ['settings.json']);
 });
 
 test('provider validation rejects bad URLs and keeps advanced fields', async () => {

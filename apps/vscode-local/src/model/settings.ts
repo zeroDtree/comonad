@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createHash } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { MODEL_DEFINITIONS, providerLabel } from '@comonad/model-host';
@@ -98,24 +98,48 @@ export class LocalModelSettings {
 	private rawValue: Record<string, ProviderEntry> = {};
 	/** A hash of the last loaded provider set; the watcher and a save collapse into one notify. */
 	private revisionValue = '';
+	private pending: Promise<void> = Promise.resolve();
 
 	constructor(path = join(process.env.COMONAD_HOME?.trim() || homedir(), '.comonad-local', 'settings.json')) {
 		this.path = path;
 	}
 
-	async load(): Promise<boolean> {
-		let raw: Record<string, unknown> = {};
+	private async document(): Promise<Record<string, unknown>> {
+		let source: string;
 		try {
-			const parsed = JSON.parse(await readFile(this.path, 'utf8')) as unknown;
-			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-				const providers = (parsed as { providers?: unknown }).providers;
-				if (providers && typeof providers === 'object' && !Array.isArray(providers)) {
-					raw = providers as Record<string, unknown>;
-				}
+			source = await readFile(this.path, 'utf8');
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+				return {};
+			}
+			throw error;
+		}
+		try {
+			const doc = object(JSON.parse(source));
+			if (doc && (doc.providers === undefined || object(doc.providers))) {
+				return doc;
 			}
 		} catch {
-			// A missing file means an empty local provider set.
+			// Do not include a JSON parser's raw settings excerpt in diagnostics.
 		}
+		throw new Error('Invalid local model settings. Repair the settings file before saving.');
+	}
+
+	private serialize<T>(work: () => Promise<T>): Promise<T> {
+		const result = this.pending.then(work);
+		this.pending = result.then(() => {}, () => {});
+		return result;
+	}
+
+	load(): Promise<boolean> {
+		return this.serialize(async () => {
+			// Keep activation and watcher reloads available while a user repairs the file.
+			const doc = await this.document().catch(() => undefined);
+			return this.apply(object(doc?.providers) ?? {});
+		});
+	}
+
+	private apply(raw: Record<string, unknown>): boolean {
 		const entries: ProviderEntry[] = [];
 		const clean: Record<string, ProviderEntry> = {};
 		for (const [rawId, value] of Object.entries(raw)) {
@@ -163,7 +187,7 @@ export class LocalModelSettings {
 				clean[id] = entry;
 			}
 		}
-		await this.write(clean);
+		await this.write(() => clean);
 	}
 
 	async saveOne(entry: ProviderEntry): Promise<void> {
@@ -171,13 +195,25 @@ export class LocalModelSettings {
 		if (!validation.entry) {
 			throw new Error(validation.errors.join('; '));
 		}
-		await this.write({ ...this.rawValue, [validation.entry.id]: validation.entry });
+		await this.replaceRow(validation.entry.id, validation.entry);
 	}
 
-	async delete(id: string): Promise<void> {
-		const next = { ...this.rawValue };
-		delete next[id];
-		await this.write(next);
+	delete(id: string): Promise<void> {
+		return this.replaceRow(id.trim().toLowerCase());
+	}
+
+	private replaceRow(id: string, entry?: ProviderEntry): Promise<void> {
+		return this.write(providers => {
+			for (const key of Object.keys(providers)) {
+				if (key.trim().toLowerCase() === id) {
+					delete providers[key];
+				}
+			}
+			if (entry) {
+				providers[id] = entry;
+			}
+			return providers;
+		});
 	}
 
 	validate(raw: unknown): ProviderValidation {
@@ -295,13 +331,29 @@ export class LocalModelSettings {
 		return { entry, errors: [] };
 	}
 
-	private async write(providers: Record<string, ProviderEntry>): Promise<void> {
-		await mkdir(dirname(this.path), { recursive: true });
-		const temp = `${this.path}.${process.pid}.tmp`;
-		await writeFile(temp, `${JSON.stringify({ providers }, null, 2)}\n`, { mode: 0o600 });
-		await rename(temp, this.path);
-		await chmod(this.path, 0o600).catch(() => undefined);
-		await this.load();
+	private write(update: (providers: Record<string, unknown>) => Record<string, unknown>): Promise<void> {
+		return this.serialize(async () => {
+			// Merge only the requested row into the latest document, including hand edits
+			// made since the panel opened. Leave an unreadable document untouched.
+			const doc = await this.document();
+			const providers = update(object(doc.providers) ?? {});
+			const content = JSON.stringify({ ...doc, providers }, null, 2) + '\n';
+			await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
+			const temp = `${this.path}.${randomUUID()}.tmp`;
+			const file = await open(temp, 'wx', 0o600);
+			try {
+				try {
+					await file.writeFile(content);
+					await file.sync();
+				} finally {
+					await file.close();
+				}
+				await rename(temp, this.path);
+			} finally {
+				await rm(temp, { force: true });
+			}
+			this.apply(providers);
+		});
 	}
 }
 
