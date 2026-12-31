@@ -56,6 +56,31 @@ function entryOf(overrides: Partial<ProviderEntry> = {}): ProviderEntry {
 }
 
 suite('liveness clocks', () => {
+	test('a refused connection is distinguishable from a reset after dispatch', async () => {
+		const original = globalThis.fetch;
+		try {
+			for (const code of ['ECONNREFUSED', 'ENOTFOUND', 'ECONNRESET', 'EPIPE']) {
+				globalThis.fetch = async () => {
+					throw new TypeError('fetch failed', { cause: Object.assign(new Error('failed'), { code }) });
+				};
+				const outcome = code === 'ECONNREFUSED' || code === 'ENOTFOUND' ? 'not-sent' : 'unknown';
+				await assert.rejects(
+					new HttpTransport().send({
+						url: 'https://example.test/v1/chat/completions',
+						method: 'POST',
+						headers: {},
+						body: '{}',
+						signal: new AbortController().signal,
+						ctx: ctxOf(),
+					}),
+					(error: unknown) => error instanceof ModelError && error.outcome === outcome,
+				);
+			}
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+
 	test('no response headers within connectMs is timeout(connect), not aborted', async () => {
 		const original = globalThis.fetch;
 		globalThis.fetch = ((_url: string, init?: RequestInit) =>

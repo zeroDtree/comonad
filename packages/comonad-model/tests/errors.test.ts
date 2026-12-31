@@ -58,10 +58,13 @@ suite('model errors', () => {
 	});
 
 	suite('retryable defaults', () => {
-		test('a retry may fix transport-shaped failures only', () => {
+		test('a transport retry requires evidence the request was not sent', () => {
 			assert.strictEqual(new ModelError('rate_limited', 'x').retryable, true);
-			assert.strictEqual(new ModelError('transport', 'x').retryable, true);
-			assert.strictEqual(new ModelError('timeout', 'x').retryable, true);
+			assert.strictEqual(new ModelError('transport', 'x', { outcome: 'not-sent' }).retryable, true);
+			assert.strictEqual(new ModelError('transport', 'x').retryable, false);
+			assert.strictEqual(new ModelError('timeout', 'x', { retryable: true }).retryable, false);
+			assert.strictEqual(modelHttpError(504, 'request timed out').retryable, false);
+			assert.strictEqual(modelHttpError(408, 'request timed out').retryable, false);
 			assert.strictEqual(new ModelError('server', 'x').retryable, true);
 			assert.strictEqual(new ModelError('auth', 'x').retryable, false);
 			assert.strictEqual(new ModelError('invalid_request', 'x').retryable, false);
@@ -92,10 +95,10 @@ suite('model errors', () => {
 			assert.ok(!isTransportFailure(modelHttpError(500, 'server error')));
 		});
 
-		test('isRetryable follows the codes, and transport wording outside them', () => {
+		test('transport wording alone cannot authorise a replay', () => {
 			assert.ok(isRetryable(new ModelError('rate_limited', 'x')));
 			assert.ok(!isRetryable(new ModelError('auth', 'x')));
-			assert.ok(isRetryable(new Error('connection reset by peer')));
+			assert.ok(!isRetryable(new Error('connection reset by peer')));
 		});
 
 		test('aborted keeps its own code', () => {

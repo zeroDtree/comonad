@@ -21,6 +21,8 @@ export type ModelErrorCode =
 	| 'server';
 
 export interface ModelErrorOptions {
+	/** Diagnostic evidence for transport failures. A lost reply may hide a billed request. */
+	outcome?: 'not-sent' | 'unknown';
 	/** HTTP status when the endpoint answered. */
 	status?: number;
 	/** The endpoint's own refusal text, trimmed. Kept separate so callers can show it. */
@@ -45,7 +47,7 @@ const DEFAULT_RETRYABLE: Record<ModelErrorCode, boolean> = {
 	rate_limited: true,
 	quota: false,
 	transport: true,
-	timeout: true,
+	timeout: false,
 	aborted: false,
 	protocol: false,
 	empty_response: false,
@@ -59,6 +61,7 @@ const DEFAULT_RETRYABLE: Record<ModelErrorCode, boolean> = {
  */
 export class ModelError extends Error {
 	readonly code: ModelErrorCode;
+	readonly outcome?: ModelErrorOptions['outcome'];
 	readonly status?: number;
 	readonly detail?: string;
 	readonly retryAfterMs?: number;
@@ -74,7 +77,8 @@ export class ModelError extends Error {
 		this.status = options.status;
 		this.detail = options.detail;
 		this.retryAfterMs = options.retryAfterMs;
-		this.retryable = options.retryable ?? DEFAULT_RETRYABLE[code];
+		this.outcome = options.outcome ?? (code === 'transport' || code === 'timeout' || code === 'protocol' ? 'unknown' : undefined);
+		this.retryable = code !== 'timeout' && this.outcome !== 'unknown' && (options.retryable ?? DEFAULT_RETRYABLE[code]);
 		this.providerRequestId = options.providerRequestId;
 		this.phase = options.phase;
 	}
@@ -105,6 +109,9 @@ export function classifyHttpRefusal(status: number, detail: string): ModelErrorC
 	if (status === 429) {
 		return 'rate_limited';
 	}
+	if (status === 408 || status === 504) {
+		return 'timeout';
+	}
 	if (status >= 500) {
 		return 'server';
 	}
@@ -130,11 +137,7 @@ export function isImageUnsupported(error: unknown): boolean {
 	return error instanceof ModelError && error.code === 'image_unsupported';
 }
 
-/**
- * Whether the connection failed before the endpoint answered. A reset is worth one more try (a stale
- * keep-alive socket is the usual cause); an image request can then fall back to text. Generic
- * fetch errors are read by wording too, so an unwrapped failure still classifies.
- */
+/** Classify connection errors for diagnostics. Their wording cannot establish safe replay. */
 export function isTransportFailure(error: unknown): boolean {
 	if (error instanceof ModelError) {
 		return error.code === 'transport' || error.code === 'timeout';
@@ -153,7 +156,7 @@ export function isTransportFailure(error: unknown): boolean {
 
 /** Whether a runtime retry may fix this without changing the request. */
 export function isRetryable(error: unknown): boolean {
-	return error instanceof ModelError ? error.retryable : isTransportFailure(error);
+	return error instanceof ModelError && error.retryable;
 }
 
 /** Whether the call ended because its signal aborted. */
@@ -165,12 +168,12 @@ export function isAbortedError(error: unknown): boolean {
  * Fetch errors lose their cause when only `.message` is read; keep it in the message the
  * turn reports. Anything that is not already a ModelError becomes one, code `transport`.
  */
-export function toTransportError(error: unknown): ModelError {
+export function toTransportError(error: unknown, outcome: 'not-sent' | 'unknown' = 'unknown'): ModelError {
 	if (error instanceof ModelError) {
 		return error;
 	}
 	if (!(error instanceof Error)) {
-		return new ModelError('transport', String(error), { cause: error });
+		return new ModelError('transport', String(error), { cause: error, outcome });
 	}
 	const cause =
 		error.cause instanceof Error
@@ -179,5 +182,5 @@ export function toTransportError(error: unknown): ModelError {
 				? error.cause
 				: '';
 	const message = cause && !error.message.includes(cause) ? `${error.message}: ${cause}` : error.message;
-	return new ModelError('transport', message, { cause: error });
+	return new ModelError('transport', message, { cause: error, outcome });
 }

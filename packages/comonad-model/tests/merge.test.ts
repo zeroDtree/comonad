@@ -403,7 +403,7 @@ suite('merge rules', () => {
 		test('the defaults fill an instance without retry', () => {
 			const retry = mergeRetry(undefined);
 			assert.strictEqual(retry.maxAttempts, 2);
-			assert.deepStrictEqual(retry.retryableCodes, ['transport', 'timeout', 'rate_limited', 'server']);
+			assert.deepStrictEqual(retry.retryableCodes, ['transport', 'rate_limited', 'server']);
 		});
 		test('scalars override per field', () => {
 			assert.strictEqual(mergeRetry({ maxAttempts: 4 }).maxAttempts, 4);

@@ -115,6 +115,11 @@ export class HttpTransport implements Transport {
 		if (request.signal.aborted || name === 'AbortError') {
 			return new ModelError('aborted', 'model request aborted', { cause: error });
 		}
-		return toTransportError(error);
+		// A refused connection or failed DNS lookup cannot have delivered the body.
+		// A socket reset, even before response headers, provides no such guarantee.
+		const cause = error instanceof Error ? error.cause : undefined;
+		const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
+		const notSent = code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN';
+		return toTransportError(error, notSent ? 'not-sent' : 'unknown');
 	}
 }

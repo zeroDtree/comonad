@@ -162,7 +162,11 @@ export class ModelRuntime {
 	}
 
 	/** The full pipeline: resolve → retry → fallback → usage, notices on the event stream. */
-	async chat(request: ChatRequest): Promise<ChatResult> {
+	chat(request: ChatRequest): Promise<ChatResult> {
+		return this.runChat(request);
+	}
+
+	private async runChat(request: ChatRequest, usage?: UsageRecord[]): Promise<ChatResult> {
 		const parsed = parseModelRef(request.model);
 		const start = await this.resolveCall(parsed, request.ctx);
 		const attempts: AttemptRecord[] = [];
@@ -195,16 +199,19 @@ export class ModelRuntime {
 			}
 			for (let attempt = 1; ; attempt += 1) {
 				try {
-					const result = await this.attemptOne(hop, counting);
+					const result = await this.attemptOne(hop, counting, usage);
 					attempts.push({ requestId: request.ctx.requestId, providerId, ok: true });
 					return { ...result, attempts };
 				} catch (error) {
 					attempts.push({ requestId: request.ctx.requestId, providerId, ok: false });
 					lastError = error;
+					if (request.ctx.signal.aborted || !(error instanceof ModelError)
+						|| error.outcome === 'unknown' || error.code === 'timeout' || error.code === 'aborted') {
+						// A lost result may hide a billed request even before the first event.
+						throw error;
+					}
 					const plan = planRetry(error, attempt, hop.provider.retry, visible > 0);
 					if (!plan.retry) {
-						// Once the stream showed output nothing is safe to retry or fall back to:
-						// the consumer would see the answer twice.
 						if (visible > 0) {
 							throw error;
 						}
@@ -228,26 +235,34 @@ export class ModelRuntime {
 		const timeout = request.timeoutMs === undefined ? undefined : AbortSignal.timeout(request.timeoutMs);
 		const signal = timeout ? AbortSignal.any([request.ctx.signal, timeout]) : request.ctx.signal;
 		const ctx: InvocationContext = { ...request.ctx, signal };
-		const result = await this.chat({
-			model: request.model,
-			messages: [
-				{ role: 'system', content: request.system },
-				{ role: 'user', content: request.prompt },
-			],
-			tools: [],
-			ctx,
-			options: request.options,
-		});
-		if (signal.aborted) {
-			// The caller's signal means "stopped"; the deadline means "timed out". The two are
-			// different errors everywhere above this line, so they stay different here.
+		const usage: UsageRecord[] = [];
+		let result: ChatResult;
+		try {
+			result = await this.runChat({
+				model: request.model,
+				messages: [
+					{ role: 'system', content: request.system },
+					{ role: 'user', content: request.prompt },
+				],
+				tools: [],
+				ctx,
+				options: request.options,
+			}, usage);
+			signal.throwIfAborted();
+		} catch (error) {
 			if (request.ctx.signal.aborted) {
 				throw request.ctx.signal.reason ?? new ModelError('aborted', 'the request was stopped');
 			}
-			throw new ModelError('timeout', `the model call exceeded ${request.timeoutMs}ms`, { phase: 'progress' });
-		}
-		if (result.usage) {
-			request.onUsage?.(result.usage);
+			if (timeout?.aborted) {
+				throw new ModelError('timeout', `the model call exceeded ${request.timeoutMs}ms`, { phase: 'progress' });
+			}
+			throw error;
+		} finally {
+			// Report billed attempts even when validation rejected their output. A failing
+			// usage sink must never be mistaken for a provider failure and trigger a retry.
+			for (const row of usage) {
+				request.onUsage?.(row);
+			}
 		}
 		const text = result.message.content.trim();
 		// A provider that cannot turn thinking off may spend the whole reply reasoning. Returning ''
@@ -413,17 +428,15 @@ export class ModelRuntime {
 	}
 
 	/** One attempt. Failures throw; an aborted stream returns its partial with finish `aborted`. */
-	private async attemptOne(call: ResolvedCall, request: ChatRequest): Promise<ChatResult> {
+	private async attemptOne(call: ResolvedCall, request: ChatRequest, usage?: UsageRecord[]): Promise<ChatResult> {
 		const options: OptionValues = { ...call.provider.options, ...(request.options as OptionValues | undefined) };
 		const userSignal = request.ctx.signal;
 		const controller = new AbortController();
 		const forward = () => controller.abort(userSignal.reason);
-		const listening = !userSignal.aborted;
-		if (listening) {
-			userSignal.addEventListener('abort', forward, { once: true });
-		} else {
-			forward();
+		if (userSignal.aborted) {
+			throw new ModelError('aborted', 'model request aborted', { cause: userSignal.reason });
 		}
+		userSignal.addEventListener('abort', forward, { once: true });
 		let phase: 'progress' | undefined;
 		let timer: ReturnType<typeof setTimeout> | undefined;
 		const arm = () => {
@@ -474,6 +487,9 @@ export class ModelRuntime {
 		};
 		try {
 			const outcome = await run();
+			if (outcome.usage) {
+				usage?.push(outcome.usage);
+			}
 			if (phase) {
 				throw progressTimeout();
 			}
@@ -509,9 +525,7 @@ export class ModelRuntime {
 			if (timer) {
 				clearTimeout(timer);
 			}
-			if (listening) {
-				userSignal.removeEventListener('abort', forward);
-			}
+			userSignal.removeEventListener('abort', forward);
 		}
 	}
 

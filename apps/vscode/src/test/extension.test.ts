@@ -12722,7 +12722,28 @@ suite('Images', () => {
 		}
 	});
 
-	test('a transport reset retries the image request once, then falls back to text', async () => {
+	test('a lost image response is never replayed as a second image or a text request', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const stored = await kernel.ctx.attachments.putImage(pngOf(3, 2), 'shot.png');
+			const image: ImageAttachment = { ...stored, origin: 'user' };
+			let calls = 0;
+			useFakeModel(kernel, {
+				name: 'lost response',
+				async chat() {
+					calls += 1;
+					throw new TypeError('terminated');
+				},
+			});
+			const result = await kernel.ctx.agent.runTurn({ text: '', attachments: [image], surface: 'test' });
+			assert.match(result.text, /terminated/);
+			assert.strictEqual(calls, 1);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('a known pre-dispatch refusal can retry the image and then fall back to text', async () => {
 		const kernel = await createTestKernel();
 		try {
 			const stored = await kernel.ctx.attachments.putImage(pngOf(3, 2), 'shot.png');
@@ -12735,7 +12756,7 @@ suite('Images', () => {
 					calls += 1;
 					sawImages.push(hasImageAttachments(request.messages));
 					if (calls <= 2) {
-						throw new TypeError('terminated');
+						throw new ModelError('transport', 'connection refused', { outcome: 'not-sent' });
 					}
 					return { message: { role: 'assistant', content: 'text only' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},

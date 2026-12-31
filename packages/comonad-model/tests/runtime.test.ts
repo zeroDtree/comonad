@@ -76,22 +76,22 @@ suite('retry plan', () => {
 	};
 
 	test('a pre-stream retryable failure schedules another attempt', () => {
-		const plan = planRetry(new ModelError('transport', 'x'), 1, policy, false);
+		const plan = planRetry(new ModelError('transport', 'x', { outcome: 'not-sent' }), 1, policy, false);
 		assert.strictEqual(plan.retry, true);
 		assert.ok((plan.delayMs ?? 0) >= 0 && (plan.delayMs ?? 0) <= 10);
 	});
 
 	test('the pre-stream guard outranks every retryable code', () => {
-		assert.strictEqual(planRetry(new ModelError('transport', 'x'), 1, policy, true).retry, false);
+		assert.strictEqual(planRetry(new ModelError('transport', 'x', { outcome: 'not-sent' }), 1, policy, true).retry, false);
 	});
 
 	test('an exhausted budget stops', () => {
-		assert.strictEqual(planRetry(new ModelError('transport', 'x'), 2, policy, false).retry, false);
+		assert.strictEqual(planRetry(new ModelError('transport', 'x', { outcome: 'not-sent' }), 2, policy, false).retry, false);
 	});
 
 	test('a code outside the policy stops even when the code is retryable in general', () => {
 		const narrow: RetryPolicy = { ...policy, retryableCodes: ['transport'] };
-		assert.strictEqual(planRetry(new ModelError('timeout', 'x'), 1, narrow, false).retry, false);
+		assert.strictEqual(planRetry(new ModelError('rate_limited', 'x'), 1, narrow, false).retry, false);
 	});
 
 	test('a provider Retry-After wins over backoff', () => {
@@ -106,7 +106,7 @@ suite('runtime chat pipeline', () => {
 		const { runtime, fake } = runtimeOf(async (_call, emit) => {
 			calls += 1;
 			if (calls === 1) {
-				throw new ModelError('transport', 'reset');
+				throw new ModelError('transport', 'connection refused', { outcome: 'not-sent' });
 			}
 			emit({ type: 'text', text: 'ok' });
 			emit({ type: 'finish', reason: 'stop' });
@@ -186,7 +186,7 @@ suite('runtime chat pipeline', () => {
 		const { runtime } = runtimeOf(
 			async (call) => {
 				if (call.model === 'model-a') {
-					throw new ModelError('transport', 'always down');
+					throw new ModelError('transport', 'always down', { outcome: 'not-sent' });
 				}
 				return { message: { role: 'assistant', content: 'from b' } as Message };
 			},
@@ -202,13 +202,31 @@ suite('runtime chat pipeline', () => {
 		assert.strictEqual(events.filter((event) => event.type === 'notice' && event.kind === 'retry').length, 1);
 	});
 
+	test('timeouts and unknown outcomes block retries and configured fallbacks even before the first event', async () => {
+		for (const failure of [
+			new ModelError('timeout', 'no headers', { phase: 'connect' }),
+			new ModelError('timeout', 'lost reply', { phase: 'idle' }),
+			new ModelError('transport', 'socket closed'),
+			new ModelError('protocol', 'invalid response'),
+			new ModelError('aborted', 'stopped'),
+			new TypeError('terminated'),
+		]) {
+			const { runtime, fake } = runtimeOf(async () => { throw failure; }, [
+				makeFakeEntry({ id: 'a', fallback: ['b'], retry: { retryableCodes: ['timeout', 'transport', 'protocol'] } }),
+				makeFakeEntry({ id: 'b' }),
+			]);
+			await assert.rejects(runtime.chat({ model: 'a', messages: [], tools: [], ctx: ctxOf() }), (error) => error === failure);
+			assert.strictEqual(fake.calls.length, 1);
+		}
+	});
+
 	test('a narrowed retryableCodes refuses a normally-retryable code', async () => {
 		const { runtime, fake } = runtimeOf(async () => {
-			throw new ModelError('timeout', 'slow');
+			throw new ModelError('rate_limited', 'slow');
 		}, [makeFakeEntry({ retry: { retryableCodes: ['transport'], baseDelayMs: 0, maxDelayMs: 0 } })]);
 		await assert.rejects(
 			runtime.chat({ model: 'fake', messages: [], tools: [], ctx: ctxOf() }),
-			(error: unknown) => error instanceof ModelError && error.code === 'timeout',
+			(error: unknown) => error instanceof ModelError && error.code === 'rate_limited',
 		);
 		assert.strictEqual(fake.calls.length, 1);
 	});
@@ -276,13 +294,14 @@ suite('runtime complete', () => {
 	});
 
 	test('a reasoning-only reply names the cause instead of returning empty', async () => {
+		const billed: number[] = [];
 		const { runtime } = runtimeOf(async () => ({
 			message: { role: 'assistant', content: '', reasoning: 'thinking out loud' } as Message,
 			usage: { input: 10, output: 7 },
 			finish: 'length',
 		}));
 		await assert.rejects(
-			runtime.complete({ model: 'fake', system: 's', prompt: 'p', ctx: ctxOf(), rejectReasoningOnly: true }),
+			runtime.complete({ model: 'fake', system: 's', prompt: 'p', ctx: ctxOf(), rejectReasoningOnly: true, onUsage: (usage) => billed.push(usage.output) }),
 			(error: unknown) =>
 				error instanceof ModelError &&
 				error.code === 'empty_response' &&
@@ -290,6 +309,15 @@ suite('runtime complete', () => {
 				/7 output tokens, finish: length/.test(error.message) &&
 				/output budget was spent thinking/.test(error.message),
 		);
+		assert.deepStrictEqual(billed, [7]);
+	});
+
+	test('a stopped request cannot start an attempt or fall through to another provider', async () => {
+		const { runtime, fake } = runtimeOf(undefined, [makeFakeEntry({ id: 'a', fallback: ['b'] }), makeFakeEntry({ id: 'b' })]);
+		const ctx = { ...ctxOf(), signal: AbortSignal.abort() };
+		await assert.rejects(runtime.chat({ model: 'a', messages: [], tools: [], ctx }), /aborted/);
+		await assert.rejects(runtime.stream({ model: 'a', messages: [], tools: [], ctx }), /aborted/);
+		assert.strictEqual(fake.calls.length, 0);
 	});
 
 	test('a timed-out call throws instead of returning a partial', async () => {
@@ -303,6 +331,17 @@ suite('runtime complete', () => {
 			runtime.complete({ model: 'fake', system: 's', prompt: 'p', ctx: ctxOf(), timeoutMs: 5 }),
 			(error: unknown) => error instanceof ModelError && error.code === 'timeout',
 		);
+	});
+
+	test('an abort-shaped protocol rejection still reports the completion deadline', async () => {
+		const { runtime, fake } = runtimeOf(async (call) => new Promise((_, reject) => {
+			call.ctx.signal.addEventListener('abort', () => reject(new ModelError('aborted', 'stopped')), { once: true });
+		}));
+		await assert.rejects(
+			runtime.complete({ model: 'fake', system: 's', prompt: 'p', ctx: ctxOf(), timeoutMs: 10 }),
+			(error: unknown) => error instanceof ModelError && error.code === 'timeout' && !error.retryable,
+		);
+		assert.strictEqual(fake.calls.length, 1);
 	});
 });
 

@@ -42,7 +42,7 @@ import { instructionBody, loadInstructions, memoryDir, readMemory } from '../lib
 import {
 	isContextOverflow,
 	isImageUnsupported,
-	isTransportFailure,
+	ModelError,
 	parseArguments as parseToolArguments,
 	type ChatResult,
 	type InvocationContext,
@@ -1827,10 +1827,11 @@ export class Agent extends Service {
 				this.notice(state.ref, 'The selected model does not accept images; resending this request as text.');
 				messages = stripImageAttachments(state.messages);
 				completion = await attempt(messages);
-			} else if (isTransportFailure(error) && !streamed && hasImageAttachments(messages) && !off) {
-				// The runtime already retried the same request while nothing streamed — the usual
-				// cause is a stale keep-alive socket. If the connection still refuses, the endpoint
-				// cannot take the picture and the text is still worth answering.
+			} else if (
+				error instanceof ModelError && error.code === 'transport' && error.outcome === 'not-sent' &&
+				error.retryable && !streamed && hasImageAttachments(messages) && !off
+			) {
+				// A lost response may already have been billed. Only retry a proven pre-dispatch failure.
 				state.imagesOff = state.policy.model;
 				this.notice(state.ref, `Images could not be sent to this endpoint (${describe(error)}); resending the request as text.`);
 				messages = stripImageAttachments(state.messages);

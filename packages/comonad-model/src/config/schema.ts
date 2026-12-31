@@ -52,7 +52,7 @@ export interface RetryPolicy {
 
 export const DEFAULT_RETRY_POLICY: RetryPolicy = {
 	maxAttempts: 2,
-	retryableCodes: ['transport', 'timeout', 'rate_limited', 'server'],
+	retryableCodes: ['transport', 'rate_limited', 'server'],
 	baseDelayMs: 250,
 	maxDelayMs: 4_000,
 };
