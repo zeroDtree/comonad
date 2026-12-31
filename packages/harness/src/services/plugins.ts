@@ -278,6 +278,47 @@ export function removeRow(file: string, id: string): void {
 	writeRows(file, readRows(file).filter((row) => row.id !== id));
 }
 
+export interface BundledPlugin {
+	id: string;
+	label: string;
+	dir: string;
+	default: boolean;
+	requires: string[];
+}
+
+/** Manifest-only discovery works in a client that has not created a Cordis application. */
+export function bundledPlugins(folder?: string): BundledPlugin[] {
+	if (!folder || !existsSync(folder)) {
+		return [];
+	}
+	const found: BundledPlugin[] = [];
+	for (const entry of readdirSync(folder, { withFileTypes: true })) {
+		if (!entry.isDirectory()) {
+			continue;
+		}
+		const dir = join(folder, entry.name);
+		try {
+			const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
+				name?: string;
+				displayName?: string;
+				comonad?: { plugin?: boolean; label?: string; bundledDefault?: boolean; requires?: string[] };
+			};
+			const info = manifest.comonad;
+			const required = info?.requires ?? [];
+			if (!info?.plugin || manifest.name !== entry.name || !Array.isArray(required) || required.some(item => typeof item !== 'string')) {
+				continue;
+			}
+			found.push({
+				id: manifest.name, label: info.label ?? manifest.displayName ?? entry.name, dir,
+				default: info.bundledDefault === true, requires: required,
+			});
+		} catch {
+			// Only manifests form part of the catalog. The build checks every bundled package.
+		}
+	}
+	return found.sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /**
  * The host itself. Mounting a row is what applies it: a built-in plugin by name, a user's by file URL
  * or package name — loaded with a real `import()`, because a plugin is a module like any other.
@@ -320,44 +361,11 @@ export class Plugins extends Service {
 		return join(this.pluginRoot, 'plugins');
 	}
 
-	/**
-	 * The plugins that ship with Comonad, as installable sources: a folder of the extension's own
-	 * `packages` that declares itself with a `comonad` block in its `package.json`. Nothing here is
-	 * loaded from the extension folder — an install is what puts a copy in the library, where the
-	 * modules a plugin requires resolve.
-	 */
-	bundled(): { id: string; label: string; dir: string; default: boolean }[] {
-		const folder = this.ctx.host.bundledPluginsPath;
-		if (!folder || !existsSync(folder)) {
-			return [];
-		}
-		const found: { id: string; label: string; dir: string; default: boolean }[] = [];
-		for (const entry of readdirSync(folder, { withFileTypes: true })) {
-			if (!entry.isDirectory()) {
-				continue;
-			}
-			const dir = join(folder, entry.name);
-			try {
-				const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
-					name?: string;
-					displayName?: string;
-					comonad?: { plugin?: boolean; label?: string; bundledDefault?: boolean; requires?: string[] };
-				};
-				if (!manifest.comonad?.plugin || manifest.name !== entry.name) {
-					continue;
-				}
-				found.push({
-					id: manifest.name,
-					label: manifest.comonad.label ?? manifest.displayName ?? entry.name,
-					dir,
-					default: manifest.comonad.bundledDefault === true && !this.missingCapability(manifest.comonad.requires),
-				});
-			} catch {
-				// A folder without a readable manifest is not a plugin source, and saying so once per
-				// folder is noise: the list is what a reader sees, and a source that installs wrong says so.
-			}
-		}
-		return found;
+	/** Only install defaults when this host can provide the services they require. */
+	bundled(): BundledPlugin[] {
+		return bundledPlugins(this.ctx.host.bundledPluginsPath).map(source => ({
+			...source, default: source.default && !this.missingCapability(source.requires),
+		}));
 	}
 
 	/**

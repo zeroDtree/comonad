@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { pdfOf } from '@comonad/harness/testing';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -353,4 +354,45 @@ test('listing from a second process leaves a live writer, its queue and unread i
 	}
 	assert.equal(f.calls.length, 0);
 	assert.equal((await f.run(['session', 'resume', '--json', id])).code, 0);
+});
+
+test('CLI plugin management installs a working PDF reader without touching editor plugins or loading project code', async t => {
+	const f = await fixture(t);
+	const pdf = 'comonad-plugin-pdf';
+	const math = 'comonad-plugin-math';
+	const catalog = JSON.parse((await f.run(['plugin', 'list', '--json'])).stdout);
+	assert.ok(catalog.some((row: { id: string; installed: boolean }) => row.id === pdf && !row.installed));
+	assert.ok(!existsSync(f.library));
+	f.configure();
+	const marker = join(f.ws, 'unexpected');
+	const project = join(f.ws, '.comonad');
+	mkdirSync(project);
+	writeFileSync(join(project, 'cordis.yml'), '- id: probe\n  name: ./probe.cjs\n');
+	writeFileSync(join(project, 'probe.cjs'), 'require("node:fs").writeFileSync("unexpected", "ran")');
+	const editor = join(f.library, 'plugins');
+	mkdirSync(editor);
+	writeFileSync(join(editor, '.defaults.json'), '{}');
+	const original = files(editor);
+	const unsupported = await f.run(['plugin', 'install', math]);
+	assert.equal(unsupported.code, 2);
+	assert.match(unsupported.stderr, /chatWebview/);
+	const lib = join(f.state, 'extensions', 'plugins');
+	assert.ok(!existsSync(join(lib, math)) && !existsSync(join(lib, pdf)));
+	const installed = await f.run(['plugin', 'install', pdf, '--trust', '--allow-plugins']);
+	assert.equal(installed.code, 0, installed.stderr);
+	assert.ok(existsSync(join(lib, pdf, 'dist', 'index.js')));
+	assert.ok(!existsSync(join(lib, 'pdf')));
+	assert.ok(!existsSync(marker));
+	writeFileSync(join(f.ws, 'sample.pdf'), pdfOf(['Ignored text', 'Selected page']));
+	f.reply((_, res) => f.calls.length === 1
+		? send(res, { name: 'read_file', args: { path: 'sample.pdf', pages: '2' } })
+		: send(res, ['ok']));
+	events(await f.run(['run', '--json', 'read']));
+	const result = f.calls[1].messages.find(m => m.role === 'tool')?.content ?? '';
+	assert.match(result, /Selected page/);
+	assert.doesNotMatch(result, /Ignored text/);
+	assert.equal((await f.run(['plugin', 'uninstall', pdf])).code, 0);
+	assert.ok(!existsSync(join(lib, pdf)));
+	assert.deepEqual(files(editor), original);
+	assert.ok(!existsSync(join(f.library, 'cordis.yml')));
 });

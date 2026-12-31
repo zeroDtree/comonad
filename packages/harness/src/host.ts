@@ -109,7 +109,7 @@ export { DEFAULT_IGNORE_OPTIONS, type IgnoreOptions, WorkspaceIgnore } from './l
 export { Checkpoints } from './services/checkpoints';
 export { type CommandSpec, slashName } from './services/commands';
 export { formatModelId, groupModelChoices, providerLabelFor } from './services/model';
-export { type Plugins } from './services/plugins';
+export { bundledPlugins, readRows, type BundledPlugin, type Plugins } from './services/plugins';
 export { REFERENCE_LIMITS, type ReferenceScope, scopeOf } from './services/references';
 export {
 	asList,

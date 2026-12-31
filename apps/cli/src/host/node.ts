@@ -85,6 +85,8 @@ export class NodePaths {
 	readonly library: string;
 	readonly userHome: string;
 	readonly storage;
+	readonly pluginRoot;
+	readonly bundledPluginsPath = join(__dirname, 'plugins');
 	readonly files: PrivateFiles;
 
 	constructor(options: Pick<NodeOptions, 'home' | 'workspace'>, readonly redactor = new SecretRedactor()) {
@@ -95,6 +97,7 @@ export class NodePaths {
 		this.userHome = resolve(options.home || process.env.COMONAD_HOME?.trim() || homedir());
 		this.library = join(this.userHome, '.comonad');
 		this.storage = hostStorage(join(this.library, 'state'));
+		this.pluginRoot = join(this.storage.root, 'extensions');
 		this.files = new PrivateFiles(this.library, this.redactor);
 	}
 }
@@ -102,8 +105,6 @@ export class NodePaths {
 /** Creating this host is read-only. Only startHarness opens writable state. */
 export class NodeHost extends NodePaths implements Host {
 	readonly scratchRoot = this.storage.tmp;
-	readonly pluginRoot = join(this.storage.root, 'extensions');
-	readonly bundledPluginsPath = join(__dirname, 'plugins');
 	readonly defaultKeySource = 'env';
 	readonly access: HostAccess;
 	readonly #trusted: boolean;

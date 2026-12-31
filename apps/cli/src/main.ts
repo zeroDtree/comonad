@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { plugins } from './commands/plugins';
 import { serve } from './commands/serve';
 import { connectSshBridge } from './ssh';
 import { parseArgs } from 'node:util';
@@ -18,6 +19,8 @@ const HELP = `Comonad ${version}
   comonad session resume ID [PROMPT] [--json]     Open a specific conversation
   comonad model list [--json]                     List configured models offline
   comonad model serve --bootstrap-fd FD [--port N]   Serve one SSH connection
+  comonad plugin list [--json]                    List the shipped plugins
+  comonad plugin install|uninstall ID              Manage the CLI copy only
   comonad config [show|trust|untrust]
   comonad config provider ID URL --model NAME [--key-env NAME]
   comonad config model ID                         Select a model
@@ -129,7 +132,9 @@ async function main(controller: AbortController): Promise<number> {
 			}) : undefined,
 		}, controller);
 	}
-	if (command === 'session' && action === 'list' && args.length === 1) {
+	if (command === 'plugin') {
+		await plugins(options.workspace, args, !!values.json);
+	} else if (command === 'session' && action === 'list' && args.length === 1) {
 		const paths = new NodePaths(options);
 		const list = listSessions(paths.storage.sessions, paths.directory)
 			.sort((a, b) => b.updatedAt - a.updatedAt)
