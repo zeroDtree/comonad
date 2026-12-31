@@ -11,7 +11,10 @@ import { brokerCapabilityFor, checkBrokerRequest, gitReadArgv, type BrokerExecRe
 import { sandboxKind, sandboxNested } from '../src/lib/sandbox';
 import { realPathFor } from '../src/lib/scratch';
 import type { ToolContext } from '../src/lib/types';
+import { LocalExecutionHost } from '../src/lib/local-execution';
 import { Broker } from '../src/services/broker';
+import { shellTools } from '../src/tools/shell';
+import { createTestKernel } from '../src/testing';
 import { gitDiff } from '../src/tools/workspace';
 
 function policy(workingDirectory: string, denyReadPaths: string[] = []): ToolContext {
@@ -121,6 +124,78 @@ suite('Nested git_diff', () => {
 		} finally {
 			await row.dispose();
 			rmSync(root, { recursive: true, force: true });
+		}
+	});
+});
+
+suite('Nested shell execution', () => {
+	test('the broker intersects read, write, network and deny policies at every depth', () => {
+		const root = realPathFor(tmpdir());
+		const scratch = join(root, 'scratch');
+		const cap = brokerCapabilityFor(capability(root, scratch));
+		const request: BrokerExecRequest = {
+			type: 'exec', tool: 'run_shell_readonly', command: 'printf ready', workspace: root, cwd: root,
+			mode: 'workspace-only', network: false, denyReadPaths: [join(root, 'inner.txt')],
+		};
+		const decision = checkBrokerRequest(cap, request);
+		assert.ok(decision.ok);
+		assert.strictEqual(decision.options.network, false);
+		assert.strictEqual(decision.options.sandboxMode, 'workspace-read');
+		assert.strictEqual(decision.options.write, 'none');
+		assert.strictEqual(decision.child.read, 'workspace');
+		assert.strictEqual(decision.child.writeScope, 'none');
+		assert.deepStrictEqual(decision.options.denyReadPaths, [join(root, 'outer.txt'), join(root, 'inner.txt')]);
+		const child = checkBrokerRequest(decision.child, {
+			...request, mode: 'workspace-read', network: true, denyReadPaths: [],
+		});
+		assert.ok(child.ok);
+		assert.strictEqual(child.options.network, false);
+		assert.deepStrictEqual(child.options.denyReadPaths, decision.options.denyReadPaths);
+		assert.strictEqual(checkBrokerRequest(cap, { ...request, denyReadPaths: ['relative.txt'] }).ok, false);
+		assert.strictEqual(checkBrokerRequest(cap, { ...request, cwd: scratch }).ok, false);
+		assert.strictEqual(checkBrokerRequest(cap, { ...request, scratch: join(root, '..') }).ok, false);
+		const testShell = checkBrokerRequest(cap, {
+			...request, tool: 'run_shell_test', network: true, scratch: join(scratch, 'inner'),
+		});
+		assert.ok(testShell.ok);
+		assert.strictEqual(testShell.options.sandboxMode, 'workspace-only');
+		assert.strictEqual(testShell.options.write, 'scratch');
+		assert.strictEqual(testShell.options.network, true);
+		assert.strictEqual(testShell.child.tools.has('vscodeTest'), false);
+	});
+
+	test('an authenticated nested tool spawns through the host with the inner restrictions', async t => {
+		if (brokerFromEnv() || sandboxNested() || sandboxKind() === 'none') {
+			return t.skip('needs a local OS sandbox');
+		}
+		const kernel = await createTestKernel({ config: { providers: {} } });
+		const scratch = mkdtempSync(join(tmpdir(), 'br-'));
+		try {
+			const execution = new LocalExecutionHost();
+			Object.assign(kernel.host, { execution });
+			const spawn = t.mock.method(execution, 'spawn');
+			const run = t.mock.method(execution, 'run');
+			const workspace = realPathFor(kernel.host.workspace());
+			writeFileSync(join(workspace, 'inner.txt'), 'inner');
+			writeFileSync(join(workspace, 'outer.txt'), 'outer');
+			await kernel.ctx.plugin(shellTools);
+			const endpoint = await kernel.ctx.broker.open(capability(workspace, scratch));
+			const tool = kernel.ctx.tools.get('run_shell_readonly')!;
+			const ctx = policy(workspace, ['inner.txt']);
+			ctx.policy.network = false;
+			ctx.policy.sandboxMode = 'workspace-only';
+			const result = await nested(endpoint, () => tool.execute({ command: 'printf ready' }, { ...ctx, execution }));
+			assert.match(String(result), /ready/);
+			assert.strictEqual(run.mock.callCount(), 0);
+			assert.strictEqual(spawn.mock.callCount(), 1);
+			const [, cwd, options] = spawn.mock.calls[0]!.arguments;
+			assert.strictEqual(cwd, workspace);
+			assert.strictEqual(options.sandboxMode, 'workspace-read');
+			assert.strictEqual(options.network, false);
+			assert.deepStrictEqual(options.denyReadPaths, [join(workspace, 'outer.txt'), join(workspace, 'inner.txt')]);
+		} finally {
+			await kernel.dispose();
+			rmSync(scratch, { recursive: true, force: true });
 		}
 	});
 });

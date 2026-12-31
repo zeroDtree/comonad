@@ -179,6 +179,8 @@ async function run(
 					workspace,
 					scratch: ctx.scratchDirectory,
 					mode: ctx.policy.sandboxMode,
+					network: ctx.policy.network,
+					denyReadPaths: deniedFiles(workspace, ctx.policy.denyReadPaths),
 					timeoutMs: shellTimeoutSeconds(ctx.policy, requestedTimeout) * 1000,
 					env: brokerEnv(),
 				},

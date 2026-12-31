@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { executionFor } from '../lib/local-execution';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
@@ -14,6 +13,7 @@ import {
 	MAX_BROKER_DEPTH,
 	type BrokerApi,
 	type BrokerCapability,
+	type BrokerDecision,
 	type BrokerExecRequest,
 	type BrokerHandle,
 	type BrokerOpenInput,
@@ -21,6 +21,7 @@ import {
 	type BrokerResponse,
 	type BrokerVscodeRequest,
 } from '../lib/broker-protocol';
+import { executionFor } from '../lib/local-execution';
 import { SecretRedactor } from '../lib/redaction';
 import { killProcessTree, sandboxKind, shellArgv, warmLoginPath } from '../lib/sandbox';
 
@@ -181,7 +182,10 @@ export class Broker extends Service implements BrokerApi {
 		let token: TokenRecord | undefined;
 		let active: { id: string; child: ChildProcess } | undefined;
 		let closed = false;
+		let launching = false;
+		let cancelled = false;
 		const kill = (): void => {
+			cancelled = true;
 			if (active) {
 				killProcessTree(active.child, 'SIGTERM');
 				const child = active.child;
@@ -221,6 +225,11 @@ export class Broker extends Service implements BrokerApi {
 					socket.end();
 					return;
 				}
+				if (!message || typeof message !== 'object') {
+					send(socket, { type: 'error', code: 'BrokerRequestInvalid', message: 'expected a request object' });
+					socket.end();
+					return;
+				}
 				if (!token) {
 					const auth = message as { type?: string; token?: unknown };
 					if (auth.type !== 'auth' || typeof auth.token !== 'string') {
@@ -248,18 +257,26 @@ export class Broker extends Service implements BrokerApi {
 				const request = message as BrokerRequest;
 				if (request.type === 'cancel') {
 					kill();
-					active = undefined;
 					continue;
 				}
-				const decision = checkBrokerRequest(token.capability, request);
+				let decision: BrokerDecision;
+				try {
+					decision = checkBrokerRequest(token.capability, request);
+				} catch {
+					// A path component can be missing, unreadable, or a non-directory.
+					send(socket, { type: 'error', code: 'BrokerRequestInvalid', message: 'cannot resolve requested sandbox paths' });
+					continue;
+				}
 				if (!decision.ok) {
 					send(socket, { type: 'error', code: decision.code, message: decision.message });
 					continue;
 				}
-				if (active) {
+				if (launching || active) {
 					send(socket, { type: 'error', code: 'BrokerRequestInvalid', message: 'a request is already running on this connection' });
 					continue;
 				}
+				launching = true;
+				cancelled = false;
 				void this.spawn(session, socket, token, decision.options, decision.child, request, {
 					get active() {
 						return active;
@@ -268,8 +285,12 @@ export class Broker extends Service implements BrokerApi {
 						active = value;
 					},
 					get closed() {
-						return closed;
+						return closed || cancelled;
 					},
+				}).catch((error: Error) => {
+					send(socket, { type: 'error', code: 'BrokerSpawnFailed', message: error.message });
+				}).finally(() => {
+					launching = false;
 				});
 			}
 		});
@@ -289,6 +310,14 @@ export class Broker extends Service implements BrokerApi {
 			send(socket, { type: 'error', code: 'BrokerSpawnFailed', message: 'no OS sandbox is available on this host' });
 			return;
 		}
+		// Warming the login PATH may outlive the client, session, or parent capability.
+		await warmLoginPath();
+		if (state.closed || !session.tokens.has(parent) || parent.expiresAt < Date.now()) {
+			if (!state.closed) {
+				send(socket, { type: 'error', code: 'BrokerTokenInvalid', message: 'broker token is no longer active' });
+			}
+			return;
+		}
 		// Git never opens another brokered child. Keep the socket and token out of its environment.
 		let childRecord: TokenRecord | undefined;
 		if (request.type !== 'exec' || typeof request.command === 'string') {
@@ -302,13 +331,12 @@ export class Broker extends Service implements BrokerApi {
 			session.tokens.add(childRecord);
 			options.broker = { socket: session.socket, token: childToken };
 		}
-		await warmLoginPath();
 		const argv = request.type === 'vscodeTest'
 			? [request.executable, ...request.args]
 			: typeof request.command === 'string'
 				? shellArgv(request.command)
 				: gitReadArgv(request.command, childCapability.workspace, options.denyReadPaths);
-		const cwd = request.cwd;
+		const cwd = request.type === 'exec' ? childCapability.workspace : request.cwd;
 		let child: ChildProcess;
 		try {
 			child = executionFor(this.ctx.host).spawn(argv, cwd, options);

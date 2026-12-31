@@ -2,6 +2,7 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 import { isInsideReal, realPathFor } from './scratch';
 import {
+	asSandboxMode,
 	isInside,
 	SYSTEM_READ_PREFIXES,
 	sandboxReads,
@@ -77,6 +78,10 @@ export interface GitReadCommand {
 	denyReadPaths: string[];
 }
 
+function absolutePath(value: unknown): value is string {
+	return typeof value === 'string' && isAbsolute(value) && !value.includes('\0');
+}
+
 function validGitRead(command: GitReadCommand): boolean {
 	if (!command || !['status', 'diff', 'staged'].includes(command.git)) {
 		return false;
@@ -85,7 +90,7 @@ function validGitRead(command: GitReadCommand): boolean {
 	return Array.isArray(command.excludes)
 		&& command.excludes.every((item) => path(item) && /^:\(exclude(?:,glob|,literal)?\)/.test(item))
 		&& Array.isArray(command.denyReadPaths)
-		&& command.denyReadPaths.every((item) => path(item) && isAbsolute(item));
+		&& command.denyReadPaths.every(absolutePath);
 }
 
 /** Git can read old file contents from the index even when the sandbox denies their disk paths. */
@@ -111,6 +116,9 @@ export interface BrokerExecRequest {
 	scratch?: string;
 	/** The nested tool's own sandbox mode; the broker checks it is inside the capability. */
 	mode: SandboxMode;
+	/** A nested shell cannot opt into more than its parent allowed. Missing means offline. */
+	network?: boolean;
+	denyReadPaths?: readonly string[];
 	timeoutMs?: number;
 	/** A small whitelist of the caller's environment (HOME/TMPDIR/PATH/...), never secrets. */
 	env?: Record<string, string>;
@@ -274,6 +282,9 @@ function deny(code: BrokerErrorCode, message: string): BrokerDecision {
  * capability is the intersection of the parent capability and the request's own write/read scope.
  */
 export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): BrokerDecision {
+	if (!req || (req.type !== 'exec' && req.type !== 'vscodeTest' && req.type !== 'cancel')) {
+		return deny('BrokerRequestInvalid', 'unknown request type');
+	}
 	if (req.type === 'cancel') {
 		return deny('BrokerRequestInvalid', 'a cancel request does not open a child');
 	}
@@ -284,7 +295,15 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 	if (cap.depth >= MAX_BROKER_DEPTH) {
 		return deny('BrokerDepthExceeded', `sandbox depth ${cap.depth} reached the limit ${MAX_BROKER_DEPTH}`);
 	}
+	if (!absolutePath(req.workspace) || !absolutePath(req.cwd) || (req.scratch !== undefined && !absolutePath(req.scratch))) {
+		return deny('BrokerRequestInvalid', 'expected absolute sandbox paths');
+	}
 	if (req.type === 'exec') {
+		if (asSandboxMode(req.mode) !== req.mode ||
+			(req.network !== undefined && typeof req.network !== 'boolean') ||
+			(req.denyReadPaths !== undefined && (!Array.isArray(req.denyReadPaths) || !req.denyReadPaths.every(absolutePath)))) {
+			return deny('BrokerRequestInvalid', 'invalid nested sandbox policy');
+		}
 		if (typeof req.command !== 'string' && (
 			req.tool !== 'run_shell_readonly' || (req.mode !== 'workspace-read' && req.mode !== 'read-only') || !validGitRead(req.command)
 		)) {
@@ -300,16 +319,15 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		const workspace = realPathFor(req.workspace);
 		const cwd = realPathFor(req.cwd);
 		const scratch = realPathFor(req.scratch ?? cap.scratch);
-		if (!readable(cap, workspace) || !readable(cap, cwd)) {
-			return deny('BrokerCapabilityDenied', `requested workspace ${workspace} is outside the outer read scope`);
+		if (cwd !== workspace || !readable(cap, workspace) || !within([cap.scratch, workspace], scratch)) {
+			return deny('BrokerCapabilityDenied', 'the command must run in a readable workspace with a permitted scratch tree');
 		}
-		const denyReadPaths = git
-			? [...new Set([...cap.denyReadPaths, ...git.denyReadPaths.map((path) => realPathFor(path))])]
-			: cap.denyReadPaths;
-		if (git && (cwd !== workspace || denyReadPaths.some((path) => isInside(path, workspace)))) {
-			return deny('BrokerCapabilityDenied', 'Git cannot read this workspace');
+		const denied = [...(req.denyReadPaths ?? []), ...(git?.denyReadPaths ?? [])];
+		const denyReadPaths = [...new Set([...cap.denyReadPaths, ...denied.map((path) => realPathFor(path))])];
+		if (denyReadPaths.some((path) => isInside(path, workspace))) {
+			return deny('BrokerCapabilityDenied', 'the workspace is denied by policy');
 		}
-		const network = !git && cap.network;
+		const network = !git && cap.network && req.network === true;
 		const requested = writeScopeFor({
 			sandboxMode: req.mode,
 			write: req.tool === 'run_shell_readonly' ? 'none' : req.tool === 'run_shell_test' ? 'scratch' : undefined,
@@ -320,7 +338,7 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		if (write === 'workspace' && !within(cap.writeRoots, workspace)) {
 			return deny('BrokerCapabilityDenied', `requested workspace ${workspace} is outside the outer write roots`);
 		}
-		if (write === 'scratch' && req.tool === 'run_shell_test' && !within(cap.writeRoots, scratch)) {
+		if (write === 'scratch' && !within(cap.writeRoots, scratch)) {
 			return deny('BrokerCapabilityDenied', `requested scratch ${scratch} is outside the outer write roots`);
 		}
 		// A test shell's workspace is read-only; only its scratch has to sit inside the outer capture.
@@ -329,16 +347,13 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		if (write === 'scratch' && req.tool === 'run_shell' && !within(cap.writeRoots, workspace)) {
 			return deny('BrokerCapabilityDenied', `requested workspace ${workspace} is outside the outer write roots`);
 		}
-		let mode: SandboxMode = cap.sandboxMode;
-		if (write === 'all') {
-			mode = 'no-sandbox';
-		} else if (write === 'workspace') {
-			mode = cap.read === 'workspace' || sandboxReads(req.mode) === 'workspace' ? 'workspace-only' : 'workspace-write';
-		} else if (cap.read === 'all' && (req.mode === 'read-only' || req.mode === 'workspace-read')) {
-			// Preserve a narrower read promise when the outer scope can afford it.
-			mode = req.mode;
-		}
-		const profileScratch = write === 'scratch' ? (req.tool === 'run_shell_test' ? scratch : cap.scratch) : scratch;
+		// Both promises matter when the tool narrows a writable mode. In particular a
+		// read-only call in workspace-only mode must never inherit all reads from its parent.
+		const confined = cap.read === 'workspace' || sandboxReads(req.mode) === 'workspace';
+		const mode: SandboxMode = write === 'none'
+			? confined ? 'workspace-read' : 'read-only'
+			: confined ? 'workspace-only' : req.mode;
+		const extraWriteRoots = write === 'scratch' && req.tool === 'run_shell' ? [workspace] : [];
 		const env = git ? undefined : whitelistEnv(req.env);
 		// The test shell's own scratch is authoritative for these; a caller's inherited HOME/TMPDIR
 		// may point at the outer scratch and would make `$COMONAD_SCRATCH` disagree with the tool.
@@ -350,20 +365,23 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		const options: SandboxOptions = {
 			sandboxMode: mode,
 			write: write === 'none' ? 'none' : write === 'scratch' ? 'scratch' : undefined,
-			scratch: profileScratch,
+			scratch,
+			extraWriteRoots,
 			network,
 			denyReadPaths,
 			timeoutMs: timeout(req.timeoutMs),
 			extraEnv: env,
 		};
-		const childWriteRoots = write === 'none' ? [] : write === 'scratch' ? [profileScratch] : write === 'workspace' ? [cap.workspace] : ['/'];
+		const childWriteRoots = write === 'none' ? []
+			: write === 'scratch' ? [scratch, ...extraWriteRoots]
+			: write === 'workspace' ? [workspace] : ['/'];
 		return {
 			ok: true,
 			options,
 			child: {
 				...cap,
 				workspace,
-				scratch: profileScratch,
+				scratch,
 				sandboxMode: mode,
 				writeRoots: childWriteRoots,
 				writeScope: write,
@@ -380,6 +398,10 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 	// therefore read-only; user-data, extensions and the test copy live inside scratch and are writable.
 	if (cap.read !== 'all') {
 		return deny('BrokerCapabilityDenied', 'the outer read scope is confined to the workspace; VS Code needs all reads');
+	}
+	if (!absolutePath(req.scratch) || !absolutePath(req.userData) || !absolutePath(req.extensions) ||
+		!absolutePath(req.executable) || !Array.isArray(req.args) || req.args.some(arg => typeof arg !== 'string' || arg.includes('\0'))) {
+		return deny('BrokerRequestInvalid', 'invalid VS Code launch arguments');
 	}
 	const scratch = realPathFor(req.scratch);
 	const userData = realPathFor(req.userData);
