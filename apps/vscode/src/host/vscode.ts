@@ -12,6 +12,7 @@ import {
 import { type Host, hostStorage } from '@comonad/harness';
 import { chmodSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
 
@@ -30,9 +31,11 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 	/** Saves made by this process, so the watchers do not answer them as external edits. */
 	const written = new Map<string, string>();
 	let cached: { user: SettingsData; workspace: SettingsData; merged: SettingsData } | undefined;
+	let revision = 0;
 
 	const invalidate = (): void => {
 		cached = undefined;
+		revision++;
 	};
 
 	const readLayer = (file: string, label: string): Record<string, unknown> => {
@@ -109,6 +112,38 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 		await updateMany({ [key]: value }, scope ?? defaultWriteScope(key, project));
 	};
 
+	// Reuse a positive capability for settings and history. Command execution independently
+	// resolves the wrapper and refuses a confined command if it has disappeared.
+	let sandbox: { path: string | undefined; kind: ReturnType<typeof sandboxKind> } | undefined;
+	const hostSandbox = () => {
+		const path = process.env.PATH;
+		if (!sandbox || sandbox.path !== path || sandbox.kind === 'none') {
+			sandbox = { path, kind: sandboxKind() };
+		}
+		return sandbox.kind;
+	};
+
+	// Both panels can ask for the same key in the same frame. Only share outstanding
+	// reads. A completed lookup, a write or a change from another window ends sharing.
+	const reading = new Map<string, Promise<string | undefined>>();
+	const secret = (id: string): Promise<string | undefined> => {
+		const pending = reading.get(id);
+		if (pending) {
+			return pending;
+		}
+		const result = Promise.resolve(extension.secrets.get(id)).finally(() => {
+			if (reading.get(id) === result) {
+				reading.delete(id);
+			}
+		});
+		reading.set(id, result);
+		return result;
+	};
+	ctx.effect(() => {
+		const changes = extension.secrets.onDidChange(({ key }) => reading.delete(key));
+		return () => changes.dispose();
+	});
+
 	const service: Host = {
 		storage: hostStorage(extension.globalStorageUri.fsPath),
 		resourceRoot: extension.extensionPath,
@@ -116,10 +151,12 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 		pluginModules: { vscode },
 		pluginCapabilities: ['chatWebview', 'references'],
 		recoverSessions: true,
+		sessionHistoryFile: join(extension.globalStorageUri.fsPath, '.session-history-v1'),
 		home,
 		workspace,
 		trusted,
-		config: () => ({ ...readConfig() }),
+		config: readConfig,
+		settingsRevision: () => revision,
 		layers: () => {
 			const layers = readLayers();
 			return { user: { ...layers.user }, workspace: { ...layers.workspace } };
@@ -127,12 +164,20 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 		update,
 		updateMany,
 		settingsPath: fileOf,
-		secret: (id) => Promise.resolve(extension.secrets.get(id)),
-		setSecret: (id, value) => Promise.resolve(extension.secrets.store(id, value)),
-		deleteSecret: (id) => Promise.resolve(extension.secrets.delete(id)),
+		secret,
+		setSecret: async (id, value) => {
+			reading.delete(id);
+			await extension.secrets.store(id, value);
+			reading.delete(id);
+		},
+		deleteSecret: async (id) => {
+			reading.delete(id);
+			await extension.secrets.delete(id);
+			reading.delete(id);
+		},
 		env: (name) => process.env[name],
 		remoteName: () => vscode.env.remoteName,
-		sandboxKind: () => sandboxKind(),
+		sandboxKind: hostSandbox,
 		ask: async (question, options, multi) => {
 			if (options?.length) {
 				const picked = await vscode.window.showQuickPick(options, { title: question, canPickMany: Boolean(multi), ignoreFocusOut: true });
@@ -144,7 +189,7 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 		notify: (message) => void vscode.window.showInformationMessage(`Comonad: ${message}`),
 	};
 	ctx.log.attach({ write: (line) => output.appendLine(line), show: () => output.show() });
-	ctx.log.message(`host: ${vscode.env.remoteName ? `remote (${vscode.env.remoteName})` : 'local'} · sandbox: ${sandboxKind()}`);
+	ctx.log.message(`host: ${vscode.env.remoteName ? `remote (${vscode.env.remoteName})` : 'local'} · sandbox: ${hostSandbox()}`);
 
 	/** A file change we did not make: drop the cache and let every surface read again. */
 	const external = (uri: vscode.Uri): void => {
@@ -157,6 +202,7 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 		if (text !== undefined && written.get(uri.fsPath) === text) {
 			return;
 		}
+		written.delete(uri.fsPath);
 		invalidate();
 		ctx.emit('settings/file-changed');
 		ctx.emit('settings/changed');

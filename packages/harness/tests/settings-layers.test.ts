@@ -2,9 +2,63 @@
 import * as assert from 'node:assert/strict';
 import { suite, test } from 'node:test';
 import { normalizeAgentPatch, SESSION_KEYS } from '../src/services/settings';
-import { createTestKernel } from '../src/testing';
+import { createTestKernel, useFakeModel } from '../src/testing';
 
 suite('Settings layer boundaries', () => {
+	test('repeated model lookups share validated provider layers until the host invalidates them', async t => {
+		const kernel = await createTestKernel({ config: { providers: {
+			example: { id: 'example', base: 'https://example.invalid', model: 'first', headers: { name: 'one' } },
+		} } });
+		t.after(() => kernel.dispose());
+		const { ctx, host } = kernel;
+		let revision = 1;
+		host.settingsRevision = () => revision;
+		const reads = t.mock.method(host, 'layers');
+		const probe = t.mock.method(host, 'sandboxKind');
+		const entry = ctx.settings.providerLayers().user.example!;
+		entry.headers!.name = 'mutated';
+		const snapshot = ctx.settings.providers()[0]!;
+		assert.ok(Object.isFrozen(snapshot.headers));
+		assert.equal(ctx.settings.providers()[0], snapshot);
+		assert.equal(ctx.model.provider('example')?.headers?.name, 'one');
+		assert.equal(ctx.model.known('example:first'), true);
+		assert.equal(reads.mock.callCount(), 1);
+		assert.equal(probe.mock.callCount(), 0);
+		ctx.settings.get().providers.example!.headers!.name = 'changed';
+		assert.equal(ctx.model.provider('example')?.headers?.name, 'one');
+		host.workspaceValues.providers = { example: null };
+		revision++;
+		assert.equal(ctx.model.known('example:first'), false);
+		assert.equal(reads.mock.callCount(), 2);
+	});
+
+	test('credential and endpoint edits preserve unrelated provider listings', async t => {
+		const first = 'https://one.invalid/v1';
+		const second = 'https://two.invalid/v1';
+		const entry = (id: string, base: string) => ({ id, provider: 'custom', model: 'small', base });
+		const providers = { a: entry('a', first), b: entry('b', first), c: entry('c', second) };
+		const kernel = await createTestKernel({ config: { providers } });
+		t.after(() => kernel.dispose());
+		const { ctx } = kernel;
+		const calls: string[] = [];
+		useFakeModel(kernel, {
+			chat: async () => assert.fail('a listing cannot start a chat'),
+			listModels: async base => { calls.push(base); return ['small']; },
+		});
+		await ctx.model.availableModels();
+		assert.deepEqual(calls.splice(0).sort(), [first, first, second]);
+		await ctx.model.setSecret('a', 'fixture');
+		await ctx.model.availableModels();
+		assert.deepEqual(calls.splice(0), [first, first]);
+		const third = 'https://three.invalid/v1';
+		await ctx.settings.update('providers', { ...providers, b: entry('b', third) }, 'user');
+		await ctx.model.availableModels();
+		assert.deepEqual(calls.splice(0), [third]);
+		await ctx.settings.update('mode', 'plan', 'user');
+		await ctx.model.availableModels();
+		assert.equal(calls.length, 0);
+	});
+
 	test('User excludes Workspace even in nested values and provider maps', async t => {
 		const kernel = await createTestKernel({ config: {
 			model: 'user:model',

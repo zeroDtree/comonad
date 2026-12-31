@@ -297,6 +297,13 @@ declare global {
 	}
 
 	function fillPill(entry?: any, items?: any, current?: any, purpose?: any) {
+		// A usage or history update must not replace the buttons under the keyboard.
+		// The policy link reads the live session id when clicked.
+		const signature = JSON.stringify([current, purpose, items, Boolean(state?.sessionId)]);
+		if (entry.signature === signature) {
+			return;
+		}
+		entry.signature = signature;
 		entry.current = current;
 		entry.trigger.querySelector('.pill-label').textContent = choiceLabel(items, current);
 		entry.trigger.dataset.tip = purpose + '\nCurrent: ' + choiceTitle(items, current);
@@ -6975,6 +6982,7 @@ declare global {
 			return;
 		}
 		chatsOpen = false;
+		post({ type: 'historyVisibility', visible: false });
 		renderChats();
 	}
 
@@ -7656,6 +7664,12 @@ declare global {
 		const message = event.data as ChatHostMessage;
 		switch (message.type) {
 			case 'state':
+				// A state already queued when the title-bar command opened the menu may
+				// predate its visibility acknowledgement. Keep the rows from that command.
+				if (chatsOpen && !Array.isArray(message.sessions) && state?.sessions) {
+					message.sessions = state.sessions;
+					message.sessionTotal = state.sessionTotal;
+				}
 				if (state?.sessionId && state.sessionId === renderedSession && state.sessionId !== message.sessionId) {
 					rememberReadingPlace();
 				}
@@ -7718,7 +7732,20 @@ declare global {
 				break;
 			case 'toggleHistory':
 				// The title-bar icon (comonad.toggleHistory) flips the chat list.
-				chatsOpen = !chatsOpen;
+				if (chatsOpen) {
+					closeChats();
+					break;
+				}
+				if (state && Array.isArray(message.sessions)) {
+					state.sessions = message.sessions;
+					state.sessionTotal = message.sessionTotal;
+					state.historyScope = message.historyScope;
+				}
+				chatsOpen = true;
+				post({ type: 'historyVisibility', visible: true });
+				if (searchQuery) {
+					post({ type: 'search', query: searchQuery });
+				}
 				renderChats();
 				break;
 			case 'changes':

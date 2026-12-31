@@ -450,7 +450,6 @@ export async function configureModel(
 				throw new Error(`Provider “${id}” saved in ${target}. The API key could not be stored. Retry in Settings → Models.`);
 			}
 		}
-		ctx.model.invalidateCatalog(id);
 	} else if (use === 'default') {
 		await ctx.settings.update('model', model, scope);
 	}

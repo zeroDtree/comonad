@@ -388,7 +388,7 @@ function canonicalPath(path: string): string {
 /**
  * An executable on PATH, with the system folders as a fallback: an extension host launched by a
  * window manager can carry a PATH that misses `/usr/bin`, and a sandbox that exists must not look
- * absent because of it. The scan is cheap and deliberately uncached — a stale cache would be worse.
+ * absent because of it. Ordinary commands retain the child's PATH order.
  */
 function findExecutable(name: string, path = process.env.PATH): string | undefined {
 	for (const dir of [...(path ?? '').split(delimiter), '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin']) {
@@ -406,11 +406,25 @@ function findExecutable(name: string, path = process.env.PATH): string | undefin
 	return undefined;
 }
 
+/** macOS ships the wrapper at a fixed location. A PATH search can block on every automount. */
+function sandboxExecutable(kind: SandboxKind): string | undefined {
+	if (kind === 'macos') {
+		const system = '/usr/bin/sandbox-exec';
+		try {
+			accessSync(system, constants.X_OK);
+			return system;
+		} catch {
+			return findExecutable('sandbox-exec');
+		}
+	}
+	return kind === 'bwrap' ? findExecutable('bwrap') : undefined;
+}
+
 export function sandboxKind(): SandboxKind {
-	if (platform() === 'darwin' && findExecutable('sandbox-exec')) {
+	if (platform() === 'darwin' && sandboxExecutable('macos')) {
 		return 'macos';
 	}
-	if (platform() === 'linux' && findExecutable('bwrap')) {
+	if (platform() === 'linux' && sandboxExecutable('bwrap')) {
 		return 'bwrap';
 	}
 	return 'none';
@@ -426,7 +440,7 @@ export function sandboxAvailable(): boolean {
 	if (platform() !== 'linux') {
 		return sandboxKind() !== 'none';
 	}
-	const exe = findExecutable('bwrap');
+	const exe = sandboxExecutable('bwrap');
 	if (!exe) {
 		return false;
 	}
@@ -457,7 +471,7 @@ export function sandboxNested(): boolean {
 	if (nestedProbe !== undefined) {
 		return nestedProbe;
 	}
-	const exe = findExecutable('sandbox-exec');
+	const exe = sandboxExecutable('macos');
 	if (!exe) {
 		nestedProbe = false;
 		return nestedProbe;
@@ -710,7 +724,7 @@ function sandboxArgv(argv: string[], cwd: string, options: SandboxOptions, kind:
 	if (!needsSandbox(options)) {
 		return argv;
 	}
-	const exe = kind === 'macos' ? findExecutable('sandbox-exec') : kind === 'bwrap' ? findExecutable('bwrap') : undefined;
+	const exe = sandboxExecutable(kind);
 	if (!exe) {
 		throw new Error('An OS sandbox is required for this command');
 	}

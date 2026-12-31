@@ -142,6 +142,26 @@ function setup(options: { catalog?: unknown; catalogStatus?: number; entry?: Pro
 }
 
 suite('wire routing', () => {
+	test('credentials are local and the first inference still follows the live gateway family', async () => {
+		const { runtime, transport } = setup();
+		const ref = { providerId: 'opencode-go', model: 'claude-haiku-5-5' };
+		const status = await runtime.credentialStatus(ref);
+		assert.strictEqual(status.keySource, 'stored');
+		assert.deepStrictEqual(Object.keys(status).sort(), ['keyEnvNames', 'keySource']);
+		assert.strictEqual(transport.requests.length, 0);
+		const call = await runtime.resolveCall(ref, ctxOf());
+		assert.strictEqual(transport.requests.length, 1);
+		assert.strictEqual(call.provider.wire, 'messages');
+	});
+
+	test('a failed gateway menu lists only once and retains the credential hint', async () => {
+		const { runtime, transport } = setup({ catalogStatus: 500 });
+		const status = await runtime.menuCatalog('opencode-go', ctxOf());
+		assert.strictEqual(status.keySource, 'stored');
+		assert.strictEqual(status.models, undefined);
+		assert.strictEqual(transport.requests.length, 1);
+	});
+
 	test('the catalog family selects the wire, not the provider default', async () => {
 		const { runtime } = setup();
 		const call = await runtime.resolveCall({ providerId: 'opencode-go', model: 'claude-haiku-5-5' }, ctxOf());

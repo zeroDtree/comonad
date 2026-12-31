@@ -450,7 +450,7 @@ suite('Comonad domain', () => {
 			assert.ok(panel.includes(call), `${call} writes the active chat`);
 		}
 		assert.match(panel, /ctx\.sessions\.updateSettings\(session, \{[\s\S]*?mode: buildMode/, 'the plan card writes its model and mode to the chat');
-		assert.match(panel, /const refreshSession = \(session = ctx\.sessions\.active\(\)\): void/, 'a session refresh resolves the active chat once');
+		assert.match(panel, /const refreshSession = \(session = ctx\.sessions\.displayActive\(\)\): void/, 'a repaint resolves the current display snapshot once');
 		assert.match(panel, /ctx\.on\('sessions\/changed', scheduleSessionRefresh\)/, 'session changes use the coalesced refresh');
 		assert.ok(!panel.includes("ctx.on('sessions/changed', refresh)"), 'a session change no longer rebuilds the model list');
 		const status = readFileSync(join(root, 'src', 'ui', 'status.ts'), 'utf8');
@@ -869,10 +869,7 @@ suite('Cordis kernel', () => {
 			assert.match(document, /id="background-notifications"[^>]*data-key="backgroundNotifications"/, 'the background notification control');
 			const hostScript = readFileSync(join(root, 'src', 'webview', 'settings.ts'), 'utf8');
 			assert.ok(hostScript.includes('renderLiveForm();'), 'live controls refill on every state push');
-			assert.ok(
-				hostScript.includes('Policies, Agent and UI share this fill'),
-				'a remembered Policies tab is filled even when Agent was never shown',
-			);
+			assert.match(hostScript, /showTab\(activeTab, true\)/, 'the initial paint uses the remembered tab');
 			assert.match(hostScript, /function renderBudget\(/, 'the client draws all four dimensions');
 			assert.match(hostScript, /saveBudget\('budget'/, 'and saves the root budget as one object');
 			assert.match(hostScript, /saveBudget\('subagentBudget'/, 'and the child budget as one object');
@@ -972,7 +969,8 @@ suite('Cordis kernel', () => {
 			assert.match(panelSource, /settingsFiles/, 'and the state names both files');
 			const renderSites = panelSource.split('\n').filter((line) => line.includes('settingsDocument(panel.webview'));
 			assert.strictEqual(renderSites.length, 1, 'the document is rendered in one place');
-			assert.match(renderSites[0]!, /scopeState\(initialScope\)/, 'the document and the state agree');
+			assert.match(panelSource, /const first = scopeState\(initialScope\);[\s\S]*panelScopeName = first.defaultScope;/);
+			assert.match(renderSites[0]!, /extensionUri, first\)/, 'the document reuses the initial scope');
 		} finally {
 			panel.dispose();
 			await kernel.dispose();

@@ -1,12 +1,60 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { setImmediate: nextTick } = require('node:timers/promises');
 const { ModelError, makeFakeEntry, makeFakeProtocol, makeFakeProvider } = require('@comonad/model');
 const { ModelHost } = require('../dist/index.js');
 
 const credential = 'fixture-private-credential';
 const ctx = { conversationId: 'chat', turnId: 'turn', requestId: 'request', signal: new AbortController().signal };
 const request = { model: 'fake:fake-small', messages: [{ role: 'user', content: 'test' }], tools: [], ctx };
+
+test('a slow endpoint overlaps the other menus with bounded concurrency and stable Auto order', async () => {
+	const entries = Array.from({ length: 7 }, (_, i) => makeFakeEntry({ id: 'host' + i }));
+	const replies = [];
+	let keys = 0;
+	const protocol = makeFakeProtocol({
+		listModels: () => new Promise(resolve => replies.push(() => resolve(['small']))),
+	});
+	const host = new ModelHost({
+		definitions: [makeFakeProvider()], protocols: [protocol.definition], entries: () => entries,
+		keys: { keyFor: async () => { keys++; return credential; }, env: () => undefined },
+	});
+	const pending = host.availableModels();
+	await nextTick();
+	assert.equal(replies.length, 4);
+	for (const finish of replies.slice(1)) {
+		finish();
+	}
+	await nextTick();
+	assert.equal(replies.length, entries.length);
+	for (const finish of replies.slice(4)) {
+		finish();
+	}
+	replies[0]();
+	assert.deepEqual((await pending).map(row => row.id), entries.map(entry => entry.id + ':small'));
+	assert.equal(keys, entries.length);
+});
+
+test('a superseded menu cannot overwrite fresher labels for the same provider id', async () => {
+	const replies = [];
+	const protocol = makeFakeProtocol({ listModels: () => new Promise(resolve => replies.push(resolve)) });
+	const host = new ModelHost({
+		definitions: [makeFakeProvider()], protocols: [protocol.definition], entries: () => [makeFakeEntry()],
+		keys: { keyFor: async () => credential, env: () => undefined },
+	});
+	const first = host.availableModels();
+	await nextTick();
+	const second = host.availableModels({ refresh: true });
+	await nextTick();
+	replies[1]([{ id: 'fake-small', label: 'Current menu' }]);
+	await second;
+	replies[0]([{ id: 'fake-small', label: 'Obsolete menu' }]);
+	await first;
+	assert.equal(host.describe('fake:fake-small'), 'Current menu');
+	host.invalidateCatalog('fake');
+	assert.notEqual(host.describe('fake:fake-small'), 'Current menu');
+});
 
 function fixture(handler) {
 	const protocol = makeFakeProtocol({

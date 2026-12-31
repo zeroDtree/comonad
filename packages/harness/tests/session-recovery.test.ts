@@ -78,7 +78,7 @@ suite('Scoped durable task recovery', () => {
 	});
 
 	test('trust, workspace, run identity and root ownership are checked before recovery', async () => {
-		const kernel = await createTestKernel({ config: { backgroundNotifications: false } });
+		const kernel = await createTestKernel({ sessionHistory: true, config: { backgroundNotifications: false } });
 		const { sessions, runs } = kernel.ctx;
 		const dir = kernel.host.storage.sessions;
 		const owner = new SessionOwnership(dir, (error) => assert.fail(String(error)));

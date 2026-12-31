@@ -39,6 +39,8 @@ export interface Host {
 	readonly pluginModules?: Readonly<Record<string, object>>;
 	readonly pluginCapabilities?: readonly string[];
 	readonly recoverSessions?: boolean;
+	/** Optional private cache for the editor's history list. The session JSON remains authoritative. */
+	readonly sessionHistoryFile?: string;
 	home(): string;
 	workspace(): string;
 	trusted(): boolean;
@@ -46,6 +48,8 @@ export interface Host {
 	config(): Record<string, unknown>;
 	/** The raw layers, before any key is merged; a workspace is read only while trusted. */
 	layers(): { user: Record<string, unknown>; workspace: Record<string, unknown> };
+	/** Hosts caching their settings can expose a revision that changes on every invalidation. */
+	settingsRevision?(): number;
 	/**
 	 * Writes one key. With no scope it goes where it already lives: the trusted workspace file when
 	 * it declares the key, else the user file.

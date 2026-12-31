@@ -45,6 +45,7 @@ async function fixture(t: TestContext, user: Record<string, unknown> = {}, works
 		input: (_options: { prompt: string; password: boolean }): string | undefined => undefined,
 		confirm: (_text: string, _options: { modal?: boolean }): string | undefined => undefined,
 	};
+	const listing = { probe: async (): Promise<{ ids: string[] }> => ({ ids: [] }) };
 	const panel = {
 		webview: {
 			asWebviewUri: (uri: string) => uri,
@@ -73,7 +74,7 @@ async function fixture(t: TestContext, user: Record<string, unknown> = {}, works
 		catalog: { agents: [] }, tools: { all: () => [tool], layout: () => [{ tool, enabled: false }], visible: () => [] },
 		model: {
 			availableModels: async () => [], definitions: () => [], localStatus: () => ({}),
-			localProviders: () => [{ id: 'desktop' }], keyInfo: async () => ({}), probeModels: async () => ({ ids: [] }),
+			localProviders: () => [{ id: 'desktop' }], keyInfo: async () => ({}), probeModels: () => listing.probe(),
 			known: ctx.model.known.bind(ctx.model), resolveRoute: ctx.model.resolveRoute.bind(ctx.model),
 			providerFor: ctx.model.providerFor.bind(ctx.model), modelInfo: ctx.model.modelInfo.bind(ctx.model),
 			thinkingFor: ctx.model.thinkingFor.bind(ctx.model), invalidateCatalog() {},
@@ -82,7 +83,12 @@ async function fixture(t: TestContext, user: Record<string, unknown> = {}, works
 		agent: { policyFor: ctx.agent.policyFor.bind(ctx.agent), promptBlocks: async () => [] },
 	});
 	t.after(async () => { dispose?.(); await kernel.dispose(); });
-	const open = (scope: string) => commands.get('comonad.openSettings')!(scope);
+	const show = (scope: string) => commands.get('comonad.openSettings')!(scope);
+	const open = async (scope: string) => {
+		show(scope);
+		receive({ type: 'ready' });
+		await setImmediate();
+	};
 	let counter = 0;
 	const send = async (message: SettingsGuestMessage) => {
 		const requestId = ++counter;
@@ -93,7 +99,7 @@ async function fixture(t: TestContext, user: Record<string, unknown> = {}, works
 		return response;
 	};
 	const state = () => out.findLast(msg => msg.type === 'state')!;
-	return { ctx, host, open, send, read, file, mcp, state, prompts, out, close: () => dispose(), enqueue: (msg: SettingsGuestMessage) => receive(msg) };
+	return { ctx, host, show, open, send, read, file, mcp, state, prompts, listing, out, close: () => dispose(), enqueue: (msg: SettingsGuestMessage) => receive(msg) };
 }
 
 suite('Settings panel host', () => {
@@ -102,11 +108,50 @@ suite('Settings panel host', () => {
 	const personal = { providers: { shared: first } };
 	const project = { providers: { shared: second } };
 
+	test('the first ready message produces one settings state and one credential probe', async t => {
+		const { show, enqueue, out, close, ctx } = await fixture(t, personal, project);
+		show('user');
+		await setImmediate();
+		assert.equal(out.length, 0);
+		enqueue({ type: 'ready' });
+		await setImmediate();
+		assert.equal(out.filter(msg => msg.type === 'state').length, 1);
+		assert.equal(out.filter(msg => msg.type === 'providerStatus').length, 2, 'credentials then listing');
+		assert.equal(out.filter(msg => msg.type === 'models').length, 1);
+		const state = out.find(msg => msg.type === 'state')!;
+		assert.equal(state.layerConfigs.user.providers.shared.base, first.base);
+		assert.equal(state.layerConfigs.workspace.providers.shared.base, second.base);
+		assert.ok(!('providers' in state.config) && !('providerEntries' in state));
+		close();
+		const calls = t.mock.method(ctx.sessions, 'active');
+		ctx.emit('sessions/changed', 'another');
+		ctx.emit('settings/changed');
+		await setImmediate();
+		assert.equal(calls.mock.callCount(), 0);
+	});
+
+	test('a slow model probe cannot block a scope change or publish after the panel closed', async t => {
+		const { open, send, enqueue, close, out, listing } = await fixture(t, personal);
+		await open('user');
+		let finish!: () => void;
+		const probe = new Promise<{ ids: string[] }>(resolve => { finish = () => resolve({ ids: ['late'] }); });
+		const started = t.mock.method(listing, 'probe', () => probe);
+		enqueue({ type: 'probeProviders' });
+		const reply = await send({ type: 'selectScope', scope: 'workspace' });
+		assert.equal(started.mock.callCount(), 1);
+		assert.equal(reply.type, 'state');
+		close();
+		const count = out.length;
+		finish();
+		await setImmediate();
+		assert.equal(out.length, count);
+	});
+
 	test('same-id keys are bound to the selected endpoint and scope, including Forget', async t => {
 		const { open, send, host, prompts, enqueue, out } = await fixture(t, personal, project);
 		const writes = t.mock.method(host, 'setSecret');
 		const deletions = t.mock.method(host, 'deleteSecret');
-		open('user');
+		await open('user');
 		const userKey = providerSecretKey(first.base);
 		const projectKey = workspaceProviderSecretKey(host.workspace(), second.base);
 		const user = { type: 'setProviderKey', scope: 'user', id: first.id, base: first.base } as const;
@@ -156,7 +201,7 @@ suite('Settings panel host', () => {
 		const writes = t.mock.method(host, 'setSecret');
 		const deletions = t.mock.method(host, 'deleteSecret');
 		const user = { type: 'setProviderKey', scope: 'user', id: first.id, base: first.base } as const;
-		open('user');
+		await open('user');
 		let shown = 0;
 		prompts.input = () => {
 			shown++;
@@ -182,8 +227,8 @@ suite('Settings panel host', () => {
 		const deletions = t.mock.method(host, 'deleteSecret');
 		const entry = { scope: 'user', id: first.id, base: first.base };
 		let shown = 0;
-		const reopen = () => { shown++; close(); open('user'); };
-		open('user');
+		const reopen = () => { shown++; close(); void open('user'); };
+		await open('user');
 		prompts.input = () => { reopen(); return 'fixture-stale-secret'; };
 		enqueue({ ...entry, type: 'setProviderKey' });
 		await setImmediate();
@@ -198,7 +243,7 @@ suite('Settings panel host', () => {
 
 	test('an external edit of the selected provider layer invalidates both form and JSON saves', async t => {
 		const { open, send, state, read, file } = await fixture(t, personal, project);
-		open('user');
+		await open('user');
 		const baseJson = JSON.stringify(state().providerLayers.user);
 		const entry = { ...first, model: 'new-model' };
 		const external = { providers: { ...personal.providers, other: { ...first, id: 'other' } } };
@@ -214,7 +259,7 @@ suite('Settings panel host', () => {
 		const invalid = { providers: { shared: first, broken } };
 		const { open, send, state, read, file, host } = await fixture(t, invalid, project);
 		const writes = t.mock.method(host, 'updateMany');
-		open('user');
+		await open('user');
 		const baseJson = JSON.stringify(state().providerLayers.user);
 		assert.equal(JSON.parse(baseJson).broken, undefined, 'the editor cannot render the damaged row');
 		const row = { scope: 'user', id: first.id, base: first.base };
@@ -241,7 +286,7 @@ suite('Settings panel host', () => {
 
 	test('Reset and Enable only remove the override the displayed action targeted', async t => {
 		const { open, send, read, file } = await fixture(t, personal, { providers: { shared: null } });
-		open('workspace');
+		await open('workspace');
 		const reset = { type: 'resetProvider', scope: 'workspace', id: first.id } as const;
 		const changed = { ...second, model: 'switched' };
 		writeSettings(file('workspace'), { providers: { shared: changed } });
@@ -263,7 +308,7 @@ suite('Settings panel host', () => {
 		const writes = t.mock.method(host, 'setSecret');
 		const deletions = t.mock.method(host, 'deleteSecret');
 		const action = { scope: 'workspace', id: first.id, base: first.base };
-		open('workspace');
+		await open('workspace');
 		prompts.input = () => {
 			writeSettings(file('user'), project);
 			return 'fixture-key';
@@ -283,7 +328,7 @@ suite('Settings panel host', () => {
 
 	test('late same-URL edits cancel native Delete, while unrelated raw siblings survive row updates', async t => {
 		const { open, send, host, prompts, file, read, state } = await fixture(t, personal);
-		open('user');
+		await open('user');
 		const action = { scope: 'user', id: first.id, base: first.base };
 		const edited = { ...first, model: 'new' };
 		prompts.confirm = () => {
@@ -309,7 +354,7 @@ suite('Settings panel host', () => {
 	test('a Workspace override that would copy User headers requires confirmation and rechecks both files', async t => {
 		const inherited = { ...first, headers: { Authorization: 'sensitive-fixture' } };
 		const { open, send, read, file, prompts } = await fixture(t, { providers: { shared: inherited } });
-		open('workspace');
+		await open('workspace');
 		const source = { type: 'setKeySource', scope: 'workspace', id: first.id, base: first.base, source: 'env' } as const;
 		const save = { type: 'saveProvider', scope: 'workspace', baseJson: '{}', entry: inherited } as const;
 		const confirmations: string[] = [];
@@ -345,7 +390,7 @@ suite('Settings panel host', () => {
 	test('a whole-layer save rejects missing or ambiguous payloads and retains Auto order', async t => {
 		const both = { shared: first, another: { ...second, id: 'another' } };
 		const { open, send, state, read, file } = await fixture(t, { providers: both });
-		open('user');
+		await open('user');
 		const save = { type: 'saveProviders', scope: 'user', baseJson: JSON.stringify(state().providerLayers.user) } as const;
 		assert.equal((await send(save)).type, 'error');
 		assert.equal((await send({ ...save, json: JSON.stringify({ shared: first, SHARED: second }) })).type, 'error');
@@ -362,7 +407,7 @@ suite('Settings panel host', () => {
 		}, workspace);
 		const chat = ctx.sessions.create(ctx.agent.policyFor(), 'chat');
 		ctx.sessions.updateSettings(chat, { mode: 'plan' });
-		open('user');
+		await open('user');
 		assert.equal(state().layerConfigs.user.mode, 'ro');
 		assert.equal(state().layerConfigs.workspace.mode, 'sw');
 		assert.equal(state().config.mode, 'sw');
@@ -384,7 +429,7 @@ suite('Settings panel host', () => {
 		const a = ctx.sessions.create(ctx.agent.policyFor(), 'a');
 		const b = ctx.sessions.create(ctx.agent.policyFor(), 'b');
 		ctx.sessions.setActive(a.id);
-		open('user');
+		await open('user');
 		const files = [read('user'), read('workspace')];
 		const stale = { sessionId: a.id, revision: state().session.revision };
 		ctx.sessions.setActive(b.id);
@@ -419,10 +464,10 @@ suite('Settings panel host', () => {
 
 	test('closing and reopening discards commands still queued by the previous panel', async t => {
 		const { open, close, enqueue, send, read } = await fixture(t);
-		open('user');
+		await open('user');
 		enqueue({ type: 'saveAgent', scope: 'user', config: { mode: 'plan' } });
 		close();
-		open('workspace');
+		await open('workspace');
 		await send({ type: 'selectScope', scope: 'workspace' });
 		assert.equal(read('user').mode, 'sw');
 		assert.equal(read('workspace').mode, undefined);
@@ -431,7 +476,7 @@ suite('Settings panel host', () => {
 	test('an unavailable chat or workspace cannot be silently created or redirected', async t => {
 		const { open, send, ctx, state, read, host } = await fixture(t, {}, { mode: 'aw' });
 		host.trusted = () => false;
-		open('session');
+		await open('session');
 		assert.equal(state().session, null);
 		assert.equal(state().selectedScope, 'user');
 		assert.deepEqual(state().layerKeys.workspace, []);
@@ -451,7 +496,7 @@ suite('Settings panel host', () => {
 		};
 		const C = { url: 'https://fixture.invalid' };
 		const { open, send, read, file, state, mcp } = await fixture(t, { mcpServers: { A } }, { mcpServers: { B } });
-		open('user');
+		await open('user');
 		assert.deepEqual(state().mcpLayers, { user: { A }, workspace: { B } });
 		assert.deepEqual(state().mcpServers, { B });
 		let reloads = 0;
@@ -492,7 +537,7 @@ suite('Settings panel host', () => {
 			providers: { project: { id: 'project', base: 'https://project.invalid', model: 'default' } },
 			modelRoutes: { hook: 'project:default' },
 		});
-		open('user');
+		await open('user');
 		const routes = { hook: 'local/desktop:nested/model:2', compaction: 'remote/remotea:1', softRoute: 'local/offline:kept' };
 		const result = await send({ type: 'saveRoutes', scope: 'user', routes });
 		assert.equal(result.type, 'ok', result.message);
@@ -517,7 +562,7 @@ suite('Settings panel host', () => {
 			toolPrompts: [{ name: 'unloaded', enabled: false }, { name: 'read_file', enabled: true }],
 			subagents: { previous: { files: false, test: true } },
 		}, workspace);
-		open('user');
+		await open('user');
 		const layout = await send({ type: 'prompts', scope: 'user' });
 		assert.equal(layout.scope, 'user');
 		assert.equal(layout.prompts.comonad[0].prefix, 'user');

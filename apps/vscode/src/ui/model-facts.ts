@@ -33,14 +33,15 @@ export function modelFacts(ctx: Context, config: Config) {
  * reconfigured without changing its id. Never post this value or include it in logs. */
 export function modelDestination(ctx: Context, model: string): string {
 	const route = ctx.model.resolveRoute(model);
-	const providerId = ctx.model.providerIdFor(model);
+	const local = route.model.startsWith('local/');
+	const entry = local ? undefined : ctx.model.providerFor(model);
+	const providerId = local ? ctx.model.providerIdFor(model) : entry?.id ?? '';
 	const resolved = ctx.model.modelName(model);
 	const identity = [model, route.hostId, route.model, providerId, resolved];
-	if (route.model.startsWith('local/')) {
+	if (local) {
 		const row = ctx.model.localProviders().find(provider => provider.id === providerId);
 		const bridge = ctx.model.localStatus();
 		return JSON.stringify([...identity, row?.base, row?.definitionId, bridge.state, bridge.stale]);
 	}
-	const entry = ctx.model.providerFor(model);
 	return JSON.stringify([...identity, entry?.origin, entry?.base, entry?.wire, entry?.chatPath]);
 }

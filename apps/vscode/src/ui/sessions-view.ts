@@ -69,13 +69,14 @@ export function sessionsView(ctx: Context): void {
 	const provider: vscode.TreeDataProvider<vscode.TreeItem> = {
 		onDidChangeTreeData: emitter.event,
 		getTreeItem: (element) => element,
-		getChildren: () => {
-			const active = ctx.sessions.active()?.id;
-			return ctx.sessions.list().map((session) => {
+		getChildren: async () => {
+			await ctx.sessions.prepareHistory();
+			const active = ctx.sessions.displayActive()?.id;
+			return ctx.sessions.history().map((session) => {
 				const item = new vscode.TreeItem(session.title, vscode.TreeItemCollapsibleState.None);
 				item.id = session.id;
-				item.description = `${MODE_LABELS[session.policy.workMode]?.split(' — ')[0] ?? session.policy.workMode} · ${ago(session.updatedAt)}${session.cursor ? ' · paused' : ''}`;
-				item.tooltip = `${session.id}\n${session.transcript.length} messages · updated ${new Date(session.updatedAt).toLocaleString()}`;
+				item.description = `${MODE_LABELS[session.policy.workMode]?.split(' — ')[0] ?? session.policy.workMode} · ${ago(session.updatedAt)}${session.paused ? ' · paused' : ''}`;
+				item.tooltip = `${session.id}\n${session.messageCount} messages · updated ${new Date(session.updatedAt).toLocaleString()}`;
 				item.iconPath = new vscode.ThemeIcon(active === session.id ? 'comment-discussion' : 'comment');
 				item.contextValue = 'comonad.session';
 				item.command = { command: 'comonad.openSession', title: 'Open session', arguments: [session.id] };

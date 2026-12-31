@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
+import fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -97,6 +98,24 @@ function directToolContext(kernel: Awaited<ReturnType<typeof createTestKernel>>,
 }
 
 suite('Comonad domain', () => {
+	test('macOS uses the system sandbox before looking at potentially remote PATH entries', {
+		skip: process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec'),
+	}, t => {
+		const path = process.env.PATH;
+		const probe = t.mock.method(fs, 'accessSync');
+		try {
+			process.env.PATH = '/unavailable/automount:/usr/bin';
+			assert.equal(sandboxKind(), 'macos');
+			assert.deepEqual(probe.mock.calls.map(call => call.arguments[0]), ['/usr/bin/sandbox-exec']);
+		} finally {
+			if (path === undefined) {
+				delete process.env.PATH;
+			} else {
+				process.env.PATH = path;
+			}
+		}
+	});
+
 
 	test('run_shell notes files its command creates and proves removals', async (t) => {
 		// A brokered child may only ask for its outer capability; a full-access request is wider than

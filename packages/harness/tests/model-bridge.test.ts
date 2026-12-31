@@ -113,7 +113,7 @@ async function setup(t: TestContext, transport?: HostTransport, options?: ModelB
 	const root = new Context();
 	const fixture = root.plugin(function fixture(ctx: Context) {
 		ctx.provide('host', { secret: async () => 'test-only', workspace: () => '', env: () => undefined });
-		ctx.provide('settings', { get: () => ({ providers: { fake: makeFakeEntry() } }) });
+		ctx.provide('settings', { providers: () => [makeFakeEntry()] });
 		ctx.plugin(logPlugin);
 		ctx.plugin(createModelBridgePlugin(transport, options));
 		ctx.plugin(modelPlugin);
@@ -402,7 +402,7 @@ test('the menu preserves endpoint identity, key hints, defaults and labels from 
 		two: makeFakeEntry({ id: 'two', base: 'https://a.example/', keyEnv: 'KEY_B' }),
 		three: makeFakeEntry({ id: 'three', base: 'https://b.example', keyEnv: 'KEY_C' }),
 	};
-	t.mock.method(ctx.settings, 'get', () => ({ providers }));
+	t.mock.method(ctx.settings, 'providers', () => Object.values(providers));
 	t.mock.method(ctx.host, 'secret', async () => undefined);
 	t.mock.method(ctx.host, 'env', (name: string) => name === 'KEY_B' ? 'test-only' : undefined);
 	ctx.model.registerProtocol(makeFakeProtocol({

@@ -111,6 +111,108 @@ async function fixture(t: TestContext, waitForEditor = false) {
 	return { ctx, calls, sidebar, editor, invoked, commands, slashCommands: loaded.exports!.slashCommands };
 }
 
+test('a collapsed history reads no list on chat switches, then opens with fresh scoped rows', async t => {
+	const { ctx, sidebar, commands } = await fixture(t);
+	const reads = t.mock.method(ctx.sessions, 'history');
+	const first = ctx.sessions.create(ctx.agent.policyFor(), 'first');
+	first.title = 'From this workspace';
+	ctx.sessions.save(first);
+	const second = ctx.sessions.create(ctx.agent.policyFor(), 'next');
+	await waitFor('the new chat', () => sidebar.out.some(m => m.type === 'turns' && m.sessionId === second.id));
+	assert.equal(reads.mock.callCount(), 0);
+	await commands.get('comonad.toggleHistory')!();
+	const menu = sidebar.out.findLast(m => m.type === 'toggleHistory');
+	assert.equal(menu?.sessionTotal, 1);
+	assert.equal(menu?.sessions[0].id, first.id);
+	sidebar.send({ type: 'historyVisibility', visible: true });
+	sidebar.send({ type: 'setHistoryScope', scope: 'all' });
+	assert.equal(sidebar.out.findLast(m => m.type === 'state')?.sessions[0].id, first.id);
+	sidebar.send({ type: 'historyVisibility', visible: false });
+	reads.mock.resetCalls();
+	ctx.sessions.setActive(first.id);
+	await waitFor('the previous chat', () => sidebar.out.some(m => m.type === 'turns' && m.sessionId === first.id));
+	assert.equal(reads.mock.callCount(), 0);
+});
+
+test('streaming never reads the active document per chunk and only publishes the selected chat', async t => {
+	const { ctx, sidebar } = await fixture(t);
+	const session = ctx.sessions.create(ctx.agent.policyFor(), 'live');
+	session.title = 'Persisted';
+	ctx.sessions.save(session);
+	const get = t.mock.method(ctx.sessions, 'get');
+	const config = t.mock.method(ctx.settings, 'get');
+	const ref = { sessionId: session.id, surface: 'panel' };
+	for (let i = 0; i < 128; i++) {
+		ctx.emit('agent/token', ref, 'a');
+		ctx.emit('agent/reasoning', ref, 'b');
+		ctx.emit('agent/token', { ...ref, sessionId: 'hidden' }, 'x');
+	}
+	assert.equal(get.mock.callCount(), 0);
+	assert.equal(config.mock.callCount(), 0);
+	await waitFor('one batch for each stream', () => sidebar.out.some(m => m.type === 'text'));
+	const chunks = sidebar.out.filter(m => m.type === 'text' || m.type === 'reasoning');
+	assert.deepEqual(chunks.map(m => [m.sessionId, m.text]), [[session.id, 'b'.repeat(128)], [session.id, 'a'.repeat(128)]]);
+});
+
+test('the first chunk paints on the next tick, then the stream batches consecutive chunks', async t => {
+	const { ctx, sidebar } = await fixture(t);
+	const session = ctx.sessions.create(ctx.agent.policyFor(), 'stream');
+	await waitFor('chat ready', () => sidebar.out.some(m => m.type === 'turns' && m.sessionId === session.id));
+	const ref = { sessionId: session.id, surface: 'panel' };
+	const chunks = () => sidebar.out.filter(m => m.type === 'text' || m.type === 'reasoning').map(m => m.text);
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	ctx.emit('agent/reasoning', ref, 'thinking');
+	t.mock.timers.tick(1);
+	assert.deepEqual(chunks(), ['thinking']);
+	ctx.emit('agent/token', ref, 'first');
+	t.mock.timers.tick(1);
+	assert.deepEqual(chunks(), ['thinking', 'first']);
+	ctx.emit('agent/token', ref, 'sec');
+	t.mock.timers.tick(1);
+	ctx.emit('agent/token', ref, 'ond');
+	assert.deepEqual(chunks(), ['thinking', 'first']);
+	t.mock.timers.tick(24);
+	assert.deepEqual(chunks(), ['thinking', 'first', 'second']);
+	t.mock.timers.reset();
+});
+
+test('a ready sibling receives the menu without refetching it after every turn', async t => {
+	const { ctx, editor, sidebar } = await fixture(t, true);
+	const lists = t.mock.method(ctx.model, 'availableModels');
+	editor.send({ type: 'ready' });
+	assert.ok(editor.out.some(m => m.type === 'models'));
+	sidebar.send({ type: 'send', sessionId: null, text: 'One turn', requestId: 'cached' });
+	assert.deepEqual(await sidebar.settled('cached'), ['send-accepted', 'send-finished']);
+	assert.equal(lists.mock.callCount(), 0);
+});
+
+test('a settings edit only reloads a changed provider and never waits for an obsolete menu', async t => {
+	const { ctx, sidebar } = await fixture(t);
+	let finish!: () => void;
+	const old = new Promise<[]>(resolve => { finish = () => resolve([]); });
+	const signals: AbortSignal[] = [];
+	t.mock.method(ctx.model, 'availableModels', async (options: { signal: AbortSignal }) => {
+		signals.push(options.signal);
+		return signals.length === 1 ? old : [];
+	});
+	sidebar.out.length = 0;
+	await ctx.settings.update('mode', 'plan', 'user');
+	await waitFor('new mode', () => sidebar.out.some(m => m.type === 'state' && m.mode === 'plan'));
+	assert.equal(signals.length, 0);
+	const edit = (base: string) => ctx.settings.update('providers', {
+		deepseek: { id: 'deepseek', model: 'deepseek-flash', base },
+	}, 'user');
+	await edit('https://slow.invalid/v1');
+	await waitFor('the first listing', () => signals.length === 1);
+	await edit('https://replacement.invalid/v1');
+	await waitFor('a fresh menu', () => sidebar.out.some(m => m.type === 'models'));
+	assert.equal(signals[0]?.aborted, true);
+	assert.equal(signals[1]?.aborted, false);
+	finish();
+	await setImmediate();
+	assert.equal(sidebar.out.filter(m => m.type === 'models').length, 1);
+});
+
 test('the first prompt creates one session for both views and acknowledges only its sender', async t => {
 	const { ctx, sidebar, editor, calls } = await fixture(t);
 	assert.equal(ctx.sessions.active(), undefined);

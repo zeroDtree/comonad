@@ -456,7 +456,7 @@ declare function acquireVsCodeApi(): {
 	 * Draws the selector for one scope and remembers it. `validate` is what a state push uses: a
 	 * persisted workspace scope falls back to User when the window has no trusted folder.
 	 */
-	function showScope(scope?: any, validate?: any) {
+	function showScope(scope?: any, validate?: any, render = true) {
 		if (scope !== 'user' && scope !== 'workspace' && scope !== 'session') {
 			scope = 'user';
 		}
@@ -498,10 +498,9 @@ declare function acquireVsCodeApi(): {
 			status('Checking active chat…');
 		}
 		syncScopeControls();
-		if (state && previous !== scope) {
+		if (render && state && previous !== scope) {
 			renderActive();
 			decorateFields();
-			syncScopeFields();
 		}
 	}
 
@@ -563,7 +562,7 @@ declare function acquireVsCodeApi(): {
 		}
 	}
 
-	function showTab(name?: any) {
+	function showTab(name?: any, initial = false) {
 		name = migrateTab(name);
 		if (!document.querySelector('.tab[data-tab="' + name + '"]')) {
 			name = 'agent';
@@ -597,19 +596,14 @@ declare function acquireVsCodeApi(): {
 			pane.hidden = pane.dataset.pane !== name;
 		}
 		if (name === 'prompts') {
-			// Paint the last slice (or "reading…") before asking for a fresh one, so reopening the tab
-			// is never a blank page.
-			renderPrompts();
-			renderInspectPrompts();
 			post({ type: 'prompts' });
 			requestInspectPrompts();
 		}
 		if (name === 'tools') {
-			renderTools();
 			post({ type: 'prompts' });
 		}
-		if (name === 'models') {
-			// Fresh rows on entry — the render itself must not post; it runs on every state push.
+		if (name === 'models' && !initial) {
+			// The host already started a probe in response to ready.
 			post({ type: 'probeProviders' });
 		}
 		// Only the tab on screen is drawn — the pushes that landed while it was hidden are cached, and
@@ -1053,7 +1047,7 @@ declare function acquireVsCodeApi(): {
 	 */
 	let fieldSeq = 0;
 	function decorateFields() {
-		for (const field of document.querySelectorAll('#content .field')) {
+		for (const field of document.querySelectorAll('#content section[data-pane]:not([hidden]) .field')) {
 			if (!field.closest('.budget-grid')) {
 				const rows = [...field.querySelectorAll(':scope > .row')];
 				const structural = Boolean(
@@ -1154,6 +1148,11 @@ declare function acquireVsCodeApi(): {
 		if (!node.options) {
 			return;
 		}
+		const signature = JSON.stringify(items);
+		if (node._items === signature && node.value === current) {
+			return;
+		}
+		node._items = signature;
 		node.innerHTML = '';
 		for (const entry of Object.entries(items || {})) {
 			const optionNode = option(entry, current);
@@ -1179,6 +1178,8 @@ declare function acquireVsCodeApi(): {
 			optionNode.disabled = Boolean(locked && confined);
 			if (optionNode.disabled) {
 				optionNode.title = 'This host has no OS sandbox, so only No sandbox can be used.';
+			} else {
+				optionNode.title = state.labels.sandboxes?.[optionNode.value] ?? optionNode.value;
 			}
 		}
 		if (locked && node.value !== 'no-sandbox') {
@@ -1531,6 +1532,12 @@ declare function acquireVsCodeApi(): {
 		if (document.activeElement === node || (node._combo?.open && node._combo.wrap.contains(document.activeElement))) {
 			return;
 		}
+		const last = node._listing;
+		if (last && last.models === models && last.entryId === entryId && last.currentRef === currentRef && last.value === node.value) {
+			refreshModelCombo(node);
+			return;
+		}
+		node._listing = undefined;
 		node.innerHTML = '';
 		if (entryId === 'auto') {
 			const auto = (models || []).find((m?: any) => m.id === 'auto');
@@ -1560,6 +1567,7 @@ declare function acquireVsCodeApi(): {
 		}
 		node.value = desired;
 		node._modelChoices = choices;
+		node._listing = { models, entryId, currentRef, value: node.value };
 		refreshModelCombo(node);
 	}
 
@@ -1593,6 +1601,7 @@ declare function acquireVsCodeApi(): {
 					provNode.disabled = true;
 				}
 			}
+			node._listing = undefined;
 			node.innerHTML = '';
 			if (ref && ref !== 'auto') {
 				const label = ref + '  (unavailable)';
@@ -1631,6 +1640,8 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		const models = (state && state.models) || [];
+		const providers = providersIn(models);
+		const routes = configOf()?.modelRoutes || {};
 		for (const key of ['compaction', 'softRoute', 'hook', 'dangerReview']) {
 			const provNode = $('route-' + key + '-provider');
 			const node = $('route-' + key);
@@ -1640,13 +1651,13 @@ declare function acquireVsCodeApi(): {
 			if ((provNode && document.activeElement === provNode) || document.activeElement === node) {
 				continue;
 			}
-			const current = (configOf()?.modelRoutes || {})[key] || '';
+			const current = routes[key] || '';
 			const entryId = current ? current.split(':')[0] : '';
 			if (provNode) {
 				provNode.innerHTML = '';
 				provNode.append(option(['', "Chat's own model"], ''));
 				provNode.append(option(['auto', 'Auto'], ''));
-				for (const p of providersIn(models)) {
+				for (const p of providers) {
 					provNode.append(option([p.id, p.label], ''));
 				}
 				provNode.value = entryId;
@@ -1872,60 +1883,67 @@ declare function acquireVsCodeApi(): {
 
 	function renderLiveForm() {
 		const config = configOf() || {};
-		fillSelect($('mode'), state.labels.modes, config.mode);
-		fillSelect($('approval'), state.labels.approvals, config.approval);
-		fillSelect($('dangerous-commands'), state.labels.dangerous, config.dangerousCommands);
-		fillSelect($('approval-response'), state.labels.approvalResponses, config.approvalResponse);
-		fillSelect($('sandbox-mode'), state.labels.sandboxes, config.sandboxMode);
-		lockSandboxSelect($('sandbox-mode'), state.environment && state.environment.sandbox === 'none');
-		fillSelect($('scratch-cleanup'), state.labels.scratchCleanups || {}, config.scratchCleanup);
-		fillSelect($('display'), state.labels.displays, config.displayForm);
-		fillSelect($('toolCard'), state.labels.toolCards, config.toolCard);
-		put($('prompt-fold-lines'), String(config.promptFoldLines));
-		put($('scratch-retain-days'), String(config.scratchRetainDays));
-		fillSelect($('context'), state.labels.contexts, config.contextForm);
-		put($('compaction-headroom'), String(config.compactionHeadroom));
-		put($('compaction-retain'), String(config.compactionRetainPercent));
-		fillModels(state.models, config.model);
-		renderModelPreferences(config);
-		put($('context-window'), String(config.contextWindow ?? 0));
 		const checked = (id?: any, value?: any) => {
 			const node = $(id);
 			if (node && document.activeElement !== node) {
 				node.checked = Boolean(value);
 			}
 		};
-		checked('auto-collapse-process', config.autoCollapseProcess);
-		checked('network', config.network);
-		put($('wd'), config.workingDirectory);
-		put($('timeout'), String(config.commandTimeout));
-		checked('timeout-override', config.commandTimeoutOverride);
-		checked('question-notification', config.questionNotification);
-		checked('exclude-comonad', config.excludeComonadFromReview);
-		checked('exclude-gitignored', config.excludeGitignoredFromReferences);
-		checked('exclude-comonad-refs', config.excludeComonadFromReferences);
-		checked('chat-window', config.chatWindow);
-		checked('allow-full-access', config.allowFullAccess);
-		checked('skills-index', config.skills);
-		checked('load-instructions', config.instructions);
-		checked('load-memory', config.memory);
-		checked('checkpoints-on', config.checkpoints);
-		put($('budget-usd'), String(config.budgetUsd ?? 0));
-		put($('grep-max-hits'), String(config.grepMaxHits));
-		put($('plans'), config.planDirectory);
-		renderBudget('', config.budget);
-		put($('deny'), (config.denyReadPaths || []).join('\n'));
-		const environment = state.environment || {};
-		const note = $('environment-note');
-		if (note) {
-			const where = environment.remote ? `Remote window (${environment.remote})` : 'Local window';
-			const sandbox = environment.sandbox === 'none' ? 'no OS sandbox' : `sandbox: ${environment.sandbox}`;
-			const shortName = (id?: any) => ((state.labels.sandboxes && state.labels.sandboxes[id]) || id).split(' — ')[0];
-			const mode = config.sandboxMode ? ` · mode: ${shortName(config.sandboxMode)}` : '';
-			note.textContent =
-				environment.sandbox === 'none'
-					? `${where} · ${sandbox}${mode} — only No sandbox can be used; shell commands still need network access on.`
-					: `${where} · ${sandbox}${mode}`;
+		if (activeTab === 'agent') {
+			fillSelect($('context'), state.labels.contexts, config.contextForm);
+			put($('compaction-headroom'), String(config.compactionHeadroom));
+			put($('compaction-retain'), String(config.compactionRetainPercent));
+			put($('wd'), config.workingDirectory);
+			put($('timeout'), String(config.commandTimeout));
+			checked('timeout-override', config.commandTimeoutOverride);
+			put($('plans'), config.planDirectory);
+			renderBudget('', config.budget);
+		} else if (activeTab === 'models') {
+			fillModels(state.models, config.model);
+			renderModelPreferences(config);
+			put($('context-window'), String(config.contextWindow ?? 0));
+		} else if (activeTab === 'ui') {
+			fillSelect($('display'), state.labels.displays, config.displayForm);
+			fillSelect($('toolCard'), state.labels.toolCards, config.toolCard);
+			put($('prompt-fold-lines'), String(config.promptFoldLines));
+			checked('auto-collapse-process', config.autoCollapseProcess);
+			checked('question-notification', config.questionNotification);
+			checked('exclude-comonad', config.excludeComonadFromReview);
+			checked('exclude-gitignored', config.excludeGitignoredFromReferences);
+			checked('exclude-comonad-refs', config.excludeComonadFromReferences);
+			checked('chat-window', config.chatWindow);
+			put($('grep-max-hits'), String(config.grepMaxHits));
+		} else if (activeTab === 'plugins') {
+			checked('skills-index', config.skills);
+			checked('load-instructions', config.instructions);
+			checked('load-memory', config.memory);
+			checked('checkpoints-on', config.checkpoints);
+		} else if (activeTab === 'policies') {
+			renderRules();
+			fillSelect($('mode'), state.labels.modes, config.mode);
+			fillSelect($('approval'), state.labels.approvals, config.approval);
+			fillSelect($('dangerous-commands'), state.labels.dangerous, config.dangerousCommands);
+			fillSelect($('approval-response'), state.labels.approvalResponses, config.approvalResponse);
+			fillSelect($('sandbox-mode'), state.labels.sandboxes, config.sandboxMode);
+			lockSandboxSelect($('sandbox-mode'), state.environment && state.environment.sandbox === 'none');
+			fillSelect($('scratch-cleanup'), state.labels.scratchCleanups || {}, config.scratchCleanup);
+			put($('scratch-retain-days'), String(config.scratchRetainDays));
+			checked('network', config.network);
+			checked('allow-full-access', config.allowFullAccess);
+			put($('budget-usd'), String(config.budgetUsd ?? 0));
+			put($('deny'), (config.denyReadPaths || []).join('\n'));
+			const environment = state.environment || {};
+			const note = $('environment-note');
+			if (note) {
+				const where = environment.remote ? `Remote window (${environment.remote})` : 'Local window';
+				const sandbox = environment.sandbox === 'none' ? 'no OS sandbox' : `sandbox: ${environment.sandbox}`;
+				const shortName = (id?: any) => ((state.labels.sandboxes && state.labels.sandboxes[id]) || id).split(' — ')[0];
+				const mode = config.sandboxMode ? ` · mode: ${shortName(config.sandboxMode)}` : '';
+				note.textContent =
+					environment.sandbox === 'none'
+						? `${where} · ${sandbox}${mode} — only No sandbox can be used; shell commands still need network access on.`
+						: `${where} · ${sandbox}${mode}`;
+			}
 		}
 	}
 
@@ -3334,8 +3352,7 @@ declare function acquireVsCodeApi(): {
 
 	function openProviderEditor(id?: any, refresh = false) {
 		const editor = $('provider-editor');
-		const entry = state?.layerConfigs?.[activeScope]?.providers?.[id] ||
-			(!state?.layerConfigs && state?.providerEntries?.find((row: any) => row.id === id));
+		const entry = state?.layerConfigs?.[activeScope]?.providers?.[id];
 		if (!editor || !entry || activeScope === 'session') {
 			if (editor && !providerEditorDirty) {
 				closeProviderEditor();
@@ -3639,8 +3656,7 @@ declare function acquireVsCodeApi(): {
 
 	/** The Models tab: the provider list, the JSON map, its status, and the routes. */
 	function renderModels() {
-		renderModelSummary();
-		renderProviderList();
+		renderProviderStatus();
 		renderLocalProviders();
 		if (editingProvider && !providerEditorDirty) {
 			openProviderEditor(editingProvider, true);
@@ -3654,6 +3670,12 @@ declare function acquireVsCodeApi(): {
 			}
 		}
 		fillRoutes();
+	}
+
+	// As each endpoint responds, keep the editor and all four route pickers intact.
+	function renderProviderStatus() {
+		renderModelSummary();
+		renderProviderList();
 		const status = $('provider-status');
 		if (status) {
 			status.innerHTML = '';
@@ -4600,9 +4622,6 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		releaseScopeLocks();
-		renderRules();
-		// Live controls are always safe to redraw: a focused field is left alone by put().
-		// Policies, Agent and UI share this fill, so a remembered Policies tab is never left empty.
 		renderLiveForm();
 		switch (activeTab) {
 			case 'policies':
@@ -4708,7 +4727,7 @@ declare function acquireVsCodeApi(): {
 				providerStatus = message.rows;
 				if (activeTab === 'models') {
 					releaseScopeLocks();
-					renderModels();
+					renderProviderStatus();
 					syncScopeFields();
 				}
 				break;
@@ -4755,7 +4774,7 @@ declare function acquireVsCodeApi(): {
 						document.activeElement.blur();
 					}
 				}
-				state = message;
+				state = { ...message, models: message.models ?? state?.models ?? [] };
 				// The host keeps the last status snapshot and sends it with the rows it describes, so an
 				// unrelated settings write cannot make an already-read key flash back to "checking…".
 				if (Array.isArray(message.providerStatus)) {
@@ -4767,19 +4786,22 @@ declare function acquireVsCodeApi(): {
 					sessionAvailable: Boolean(message.sessionAvailable ?? (message.session && message.session.id)),
 					sessionTitle: message.sessionTitle || (message.session && message.session.title) || '',
 				};
-				showScope(activeScope, true);
-				renderActive();
-				decorateFields();
-				if (search && search.value.trim()) {
-					applySearch();
-				}
+				// showTab draws the initial form. Later pushes already have a selected tab.
+				showScope(activeScope, true, false);
 				if (!ready) {
 					ready = true;
-					showTab(activeTab);
-				} else if (changedChat && (activeTab === 'prompts' || activeTab === 'tools')) {
-					post({ type: 'prompts' });
-					if (activeTab === 'prompts') {
-						requestInspectPrompts();
+					showTab(activeTab, true);
+				} else {
+					renderActive();
+					decorateFields();
+					if (search && search.value.trim()) {
+						applySearch();
+					}
+					if (changedChat && (activeTab === 'prompts' || activeTab === 'tools')) {
+						post({ type: 'prompts' });
+						if (activeTab === 'prompts') {
+							requestInspectPrompts();
+						}
 					}
 				}
 				revealLanding();
@@ -4830,13 +4852,16 @@ declare function acquireVsCodeApi(): {
 				break;
 			case 'models': {
 				state.models = Array.isArray(message.models) ? message.models : state.models;
+				// Hidden pickers can contain thousands of options. The Models tab fills them
+				// from state when first shown, including listings received on another tab.
+				if (activeTab !== 'models') {
+					break;
+				}
 				const config = configOf() || (state && state.config) || {};
 				releaseScopeLocks();
 				fillModels(message.models, config.model);
 				fillRoutes();
-				if (activeTab === 'models') {
-					renderModelSummary();
-				}
+				renderModelSummary();
 				syncScopeFields();
 				break;
 			}

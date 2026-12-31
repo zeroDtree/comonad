@@ -37,7 +37,7 @@ function documentFor(name) {
 	});
 }
 
-async function view(t, name, width = 900, height = 680) {
+async function view(t, name, width = 900, height = 680, initialState = {}) {
 	const p = await browser.newPage({ viewport: { width, height }, colorScheme: 'dark' });
 	const errors = [];
 	p.setDefaultTimeout(3500);
@@ -58,15 +58,15 @@ async function view(t, name, width = 900, height = 680) {
 		const resources = name === 'local' ? '../vscode-local/resources' : 'resources';
 		return route.fulfill({ path: join(app, resources, file) });
 	});
-	await p.addInitScript(() => {
-		let preferences = {};
+	await p.addInitScript(initial => {
+		let preferences = initial;
 		window.out = [];
 		window.acquireVsCodeApi = () => ({
 			getState: () => preferences,
 			setState: next => { preferences = next; },
 			postMessage: data => window.out.push(structuredClone(data)),
 		});
-	});
+	}, initialState);
 	await p.goto('https://webview.invalid/index.html');
 	await p.evaluate(() => {
 		document.documentElement.style.setProperty('--vscode-font-size', '13px');
@@ -121,7 +121,7 @@ const settings = {
 		toolCards: { collapsed: 'Collapsed' }, contexts: { rendered: 'Rendered' },
 	},
 	models, definitions, endpoints: [{ ...entry, providerLabel: 'Custom', definitionId: 'custom', origin: 'user' }],
-	providerEntries: [entry], providerStatus: [{ ...entry, key: 'keychain', listed: 2 }], mcpServers: { B: server },
+	providerStatus: [{ ...entry, key: 'keychain', listed: 2 }], mcpServers: { B: server },
 	mcp: [], tools: [], subagents: { agents: [], grants: {} }, workspace: '/sample',
 	environment: { sandbox: 'sandbox-exec' }, localModelHost: { state: 'ready' }, localProviders: [],
 };
@@ -132,6 +132,64 @@ async function switchScope(p, name) {
 	assert.equal(request.scope, name);
 	await emit(p, { ...settings, selectedScope: name, requestId: request.requestId });
 }
+
+test('a remembered Policies tab opens with current permissions before Agent is visited', async t => {
+	const p = await view(t, 'settings', 900, 680, { tab: 'policies' });
+	const user = { ...settings.layerConfigs.user, permissions: { deny: ['shell(git clean)'] } };
+	await emit(p, { ...settings, layerConfigs: { ...settings.layerConfigs, user } });
+	assert.ok(await p.isVisible('#mode'));
+	assert.equal(await p.inputValue('#mode'), 'ro');
+	assert.equal(await p.inputValue('#rules-deny'), 'shell(git clean)');
+	assert.equal(await p.locator('#context option').count(), 0);
+	await p.click('#tab-agent');
+	assert.equal(await p.inputValue('#context'), user.contextForm);
+});
+
+test('restoring the Models tab uses the initial host probe only', async t => {
+	const p = await view(t, 'settings', 900, 680, { tab: 'models' });
+	await emit(p, settings);
+	assert.equal(await p.inputValue('#model'), config.model);
+	assert.equal(await last(p, 'probeProviders'), undefined);
+	await p.click('#tab-agent');
+	await p.click('#tab-models');
+	assert.equal((await last(p, 'probeProviders')).type, 'probeProviders');
+});
+
+test('a hidden model picker defers its options and opens with the newest listing', async t => {
+	const p = await view(t, 'settings');
+	const options = [...models, ...Array.from({ length: 200 }, (_, i) => ({
+		...models[1], id: 'remote/sample:row-' + i, modelId: 'row-' + i, label: 'Row ' + i,
+	}))];
+	await emit(p, settings, { type: 'models', models: options });
+	assert.equal(await p.locator('#model option').count(), 0);
+	assert.equal(await p.locator('#mode option').count(), 0);
+	await p.click('#tab-models');
+	assert.equal(await p.locator('#model option').count(), 201);
+	assert.equal(await p.inputValue('#model'), config.model);
+	const first = await p.locator('#model option').first().elementHandle();
+	await emit(p, { ...settings, models: undefined }, { type: 'providerStatus', rows: [] });
+	assert.equal(await first.evaluate(node => node.isConnected), true);
+	await emit(p, { ...settings, models: [] });
+	assert.equal(await first.evaluate(node => node.isConnected), false);
+	assert.equal(await p.locator('#model option').count(), 1);
+});
+
+test('a collapsed history can open on demand and a concurrent repaint preserves rows and focus', async t => {
+	const p = await view(t, 'chat', 430, 680);
+	await emit(p, { ...chat, sessions: undefined }, empty('a'), {
+		type: 'toggleHistory', historyScope: 'workspace', sessionTotal: 1,
+		sessions: [{ id: 'a', title: 'Recent title', updatedAt: Date.now(), active: true }],
+	});
+	assert.equal((await last(p, 'historyVisibility')).visible, true);
+	await emit(p, { ...chat, sessions: undefined });
+	assert.ok(await p.getByText('Recent title', { exact: true }).isVisible());
+	await emit(p, { type: 'toggleHistory' });
+	assert.equal((await last(p, 'historyVisibility')).visible, false);
+	await p.click('[data-control="mode"] .pill-trigger');
+	await p.locator('#mode-choices button').first().focus();
+	await emit(p, chat);
+	assert.ok(await p.evaluate(() => document.activeElement.closest('#mode-choices') !== null));
+});
 
 test('the last chunk and authoritative text render when settlement beats the next frame', async t => {
 	const p = await view(t, 'chat', 360, 640);

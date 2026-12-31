@@ -5,6 +5,7 @@
  * and a key change or TTL refreshes it. "Providers disagree on the shape" is handled
  * here, once, not in every vendor.
  */
+import { createHash } from 'node:crypto';
 import { mergeFacts } from '../config/facts';
 import type { ResolvedProvider } from '../config/schema';
 import type { ModelInfo } from '../types';
@@ -49,23 +50,28 @@ function shapeModels(models: readonly ModelInfo[], rules: { prefix: string; skip
 interface CatalogEntry {
 	models: ModelInfo[];
 	at: number;
-	keyFingerprint: string;
+	identity: string;
 }
 
-/** A short non-cryptographic fingerprint, so a key change misses the cache without a hook. */
-function fingerprint(key: string | undefined): string {
-	if (!key) {
-		return 'none';
-	}
-	let hash = 5381;
-	for (let index = 0; index < key.length; index++) {
-		hash = ((hash << 5) + hash + key.charCodeAt(index)) | 0;
-	}
-	return `${key.length}:${(hash >>> 0).toString(36)}`;
+interface PendingListing {
+	identity: string;
+	controller: AbortController;
+	result: Promise<ModelInfo[]>;
+	readers: number;
+}
+
+/** An instance id may be reused for a different endpoint or account. Do not retain the
+ * credential or configured headers in an account-level cache key. */
+function fingerprint(wire: ResolvedProvider): string {
+	return createHash('sha256').update(JSON.stringify([
+		wire.definitionId, wire.protocolId, wire.modelsURL, wire.key, wire.auth, wire.headers,
+		wire.options, wire.modelRules.prefix, wire.modelRules.skip?.toString(), wire.overrides,
+	])).digest('hex');
 }
 
 export class ModelCatalog {
 	private readonly cache = new Map<string, CatalogEntry>();
+	private readonly pending = new Map<string, PendingListing>();
 
 	constructor(private readonly ttlMs: number = 10 * 60_000) {}
 
@@ -73,31 +79,81 @@ export class ModelCatalog {
 	async list(
 		providerId: string,
 		wire: ResolvedProvider,
-		fetchModels: () => Promise<ModelInfo[]>,
+		fetchModels: (signal: AbortSignal) => Promise<ModelInfo[]>,
 		now: () => number = Date.now,
+		signal?: AbortSignal,
 	): Promise<ModelInfo[]> {
-		const keyFingerprint = fingerprint(wire.key);
+		signal?.throwIfAborted();
+		const identity = fingerprint(wire);
 		const cached = this.cache.get(providerId);
-		if (cached && cached.keyFingerprint === keyFingerprint && now() - cached.at < this.ttlMs) {
+		if (cached && cached.identity === identity && now() - cached.at < this.ttlMs) {
 			return cached.models;
 		}
-		const listed = shapeModels(await fetchModels(), wire.modelRules);
-		const models = listed.map((entry) => {
+		if (cached && cached.identity !== identity) {
+			this.cache.delete(providerId);
+		}
+		let pending = this.pending.get(providerId);
+		if (!pending || pending.identity !== identity) {
+			const controller = new AbortController();
+			const result = this.load(wire, fetchModels, controller.signal).then(models => {
+				// A forced refresh, credential rotation or invalidation may have overtaken us.
+				if (this.pending.get(providerId)?.controller === controller) {
+					this.cache.set(providerId, { models, at: now(), identity });
+				}
+				return models;
+			}).finally(() => {
+				if (this.pending.get(providerId)?.controller === controller) {
+					this.pending.delete(providerId);
+				}
+			});
+			pending = { identity, result, controller, readers: 0 };
+			this.pending.set(providerId, pending);
+		}
+		// Chat, settings and credential probes can share a listing. Stopping any one of
+		// them must release its own wait without aborting the others.
+		pending.readers++;
+		const { result, controller } = pending;
+		try {
+			if (!signal) {
+				return await result;
+			}
+			return await new Promise<ModelInfo[]>((resolve, reject) => {
+				const cancel = () => reject(signal.reason);
+				if (signal.aborted) {
+					cancel();
+				} else {
+					signal.addEventListener('abort', cancel, { once: true });
+				}
+				result.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+			});
+		} finally {
+			if (--pending.readers === 0 && signal?.aborted) {
+				if (this.pending.get(providerId) === pending) {
+					this.pending.delete(providerId);
+				}
+				controller.abort(signal.reason);
+			}
+		}
+	}
+
+	private async load(wire: ResolvedProvider, fetchModels: (signal: AbortSignal) => Promise<ModelInfo[]>, signal: AbortSignal): Promise<ModelInfo[]> {
+		const listed = shapeModels(await fetchModels(signal), wire.modelRules);
+		return listed.map((entry) => {
 			// The endpoint's own row wins over the shipped table, field by field: a vendor's facts
 			// fill the gaps the listing leaves, they do not overwrite what it measured.
 			const merged = mergeFacts(entry.id, wire.models.get(entry.id), entry, wire.overrides[entry.id]) ?? entry;
 			// A listing without a display name still displays something: its id.
 			return merged.label ? merged : { ...merged, label: merged.id };
 		});
-		this.cache.set(providerId, { models, at: now(), keyFingerprint });
-		return models;
 	}
 
 	invalidate(providerId?: string): void {
 		if (providerId === undefined) {
 			this.cache.clear();
+			this.pending.clear();
 		} else {
 			this.cache.delete(providerId);
+			this.pending.delete(providerId);
 		}
 	}
 

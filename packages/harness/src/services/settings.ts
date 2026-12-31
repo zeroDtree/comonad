@@ -1037,8 +1037,25 @@ declare module 'cordis' {
 	}
 }
 
+/** Cached provider definitions are shared by synchronous model previews. Freeze a
+ * detached JSON snapshot, never the host's own settings or a caller's editable copy. */
+function freezeProviderData(value: unknown): void {
+	if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+		Object.freeze(value);
+		for (const child of Object.values(value)) {
+			freezeProviderData(child);
+		}
+	}
+}
+
 export class Settings extends Service {
 	static inject = ['host'];
+	private providerCache?: {
+		revision: number;
+		layers: { user: ProviderLayer; workspace: ProviderLayer };
+		errors: string[];
+		effective: ProviderMap;
+	};
 
 	constructor(ctx: Context) {
 		super(ctx, 'settings');
@@ -1049,24 +1066,42 @@ export class Settings extends Service {
 	}
 
 	/** The raw provider layers, with invalid entries dropped and their reasons kept. */
-	private providerLayerState(): { layers: { user: ProviderLayer; workspace: ProviderLayer }; errors: string[] } {
-		const raw = this.host.layers();
+	private providerLayerState() {
+		const host = this.host;
+		const revision = host.settingsRevision?.();
+		if (revision !== undefined && this.providerCache?.revision === revision) {
+			return this.providerCache;
+		}
+		const raw = host.layers();
 		const user = sanitizeProviderLayer(raw.user.providers, 'user.providers');
 		const workspace = sanitizeProviderLayer(raw.workspace.providers, 'workspace.providers');
-		return {
+		const state = {
 			layers: { user: user.providers, workspace: workspace.providers },
 			errors: [...user.errors, ...workspace.errors],
+			effective: resolveProviderLayers(user.providers, workspace.providers).providers,
 		};
+		if (revision !== undefined) {
+			state.effective = structuredClone(state.effective);
+			freezeProviderData(state.effective);
+			this.providerCache = { revision, ...state };
+		}
+		return state;
 	}
 
 	/** The provider overrides each scope actually stores; used by the Settings JSON editor. */
 	providerLayers(): { user: ProviderLayer; workspace: ProviderLayer } {
-		return this.providerLayerState().layers;
+		return structuredClone(this.providerLayerState().layers);
 	}
 
 	/** Invalid provider entries found while reading the layers. */
 	providerIssues(): string[] {
-		return this.providerLayerState().errors;
+		return this.providerLayerState().errors.slice();
+	}
+
+	/** A fresh array of read-only entries for routing and metadata. Looking up a model
+	 * must not clone every provider's catalog, or build unrelated settings. */
+	providers(): ProviderEntry[] {
+		return Object.values(this.providerLayerState().effective);
 	}
 
 	/** The sparse Session layer a chat overlays on the two settings files. */
@@ -1093,16 +1128,17 @@ export class Settings extends Service {
 			return this.get();
 		}
 		const { user } = this.host.layers();
-		return this.readConfig(user, sanitizeProviderLayer(user.providers, 'user.providers').providers, {});
+		const layer = sanitizeProviderLayer(user.providers, 'user.providers').providers;
+		return this.readConfig(user, resolveProviderLayers(layer, {}).providers);
 	}
 
 	get(session?: SessionSettingsSource): Config {
-		const { user, workspace } = this.providerLayerState().layers;
-		return this.readConfig({ ...this.host.config(), ...this.sessionOverlay(session) }, user, workspace);
+		const { effective } = this.providerLayerState();
+		const providers = effective === this.providerCache?.effective ? structuredClone(effective) : effective;
+		return this.readConfig({ ...this.host.config(), ...this.sessionOverlay(session) }, providers);
 	}
 
-	private readConfig(raw: Record<string, unknown>, user: ProviderLayer, workspace: ProviderLayer): Config {
-		const effectiveProviders = resolveProviderLayers(user, workspace).providers;
+	private readConfig(raw: Record<string, unknown>, effectiveProviders: ProviderMap): Config {
 		const folder = this.workspace();
 		const value = <T>(key: keyof Config, fallback: T): T => {
 			const found = raw[key];

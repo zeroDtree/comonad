@@ -284,6 +284,24 @@ export class ModelRuntime {
 		return this.fetchCatalog(entry, definition, ctx);
 	}
 
+	/** One credential lookup and one account listing. Routing a chat first would make a
+	 * multi-wire gateway fetch the same catalog twice when the endpoint is down. */
+	async menuCatalog(providerId: string, ctx: InvocationContext): Promise<
+		Pick<ResolvedProvider, 'keySource' | 'keyEnvNames'> & { models?: ModelInfo[] }
+	> {
+		const { entry, definition } = this.locate({ providerId });
+		const call = await this.resolveOn(entry, definition, definition.defaultWire, this.deps.keys);
+		const { keySource, keyEnvNames } = call.provider;
+		try {
+			ctx.signal.throwIfAborted();
+			const models = await this.readCatalog(entry, definition, call, ctx);
+			return { keySource, keyEnvNames, models };
+		} catch {
+			// Keep declared models and the key hint usable if listing is unavailable.
+			return { keySource, keyEnvNames };
+		}
+	}
+
 	/**
 	 * The models an entry's provider offers, without it being configured anywhere — what a
 	 * configure wizard probes before it saves. `keyOverride` is used for this call only.
@@ -302,7 +320,7 @@ export class ModelRuntime {
 				? this.deps.keys
 				: { keyFor: async () => keyOverride, env: () => undefined };
 		const call = await this.resolveOn(entry, definition, definition.defaultWire, keys);
-		return this.catalog.list(`${entry.id}#probe`, call.provider, () => call.impl.listModels(ctx));
+		return this.catalog.list(`${entry.id}#probe`, call.provider, signal => call.impl.listModels({ ...ctx, signal }), Date.now, ctx.signal);
 	}
 
 	invalidateCatalog(providerId?: string): void {
@@ -341,6 +359,18 @@ export class ModelRuntime {
 			return undefined;
 		}
 		return { wireKey, protocolId: wire.protocol };
+	}
+
+	/** Check local credentials using known routing facts. The actual call still resolves the
+	 * live catalog, but an editor waiting to acknowledge a draft never needs a listing. */
+	async credentialStatus(ref: ModelRef): Promise<Pick<ResolvedProvider, 'keySource' | 'keyEnvNames'>> {
+		const { entry, definition, model } = this.locate(ref);
+		const wireKey = wireKeyFor(entry, definition, this.modelInfo(entry, model));
+		if (!wireKey) {
+			throw new ModelError('invalid_request', `model "${model}" has no supported wire for "${definition.id}"`);
+		}
+		const { provider } = await this.resolveCredential(entry, definition, wireKey, this.deps.keys);
+		return { keySource: provider.keySource, keyEnvNames: provider.keyEnvNames };
 	}
 
 	/** Resolves a model ref to a runnable call, and refuses a model no wire can serve. */
@@ -532,7 +562,13 @@ export class ModelRuntime {
 	/** Fetches and caches the account-level catalog under the entry's own id. */
 	private async fetchCatalog(entry: ProviderEntry, definition: ProviderDefinition, ctx: InvocationContext): Promise<ModelInfo[]> {
 		const call = await this.resolveOn(entry, definition, definition.defaultWire, this.deps.keys);
-		const rows = await this.catalog.list(entry.id, call.provider, () => call.impl.listModels(ctx));
+		return this.readCatalog(entry, definition, call, ctx);
+	}
+
+	private async readCatalog(
+		entry: ProviderEntry, definition: ProviderDefinition, call: { provider: ResolvedProvider; impl: ProtocolImpl }, ctx: InvocationContext,
+	): Promise<ModelInfo[]> {
+		const rows = await this.catalog.list(entry.id, call.provider, signal => call.impl.listModels({ ...ctx, signal }), Date.now, ctx.signal);
 		// A curated table that has drifted from the endpoint is otherwise invisible. The endpoint
 		// wins either way; this line is the only place the disagreement can be seen.
 		for (const row of rows) {
@@ -551,13 +587,18 @@ export class ModelRuntime {
 		wireKey: string,
 		keys: KeyProvider,
 	): Promise<{ provider: ResolvedProvider; impl: ProtocolImpl }> {
+		const { provider, protocol } = await this.resolveCredential(entry, definition, wireKey, keys);
+		return { provider, impl: protocol.create(this.deps.transport, provider) };
+	}
+
+	private async resolveCredential(entry: ProviderEntry, definition: ProviderDefinition, wireKey: string, keys: KeyProvider) {
 		const wire = wireOf(definition, wireKey);
 		const protocol = this.protocols.get(wire.protocol);
 		if (!protocol) {
 			throw new ModelError('invalid_request', `provider "${entry.id}" wire "${wireKey}" names unknown protocol "${wire.protocol}"`);
 		}
 		const provider = await resolveProvider(protocol, definition, wire, wireKey, entry, keys);
-		return { provider, impl: protocol.create(this.deps.transport, provider) };
+		return { provider, protocol };
 	}
 
 	/** The entry, definition and concrete model a ref names. No routing, no credentials. */

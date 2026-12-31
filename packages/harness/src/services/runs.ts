@@ -15,7 +15,6 @@ import {
 	STOPPED_BY_USER,
 	boundedOutcome,
 	decisiveEvidence,
-	hasActiveWork,
 	isActiveRun,
 	isActiveTask,
 	isTerminalRun,
@@ -54,6 +53,7 @@ import {
 import { clampResumeBudget, type BudgetInput } from '../lib/budget';
 import type { AgentSpawnOutcome, Capability, SessionPolicy } from '../lib/types';
 import { inWorkspace, type Session } from './sessions';
+import { needsRecovery } from './session-history';
 import { SessionOwnershipError } from './session-ownership';
 import type { ChildParent } from './agent';
 
@@ -1515,23 +1515,29 @@ export class Runs extends Service {
 		if (this.disposed || !this.ctx.host.trusted()) {
 			return;
 		}
-		for (const session of this.ctx.sessions.list()) {
+		await this.ctx.sessions.prepareHistory();
+		if (this.disposed || !this.ctx.host.trusted()) {
+			return;
+		}
+		for (const row of this.ctx.sessions.history()) {
 			if (this.disposed || !this.ctx.host.trusted()) {
 				return;
 			}
+			if (!row.recovery || !inWorkspace(row, this.ctx.host.workspace())) {
+				continue;
+			}
 			try {
-				const graph = session.taskGraph;
-				if (!graph || !inWorkspace(session, this.ctx.host.workspace())) {
+				// Only a freshly checked root can resume work. The history cache is a hint.
+				const session = this.ctx.sessions.get(row.id);
+				if (!session || session.parentId || session.subagent || !inWorkspace(session, this.ctx.host.workspace())) {
 					continue;
 				}
-				const ready = graph.mode === 'auto' && readyNodes(graph).length > 0;
-				const unread = this.ctx.settings.get().backgroundNotifications && session.inbox?.some((item) => !item.readAt);
-				if (hasActiveWork(session) || ready || unread) {
+				if (needsRecovery(session, this.ctx.settings.get().backgroundNotifications)) {
 					await this.recover(session.id);
 				}
 			} catch (error) {
 				// Another window may own this root. One unavailable chat cannot block the rest.
-				this.reportError(`recovery of ${session.id}`, error);
+				this.reportError(`recovery of ${row.id}`, error);
 			}
 		}
 	}

@@ -39,7 +39,7 @@ function fixture() {
 		host: { resourceRoot: process.cwd(), home: () => process.cwd() },
 		plugin() {}, get() {}, effect(start: () => void) { start(); },
 		on(event: string, listener: (...args: any[]) => any) { listeners.set(event, listener); },
-		sessions: { active: () => ({ id: active }) },
+		sessions: { active: () => ({ id: active }), isActive: (id: string) => active === id },
 		log: { message: assert.fail },
 	});
 	for (const out of messages) {

@@ -94,7 +94,7 @@ suite('Cancellation', () => {
 		assert.ok(!estimateListener.includes('refreshState'), 'the estimate is a status update, not a snapshot');
 		assert.ok(!estimateListener.includes('sessions.active'), 'the estimate does not read the chat back from disk');
 		const snapshot = panel.slice(panel.indexOf('const state = '), panel.indexOf('suspended: Boolean'));
-		assert.match(snapshot, /card: cardOf\(session, priced\)/, 'a snapshot carries the context card');
+		assert.match(snapshot, /card: cardOf\(session, priced, windowTokens\)/, 'the context card shares the snapshot window');
 		assert.ok(!snapshot.includes('detail: sessionDetail'), 'the snapshot has no separate status line');
 	});
 
@@ -136,9 +136,9 @@ suite('Cancellation', () => {
 	test('the model list is fetched off the state path and posted on its own', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = readFileSync(join(root, 'src', 'ui', 'chat-panel.ts'), 'utf8');
-		assert.match(panel, /const refreshModels = \(refreshLocal = false\): void => \{/);
-		assert.match(panel, /modelsInFlight/);
-		assert.match(panel, /modelsDirty/);
+		assert.match(panel, /const refreshModels = \(reuseLocal = false\): void => \{/);
+		assert.match(panel, /modelsInFlight\?\.abort\(\)/, 'superseded menus release their wait');
+		assert.match(panel, /if \(signal\.aborted \|\| disposed\)/, 'late responses cannot overwrite a newer menu');
 		assert.match(panel, /type: 'models', models: lastModels/);
 		const refresh = panel.slice(panel.indexOf('const refresh = '), panel.indexOf('const resyncClient'));
 		assert.match(refresh, /refreshModels\(\)/, 'a refresh also refreshes the list');
@@ -317,7 +317,7 @@ suite('Idle chat panel', () => {
 		assert.match(toolStart, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'tool-start'/);
 		const toolResult = panel.slice(panel.indexOf("ctx.on('agent/tool-result'"), panel.indexOf("ctx.on('agent/attachments'"));
 		assert.match(toolResult, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'tool-result'/);
-		assert.match(toolResult, /activeSession\(ref\.sessionId\)/);
+		assert.match(toolResult, /ctx\.sessions\.isActive\(ref\.sessionId\)/);
 		const attachments = panel.slice(panel.indexOf("ctx.on('agent/attachments'"), panel.indexOf("ctx.on('agent/notice'"));
 		assert.match(attachments, /postForSession\(ref\.sessionId, \{[\s\S]*?type: 'attachments'/);
 		const notice = panel.slice(panel.indexOf("ctx.on('agent/notice'"), panel.indexOf("ctx.on('agent/estimate'"));

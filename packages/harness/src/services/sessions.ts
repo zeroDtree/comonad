@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { constrainPolicy, sandboxModeForHost } from '../contracts/access';
+import { constrainPolicy } from '../contracts/access';
 import { hash, randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { setImmediate as yieldToHost } from 'node:timers/promises';
 import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
 import { RunBudget } from '../lib/budget';
@@ -15,6 +16,7 @@ import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
 import { policyFromConfig, sanitizeSessionSettings } from './settings';
 import { SessionOwnership, SessionOwnershipError } from './session-ownership';
+import { SessionHistory, historyRow, type HistoryRow } from './session-history';
 import { sanitizeTaskGraph, type RunNotification, type TaskGraph, type TaskRun } from '../lib/task-graph';
 import { turnsOf, type Step } from '../lib/turns';
 import type { AttachmentPart, ImageMime, ImagePart, Message, ModelContext, PromptNotice, PromptNoticeItem, ReasoningEffort, ReferenceRequest, ReferenceSpan, RuntimeSnapshot, SessionPolicy, SwipeInfo, TurnNote } from '../lib/types';
@@ -138,7 +140,7 @@ export interface Cursor {
  * written before that field existed, the directory it ran in, which may be a folder inside the
  * workspace when `comonad.workingDirectory` was narrowed.
  */
-export function inWorkspace(session: Session, workspace: string): boolean {
+export function inWorkspace(session: Pick<HistoryRow, 'workspace' | 'policy'>, workspace: string): boolean {
 	if (session.workspace !== undefined) {
 		return session.workspace === workspace;
 	}
@@ -419,6 +421,21 @@ function matchSnippet(session: Session, needle: string): string | undefined {
 	return undefined;
 }
 
+interface SearchHit {
+	id: string;
+	title: string;
+	updatedAt: number;
+	snippet?: string;
+}
+
+function searchHit(session: Session, needle: string): SearchHit | undefined {
+	const snippet = matchSnippet(session, needle);
+	if (snippet || session.title.toLowerCase().includes(needle)) {
+		return { id: session.id, title: session.title, updatedAt: session.updatedAt, snippet };
+	}
+	return undefined;
+}
+
 function emptyUsage(): SessionUsage {
 	// `cachedTokens` is deliberately absent: its presence is the "provider reports cache" signal.
 	return { inputTokens: 0, outputTokens: 0, requests: 0, cost: 0 };
@@ -558,24 +575,22 @@ export class SessionStore {
 		}
 	}
 
-	/** A maintenance pass must see every file, even ones a normal listing would skip. */
-	list(cache?: ReadonlyMap<string, Session>, strict = false): Session[] {
-		const sessions: Session[] = [];
-		let names: string[] = [];
+	ids(): string[] {
 		try {
-			names = readdirSync(this.dir);
+			return readdirSync(this.dir).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5));
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
 				throw error;
 			}
-			return sessions;
+			return [];
 		}
-		for (const name of names) {
-			if (!name.endsWith('.json')) {
-				continue;
-			}
+	}
+
+	/** A maintenance pass must see every file, even ones a normal listing would skip. */
+	list(cache?: ReadonlyMap<string, Session>, strict = false): Session[] {
+		const sessions: Session[] = [];
+		for (const id of this.ids()) {
 			try {
-				const id = name.slice(0, -5);
 				const session = this.read(id, cache?.get(id));
 				if (strict) {
 					this.checkVersion(session);
@@ -820,8 +835,11 @@ export class SessionStore {
 		session.updatedAt = Date.now();
 		const file = this.file(session.id);
 		const temp = `${file}.${randomUUID()}.tmp`;
-		// Run cursors carry sets of writes and tool names. Plain JSON would silently drop them.
-		const bytes = JSON.stringify(session, (_key, value) => value instanceof Set ? [...value] : value);
+		// Only suspended runs carry sets (writes and tool names). Avoid a JS callback for
+		// every property of every message on the ordinary, cursor-free save path.
+		const bytes = session.cursor
+			? JSON.stringify(session, (_key, value) => value instanceof Set ? [...value] : value)
+			: JSON.stringify(session);
 		try {
 			writeFileSync(temp, bytes, { flag: 'wx', mode: 0o600 });
 			// Never unlink the last good document on a transient rename failure.
@@ -875,9 +893,19 @@ export class SessionStore {
 		return stat && fileStamp(stat);
 	}
 
-	directoryStamp(): string | undefined {
+	/** Use the identity of the document we actually read, even if another window replaces it. */
+	loadedStamp(session: Session): string | undefined {
+		return this.revisions.get(session)?.stamp;
+	}
+
+	directoryStamp(forDisplay = false): string | undefined {
 		const stat = statSync(this.dir, { bigint: true, throwIfNoEntry: false });
-		return stat && !recent(stat) ? fileStamp(stat) : undefined;
+		if (!stat || !recent(stat)) {
+			return stat && fileStamp(stat);
+		}
+		// Reuse a menu during a burst of paints, then reconcile again after the clock
+		// tick. Full document lists and writer checks keep the stricter behavior.
+		return forDisplay ? `recent:${fileStamp(stat)}` : undefined;
 	}
 
 	private normalize(session: Session): Session {
@@ -1426,6 +1454,7 @@ export class Sessions extends Service {
 
 	private readonly store: SessionStore;
 	private readonly owner: SessionOwnership;
+	private readonly index?: SessionHistory;
 	private _activeId: string | null = null;
 	/** A draft belongs to the client that created it, and stays private until first use. */
 	private readonly drafts = new Map<string, Session>();
@@ -1444,12 +1473,16 @@ export class Sessions extends Service {
 		const dir = ctx.host.storage.sessions;
 		this.owner = new SessionOwnership(dir, (error) => this.report(error));
 		this.store = new SessionStore(dir, this.owner, (id) => this.get(id));
+		if (ctx.host.sessionHistoryFile) {
+			this.index = new SessionHistory(ctx.host.sessionHistoryFile, this.store, unusedChat);
+		}
 		ctx.effect(() => () => {
 			try {
 				this.flush();
 			} catch (error) {
 				this.report(error);
 			} finally {
+				this.index?.close();
 				this.owner.close();
 			}
 		});
@@ -1464,7 +1497,7 @@ export class Sessions extends Service {
 	}
 
 	/** A root chat on a host with no OS sandbox runs as No sandbox, whatever the file still says. */
-	private honorHostSandbox(session: Session): void {
+	private honorHostSandbox(session: Session, sandboxAvailable?: boolean): void {
 		if (this.ctx.host.access) {
 			session.policy = constrainPolicy(this.ctx.host, session.policy);
 			return;
@@ -1472,13 +1505,31 @@ export class Sessions extends Service {
 		if (session.parentId || session.subagent) {
 			return;
 		}
-		session.policy.sandboxMode = sandboxModeForHost(session.policy.sandboxMode, this.ctx.host);
+		if (!(sandboxAvailable ?? (this.ctx.host.sandboxKind() !== 'none'))) {
+			session.policy.sandboxMode = 'no-sandbox';
+		}
 	}
 
 	private remember(session: Session): void {
 		this.honorHostSandbox(session);
 		this.loaded.set(session.id, session);
+		this.index?.remember(session);
 		this.historyCache = undefined;
+	}
+
+	/** Share a single, cooperative first scan between activation, the chat and the sidebar. */
+	prepareHistory(): Promise<void> | undefined {
+		return this.index?.prepare();
+	}
+
+	/** Settings needs history only to choose an initial chat, never after the user selected one. */
+	prepareActive(): Promise<void> | undefined {
+		return this._activeId ? undefined : this.prepareHistory();
+	}
+
+	/** Listing a title never needs to keep the rest of the conversation in memory. */
+	history(): readonly HistoryRow[] {
+		return this.index?.list() ?? this.list().map(historyRow);
 	}
 
 	/** Atomic replacements by another process invalidate the directory stamp. */
@@ -1487,8 +1538,10 @@ export class Sessions extends Service {
 		if (!this.historyCache || !stamp || this.historyStamp !== stamp) {
 			const all = this.store.list(this.loaded);
 			this.loaded.clear();
+			const sandboxAvailable = all.length > 0 && !this.ctx.host.access && this.ctx.host.sandboxKind() !== 'none';
 			for (const session of all) {
-				this.remember(session);
+				this.honorHostSandbox(session, sandboxAvailable);
+				this.loaded.set(session.id, session);
 			}
 			this.historyStamp = stamp;
 			this.historyCache = all.filter((session) => !session.parentId && !session.subagent && !unusedChat(session));
@@ -1507,6 +1560,7 @@ export class Sessions extends Service {
 		if (cached !== session) {
 			this.historyCache = undefined;
 			if (session) {
+				this.index?.remember(session);
 				this.loaded.set(id, session);
 			} else {
 				this.loaded.delete(id);
@@ -1714,21 +1768,21 @@ export class Sessions extends Service {
 		query: string,
 		limit = 40,
 		where?: (session: Session) => boolean,
-	): { id: string; title: string; updatedAt: number; snippet?: string }[] {
+	): SearchHit[] {
 		const needle = query.trim().toLowerCase();
 		if (!needle) {
 			return [];
 		}
-		const hits: { id: string; title: string; updatedAt: number; snippet?: string }[] = [];
+		const hits: SearchHit[] = [];
 		for (const session of this.list()) {
 			if (where && !where(session)) {
 				continue;
 			}
-			const snippet = matchSnippet(session, needle);
-			if (!snippet && !session.title.toLowerCase().includes(needle)) {
+			const hit = searchHit(session, needle);
+			if (!hit) {
 				continue;
 			}
-			hits.push({ id: session.id, title: session.title, updatedAt: session.updatedAt, snippet });
+			hits.push(hit);
 			if (hits.length >= limit) {
 				break;
 			}
@@ -1736,13 +1790,91 @@ export class Sessions extends Service {
 		return hits;
 	}
 
+	/** A webview search is cancellable between documents. Never load children, other
+	 * workspaces or an entire library into the active-document cache to search a page. */
+	async searchHistory(query: string, workspace: string | undefined, signal: AbortSignal, limit = 40): Promise<SearchHit[]> {
+		const needle = query.trim().toLowerCase();
+		if (!needle || signal.aborted) {
+			return [];
+		}
+		await this.prepareHistory();
+		if (signal.aborted) {
+			return [];
+		}
+		const hits: SearchHit[] = [];
+		let start = performance.now();
+		for (const row of this.history()) {
+			if (performance.now() - start >= 6) {
+				await yieldToHost();
+				start = performance.now();
+			}
+			if (signal.aborted) {
+				return [];
+			}
+			if (workspace !== undefined && !inWorkspace(row, workspace)) {
+				continue;
+			}
+			const session = this.store.get(row.id, this.loaded.get(row.id));
+			if (!session || session.parentId || session.subagent || unusedChat(session) ||
+				(workspace !== undefined && !inWorkspace(session, workspace))) {
+				continue;
+			}
+			const hit = searchHit(session, needle);
+			if (hit) {
+				hits.push(hit);
+				if (hits.length >= limit) {
+					break;
+				}
+			}
+		}
+		return hits;
+	}
+
+	/** For routing live UI events only. Never open, validate or select a document for a token. */
+	isActive(id: string): boolean {
+		return this._activeId === id;
+	}
+
+	/** A passive repaint can reuse a recently saved document after checking its file identity.
+	 * Leave the full digest check pending for active(), claim() and all writes. */
+	forDisplay(id: string): Session | undefined {
+		const cached = this.loaded.get(id);
+		if (cached) {
+			try {
+				const stamp = this.store.loadedStamp(cached);
+				if (stamp && stamp === this.store.stamp(id)) {
+					return cached;
+				}
+			} catch {
+				// Use the normal read path for unreadable or vanished documents.
+			}
+		}
+		return this.get(id);
+	}
+
+	displayActive(): Session | undefined {
+		return this._activeId ? this.forDisplay(this._activeId) : this.active();
+	}
+
 	active(): Session | undefined {
 		if (!this._activeId) {
 			// Start on this workspace's newest chat. Reaching into another folder's history here would
 			// put a foreign conversation in the composer before the reader asked for it.
-			this._activeId = this.list().find((session) => inWorkspace(session, this.ctx.host.workspace()))?.id ?? null;
+			const workspace = this.ctx.host.workspace();
+			for (const row of this.history()) {
+				if (!inWorkspace(row, workspace)) {
+					continue;
+				}
+				// A cached row is a hint. Never select a foreign or delegated document on its word.
+				const session = this.get(row.id);
+				if (session && !session.parentId && !session.subagent && !unusedChat(session) && inWorkspace(session, workspace)) {
+					this._activeId = session.id;
+					return session;
+				}
+			}
+			return undefined;
 		}
-		return this._activeId ? this.get(this._activeId) : undefined;
+		return this.get(this._activeId);
 	}
 
 	/** Returns the active session, creating one if the workspace has none yet. */
@@ -1826,7 +1958,7 @@ export class Sessions extends Service {
 	private forkTitle(source: string): string {
 		const base = forkBase(source);
 		let highest = 0;
-		for (const session of this.list()) {
+		for (const session of this.history()) {
 			const match = /^(.+?) \(fork (\d+)\)$/iu.exec(session.title);
 			if (match && match[1] === base) {
 				highest = Math.max(highest, Number(match[2]));
@@ -1854,6 +1986,7 @@ export class Sessions extends Service {
 
 	remove(id: string): void {
 		const removed = this.store.removeTree(this.require(id));
+		this.index?.remove(removed);
 		this.historyCache = undefined;
 		for (const removedId of removed) {
 			this.removed.add(removedId);

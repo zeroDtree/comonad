@@ -198,6 +198,8 @@ export async function createTestKernel(
 	options: {
 		config?: Record<string, unknown>;
 		skip?: Array<'checkpoints'>;
+		/** Exercise the editor's disposable session index in this fixture. */
+		sessionHistory?: boolean;
 		/** Shrink the notification debounce so a timing test asserts periods, not wall clock. */
 		notificationDelayMs?: number;
 	} = {},
@@ -249,6 +251,9 @@ export async function createTestKernel(
 		...options.config,
 	};
 	const host = fakeHost(root, values, workspace);
+	if (options.sessionHistory) {
+		Object.assign(host, { sessionHistoryFile: join(root, '.session-history-v1') });
+	}
 	// Fixtures add tool providers explicitly. The kernel services follow production registration.
 	const skipped = new Set<string>(['mcp', ...(options.skip ?? [])]);
 	const harness = await createHarness({

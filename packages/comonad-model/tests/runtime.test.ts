@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { suite, test } from 'node:test';
+import { setImmediate as nextTick } from 'node:timers/promises';
 import * as assert from 'node:assert';
 import type { ProviderEntry, RetryPolicy, Transport } from '../src/index';
 import { modelsRequest } from '../src/index';
@@ -40,7 +41,7 @@ function runtimeOf(
 	handler: ((call: FakeCall, emit: (event: ProviderStreamEvent) => void) => Promise<FakeOutcome>) | undefined,
 	entries: ProviderEntry[] = [makeFakeEntry({ retry: { baseDelayMs: 0, maxDelayMs: 0 } })],
 	options: {
-		listModels?: () => Promise<Array<string | ModelInfo>>;
+		listModels?: (ctx: InvocationContext) => Promise<Array<string | ModelInfo>>;
 		definition?: Partial<import('../src/config/schema').ProviderDefinition>;
 	} = {},
 ) {
@@ -347,6 +348,57 @@ suite('runtime complete', () => {
 });
 
 suite('model catalog', () => {
+	test('a menu and a status probe share a listing but cancellation is per caller', async () => {
+		let reads = 0;
+		let signal!: AbortSignal;
+		let finish!: (ids: string[]) => void;
+		const { runtime } = runtimeOf(undefined, undefined, {
+			listModels: ctx => new Promise(resolve => {
+				reads++;
+				signal = ctx.signal;
+				finish = resolve;
+			}),
+		});
+		const stop = new AbortController();
+		const probe = runtime.listModels('fake', { ...ctxOf(), signal: stop.signal });
+		const menu = runtime.menuCatalog('fake', ctxOf());
+		await nextTick();
+		assert.strictEqual(reads, 1);
+		stop.abort();
+		await assert.rejects(probe, { name: 'AbortError' });
+		assert.strictEqual(signal.aborted, false);
+		finish(['kept']);
+		assert.strictEqual((await menu).models?.[0]?.id, 'kept');
+		runtime.invalidateCatalog();
+		const last = new AbortController();
+		const cancelled = runtime.listModels('fake', { ...ctxOf(), signal: last.signal });
+		await nextTick();
+		last.abort();
+		await assert.rejects(cancelled, { name: 'AbortError' });
+		assert.strictEqual(signal.aborted, true);
+		finish(['discarded']);
+	});
+
+	test('a late reply cannot overwrite a refresh or be reused for another endpoint', async () => {
+		let reads = 0;
+		let finish!: (ids: string[]) => void;
+		const entry = makeFakeEntry();
+		const { runtime } = runtimeOf(undefined, [entry], {
+			listModels: async () => ++reads === 1 ? new Promise<string[]>(resolve => { finish = resolve; }) : ['row-' + reads],
+		});
+		const old = runtime.listModels('fake', ctxOf());
+		await nextTick();
+		runtime.invalidateCatalog('fake');
+		assert.strictEqual((await runtime.listModels('fake', ctxOf()))[0]?.id, 'row-2');
+		finish(['old']);
+		await old;
+		assert.strictEqual((await runtime.listModels('fake', ctxOf()))[0]?.id, 'row-2');
+		entry.base = 'https://elsewhere.invalid';
+		assert.strictEqual((await runtime.listModels('fake', ctxOf()))[0]?.id, 'row-3');
+		entry.headers = { 'X-Account': 'account-two' };
+		assert.strictEqual((await runtime.listModels('fake', ctxOf()))[0]?.id, 'row-4');
+	});
+
 	test('a listing caches until invalidated', async () => {
 		let fetches = 0;
 		const { runtime } = runtimeOf(undefined, undefined, {

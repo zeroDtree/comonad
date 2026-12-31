@@ -30,6 +30,7 @@ export type ChatGuestMessage =
 	| { type: 'openLocalModels'; id?: string }
 	| { type: 'showLocalExtension' }
 	| { type: 'setHistoryScope'; scope?: string }
+	| { type: 'historyVisibility'; visible: boolean }
 	| { type: 'openSubagent'; id?: string }
 	| { type: 'closeSubagent' }
 	| { type: 'openTaskGraph' }

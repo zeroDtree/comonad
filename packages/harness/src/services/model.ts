@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
+import { hash } from 'node:crypto';
 import {
 	EFFORT_ORDER,
 	costFor,
@@ -26,7 +27,6 @@ import type { ModelChoiceWire, ModelProfileWire, ModelSetupChoiceWire } from '@c
 import type { SettingsScope } from '../lib/settings-file';
 import { ModelBridgePausedError, type LocalModelState, type LocalModelStatus } from './model-bridge-client';
 import { cancellation, waitForSignal } from './model-bridge-rpc';
-import { providersOf } from './settings';
 
 export { providerLabel as providerLabelFor } from '@comonad/model-host';
 export type { CompleteCall, QuietCall };
@@ -152,8 +152,29 @@ export class Model extends Service {
 		};
 		this.runtimeHost = new ModelHost({
 			keys,
-			entries: () => providersOf(this.ctx.settings.get()),
+			entries: () => this.ctx.settings.providers(),
 			log: (line) => this.ctx.log.message(line),
+		});
+		// A settings file can be edited outside either panel. Invalidate only changed
+		// endpoints, but also refresh the menu if their order (and thus Auto) changed.
+		const identities = () => new Map(ctx.settings.providers().map(entry => [
+			entry.id,
+			hash('sha256', JSON.stringify([entry, entry.origin === 'workspace' ? ctx.host.workspace() : undefined])),
+		]));
+		let previous = identities();
+		ctx.on('settings/changed', () => {
+			const next = identities();
+			let changed = [...previous.keys()].join(',') !== [...next.keys()].join(',');
+			for (const [id, identity] of previous) {
+				if (identity !== next.get(id)) {
+					this.runtimeHost.invalidateCatalog(id);
+					changed = true;
+				}
+			}
+			previous = next;
+			if (changed) {
+				ctx.emit('model/catalog-changed');
+			}
 		});
 		ctx.effect(() => () => this.shutdown.abort());
 		this.initialCatalog = this.refreshLocalCatalog(false, true);
@@ -277,9 +298,16 @@ export class Model extends Service {
 		return this.runtimeHost.choose(policyModel, request, ctx, onUsage, (call) => this.complete(call));
 	}
 
-	async availableModels(options: { refresh?: boolean; refreshLocal?: boolean; usableOnly?: boolean } = {}): Promise<ModelChoice[]> {
-		const bases = new Map(providersOf(this.ctx.settings.get()).map((entry) => [entry.id, normalizeEndpoint(entry.base)]));
-		const remote = await this.runtimeHost.availableModels({ refresh: options.refresh });
+	async availableModels(options: { refresh?: boolean; refreshLocal?: boolean; reuseLocal?: boolean; usableOnly?: boolean; signal?: AbortSignal } = {}): Promise<ModelChoice[]> {
+		const bases = new Map(this.ctx.settings.providers().map((entry) => [entry.id, normalizeEndpoint(entry.base)]));
+		// The bridge and remote hosts are independent. A local-catalog notification already
+		// carries a completed refresh, so reading the new snapshot must not trigger another RPC.
+		const [remote] = await Promise.all([
+			this.runtimeHost.availableModels({ refresh: options.refresh, signal: options.signal ?? this.shutdown.signal }),
+			options.reuseLocal && !options.refresh && !options.refreshLocal
+				? undefined
+				: this.refreshLocalCatalog(Boolean(options.refresh || options.refreshLocal)),
+		]);
 		// Keep each endpoint independently pickable. For duplicate models on one base,
 		// prefer a usable key, then the declared default. Map preserves first appearance.
 		const unique = new Map<string, ModelChoice>();
@@ -293,7 +321,6 @@ export class Model extends Service {
 			}
 		}
 		const choices = [...unique.values()];
-		await this.refreshLocalCatalog(Boolean(options.refresh || options.refreshLocal));
 		// Stale rows stay pickable: the model is known, the bridge is not. The status line and the
 		// row description say which half failed instead of pretending the provider was deleted.
 		choices.push(...(this.localStale
@@ -497,10 +524,10 @@ export class Model extends Service {
 	 * The same read, with the failure kept: the wizard says why a list is missing instead of silently
 	 * offering the one model the instance declares.
 	 */
-	async probeModels(providerId: string): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
+	async probeModels(providerId: string, signal?: AbortSignal): Promise<{ ids: string[]; models: ModelInfo[]; error?: string }> {
 		const entry = this.provider(providerId);
 		try {
-			const live = await this.runtime.listModels(providerId, this.ctxOf());
+			const live = await this.runtime.listModels(providerId, this.ctxOf(signal));
 			const models = live.length ? live : entry ? this.runtimeHost.catalogModels(entry) : [];
 			return { ids: models.map((model) => model.id), models };
 		} catch (error) {
@@ -560,7 +587,14 @@ export class Model extends Service {
 		} else {
 			await this.ctx.host.deleteSecret(id);
 		}
-		this.runtime.invalidateCatalog();
+		// A credential belongs to the endpoint and can be shared across instance ids.
+		// Other endpoints keep their account listings.
+		const changedBase = normalizeEndpoint(endpoint ?? '');
+		for (const provider of this.ctx.settings.providers()) {
+			if (normalizeEndpoint(provider.base) === changedBase) {
+				this.runtimeHost.invalidateCatalog(provider.id);
+			}
+		}
 		this.keyLogged.clear();
 		this.ctx.emit('llm/keys-changed');
 	}
@@ -595,11 +629,7 @@ export class Model extends Service {
 			return this.localChoices.some((choice) => choice.id === effective && !choice.needsKey);
 		}
 		try {
-			const entry = this.providerFor(effective);
-			if (!entry) {
-				return false;
-			}
-			return (await this.keyInfo(entry.id)).source !== 'none';
+			return (await this.runtime.credentialStatus(this.refFor(effective))).keySource !== 'none';
 		} catch {
 			return false;
 		}
@@ -616,42 +646,48 @@ export class Model extends Service {
 			return { source: 'none', stored: false, storedScope: 'none', env: false, preferred: 'keychain' };
 		}
 		let error: string | undefined;
-		const resolved = await this.resolveCall(providerId).catch((reason: unknown) => {
+		const resolved = await this.runtime.credentialStatus({ providerId }).catch((reason: unknown) => {
 			error = reason instanceof Error ? reason.message : String(reason);
 			return undefined;
 		});
 		const workspaceStored = entry.origin === 'workspace'
 			? Boolean((await this.workspaceSecretFor(entry.base)).trim())
 			: false;
-		const userStored = Boolean((await this.userSecretFor(entry.base)).trim());
-		const envName = resolved?.provider.keyEnvNames.find((name) => this.ctx.host.env(name)?.trim());
+		// For a user provider the runtime just checked this key. The only successful lookup
+		// that can skip storage is a preferred environment key.
+		const preferred = entry.keySource ?? this.ctx.host.defaultKeySource ?? 'keychain';
+		const userStored = workspaceStored ? false
+			: !resolved || (resolved.keySource === 'env' && preferred === 'env')
+				? Boolean((await this.userSecretFor(entry.base)).trim())
+				: resolved.keySource === 'stored';
+		const envName = resolved?.keyEnvNames.find((name) => this.ctx.host.env(name)?.trim());
 		return {
-			source: resolved?.provider.keySource ?? 'none',
+			source: resolved?.keySource ?? 'none',
 			envName,
 			stored: workspaceStored || userStored,
 			storedScope: workspaceStored ? 'workspace' : userStored ? 'user' : 'none',
 			env: Boolean(envName),
-			preferred: entry.keySource ?? this.ctx.host.defaultKeySource ?? 'keychain',
+			preferred,
 			error,
 		};
 	}
 
 	provider(id: string): ProviderEntry | undefined {
-		return providersOf(this.ctx.settings.get()).find((entry) => entry.id === id);
+		return this.ctx.settings.providers().find((entry) => entry.id === id);
 	}
 
 	/** Whether a model id names a configured instance; `auto` needs at least one provider. */
 	known(policyModel: string): boolean {
 		const wanted = policyModel.trim();
 		if (!wanted || wanted === 'auto') {
-			return providersOf(this.ctx.settings.get()).length > 0 || this.localChoices.length > 0;
+			return this.ctx.settings.providers().length > 0 || this.localChoices.length > 0;
 		}
 		const ref = parseModelRef(wanted);
 		if (ref.scope === 'local') {
 			return ref.providerId ? this.localChoices.some((choice) => choice.id === wanted || choice.id.startsWith(`local/${ref.providerId}:`))
 				: this.localChoices.length > 0;
 		}
-		return ref.providerId ? Boolean(this.provider(ref.providerId)) : providersOf(this.ctx.settings.get()).length > 0;
+		return ref.providerId ? Boolean(this.provider(ref.providerId)) : this.ctx.settings.providers().length > 0;
 	}
 
 	/** The concrete model a chat's model id resolves to; the tokenizer keys off this. */
@@ -694,7 +730,7 @@ export class Model extends Service {
 				return named;
 			}
 		}
-		return providersOf(this.ctx.settings.get())[0];
+		return this.ctx.settings.providers()[0];
 	}
 
 	providerIdFor(policyModel: string): string {
@@ -796,19 +832,12 @@ export class Model extends Service {
 	}
 
 	invalidateCatalog(providerId?: string): void {
-		this.runtime.invalidateCatalog(providerId);
-		// Local rows survive an invalidation; the refresh below either replaces them or marks them
-		// stale. Clearing here is what used to turn a transient bridge failure into "no providers".
+		this.runtimeHost.invalidateCatalog(providerId);
 		this.ctx.emit('model/catalog-changed');
-		void this.refreshLocalCatalog(true, true);
 	}
 
 	private preview(policyModel: string) {
 		return this.runtime.previewCall(this.refFor(policyModel));
-	}
-
-	private async resolveCall(providerId: string, ctx?: InvocationContext) {
-		return this.runtime.resolveCall({ providerId }, ctx);
 	}
 
 	private async resolveCallFor(policyModel: string) {
@@ -824,12 +853,12 @@ export class Model extends Service {
 		return parseModelRef(wanted);
 	}
 
-	private ctxOf(): InvocationContext {
+	private ctxOf(signal?: AbortSignal): InvocationContext {
 		return {
 			conversationId: 'model-menu',
 			turnId: 'model-menu:0',
 			requestId: `menu-${Date.now().toString(36)}`,
-			signal: AbortSignal.timeout(8_000),
+			signal: AbortSignal.any([signal ?? this.shutdown.signal, AbortSignal.timeout(8_000)]),
 		};
 	}
 

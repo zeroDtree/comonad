@@ -78,6 +78,7 @@ export class ModelHost {
 	readonly runtime: ModelRuntime;
 	private readonly definitionMap = new Map<string, ProviderDefinition>();
 	private readonly labels = new Map<string, string>();
+	private menuRevision = 0;
 	private readonly secrets = new SecretRedactor();
 	private readonly quietThinking = new Set<string>();
 
@@ -138,43 +139,43 @@ export class ModelHost {
 	}
 
 	async availableModels(options: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<ModelChoiceWire[]> {
+		options.signal?.throwIfAborted();
+		const revision = ++this.menuRevision;
 		const entries = this.options.entries();
 		const counts = new Map<string, number>();
 		for (const entry of entries) {
 			const key = definitionIdOf(entry);
 			counts.set(key, (counts.get(key) ?? 0) + 1);
 		}
-		const choices: ModelChoiceWire[] = [];
-		let position = 0;
-		for (const entry of entries) {
+		const choicesFor = async (entry: ProviderEntry, position: number): Promise<ModelChoiceWire[]> => {
 			options.signal?.throwIfAborted();
-			const ctx = this.ctxOf(`menu-${position++}`, options.signal);
+			const ctx = this.ctxOf(`menu-${position}`, options.signal);
+			if (options.refresh) {
+				this.runtime.invalidateCatalog(entry.id);
+			}
 			let resolved;
 			try {
-				resolved = await this.runtime.resolveCall({ providerId: entry.id }, ctx);
+				resolved = await this.runtime.menuCatalog(entry.id, ctx);
 			} catch {
+				options.signal?.throwIfAborted();
 				this.options.log?.(`model resolution of ${entry.id} failed`);
-				continue;
+				return [];
 			}
-			const hasKey = resolved.provider.keySource !== 'none';
+			options.signal?.throwIfAborted();
+			const hasKey = resolved.keySource !== 'none';
 			const where = hasKey ? ''
-				: resolved.provider.keyEnvNames.length ? ` · no key — set ${resolved.provider.keyEnvNames.join(' or ')}`
+				: resolved.keyEnvNames.length ? ` · no key — set ${resolved.keyEnvNames.join(' or ')}`
 					: ' · no key — configure a provider key';
 			const hint = (counts.get(definitionIdOf(entry)) ?? 0) > 1 ? `${entry.id} · ` : '';
 			const endpoint = displayEndpoint(entry.base);
-			let listed: ModelInfo[] = [];
-			let failed = false;
-			try {
-				if (options.refresh) {
-					this.runtime.invalidateCatalog(entry.id);
-				}
-				listed = (await this.runtime.listModels(entry.id, ctx)).filter(row =>
-					row.id === this.secrets.text(row.id) && (!row.label || row.label === this.secrets.text(row.label)));
-			} catch {
-				failed = true;
+			const failed = !resolved.models;
+			if (failed) {
 				this.options.log?.(`model list of ${entry.id} failed`);
 			}
+			const listed = resolved.models?.filter(row =>
+				row.id === this.secrets.text(row.id) && (!row.label || row.label === this.secrets.text(row.label))) ?? [];
 			const models = listed.length ? listed : this.catalogModels(entry);
+			const choices: ModelChoiceWire[] = [];
 			for (const info of models) {
 				// A model whose family this provider does not speak is not offered: sending it
 				// would hit a wire that cannot serve it.
@@ -184,7 +185,6 @@ export class ModelHost {
 				}
 				const label = info.label?.trim() || info.id;
 				const ref = `${entry.id}:${info.id}`;
-				this.labels.set(ref, label);
 				choices.push({
 					id: ref,
 					label,
@@ -196,6 +196,24 @@ export class ModelHost {
 					default: entry.model === info.id,
 					family: route.wireKey,
 				});
+			}
+			return choices;
+		};
+		// Independent endpoints overlap, but never issue a request for every configured
+		// provider at once. Preserve declaration order for Auto even if a later host wins.
+		let next = 0;
+		const groups: ModelChoiceWire[][] = [];
+		await Promise.all(Array.from({ length: Math.min(4, entries.length) }, async () => {
+			while (next < entries.length) {
+				const index = next++;
+				groups[index] = await choicesFor(entries[index]!, index);
+			}
+		}));
+		const choices = groups.flat();
+		if (revision === this.menuRevision) {
+			this.labels.clear();
+			for (const choice of choices) {
+				this.labels.set(choice.id, choice.label);
 			}
 		}
 		return choices;
@@ -417,6 +435,12 @@ export class ModelHost {
 	}
 
 	invalidateCatalog(providerId?: string): void {
+		this.menuRevision++;
+		for (const ref of this.labels.keys()) {
+			if (providerId === undefined || ref.startsWith(providerId + ':')) {
+				this.labels.delete(ref);
+			}
+		}
 		this.runtime.invalidateCatalog(providerId);
 	}
 

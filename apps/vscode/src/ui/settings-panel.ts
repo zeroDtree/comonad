@@ -42,7 +42,7 @@ import {
 	unavailableInSandbox,
 	workspaceFirstScope,
 } from '@comonad/harness/host';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -182,6 +182,7 @@ interface SettingsLocation {
 export function settingsPanel(ctx: Context): void {
 	let initialLocation: SettingsLocation | undefined;
 	let panel: vscode.WebviewPanel | null = null;
+	let panelReady = false;
 	/** The last acknowledged scope. A chat edit must belong to that selection. */
 	let panelScopeName: SettingsTarget = 'workspace';
 	let sessionRevision = 0;
@@ -193,7 +194,7 @@ export function settingsPanel(ctx: Context): void {
 
 	// Watch identity immediately, before debounced paints. Even A -> B -> A must invalidate a
 	// delayed edit of A. A turn, rename or model-list refresh need not interrupt a run of edits.
-	const observeSession = (session = ctx.sessions.active(), config?: Config): boolean => {
+	const observeSession = (session = ctx.sessions.displayActive(), config?: Config): boolean => {
 		const idChanged = session?.id !== lastSessionId;
 		const titleChanged = session?.title !== lastSessionTitle;
 		const overlay = JSON.stringify(ctx.settings.sessionOverlay(session));
@@ -277,10 +278,9 @@ export function settingsPanel(ctx: Context): void {
 			usedBy: row.usedBy,
 		}));
 	/** What the document and the first state push both say about the scope selector. */
-	const scopeState = (initialScope?: SettingsTarget): SettingsDocumentScope => {
+	const scopeState = (initialScope?: SettingsTarget, session = ctx.sessions.displayActive()): SettingsDocumentScope => {
 		const workspace = ctx.settings.workspace();
 		const trusted = ctx.settings.trusted();
-		const session = ctx.sessions.active();
 		const fallback = workspaceFirstScope(workspace, trusted);
 		const defaultScope = initialScope === 'session' && session ? 'session' : initialScope === 'user' ? 'user' : fallback;
 		return {
@@ -445,43 +445,44 @@ export function settingsPanel(ctx: Context): void {
 	 */
 	let lastModels: Awaited<ReturnType<typeof ctx.model.availableModels>> = [];
 	let modelsAt = 0;
-	let modelsInFlight: Promise<void> | null = null;
-	/** A forced refresh arrived while a fetch was running: its answer is already stale. */
-	let modelsDirty = false;
-	const refreshModels = (force = false, scope: 'all' | 'local' = 'all'): Promise<void> => {
-		if (modelsInFlight) {
-			if (force) {
-				modelsDirty = true;
-			}
-			return modelsInFlight;
+	let modelsInFlight: AbortController | undefined;
+	const stopListing = (): void => {
+		modelsInFlight?.abort();
+		modelsInFlight = undefined;
+	};
+	const refreshModels = async (force = false, scope: 'all' | 'local' | 'remote' = 'all'): Promise<void> => {
+		if (!panelReady) {
+			modelsAt = 0;
+			lastModels = [];
+			return;
+		}
+		if (modelsInFlight && (!force || scope === 'local')) {
+			return;
 		}
 		if (!force && Date.now() - modelsAt < 60_000) {
-			return Promise.resolve();
+			return;
 		}
-		modelsInFlight = (async () => {
-			try {
-				let refresh = force && scope === 'all';
-				let refreshLocal = force && scope === 'local';
-				for (;;) {
-					modelsDirty = false;
-					lastModels = await ctx.model.availableModels({ refresh, refreshLocal });
-					modelsAt = Date.now();
-					if (!panel || !modelsDirty) {
-						break;
-					}
-					refresh = scope === 'all';
-					refreshLocal = true;
-				}
-				if (panel) {
-					void panel.webview.postMessage({ type: 'models', models: lastModels });
-				}
-			} catch (error) {
-				void panel?.webview.postMessage({ type: 'error', message: describe(error) });
-			} finally {
-				modelsInFlight = null;
+		stopListing();
+		const run = new AbortController();
+		modelsInFlight = run;
+		try {
+			// An edit already invalidated its own catalog. Only an explicit Refresh
+			// should force every endpoint past its cache.
+			const rows = await ctx.model.availableModels({ refresh: force && scope === 'all', reuseLocal: scope !== 'all', signal: run.signal });
+			if (!run.signal.aborted && panelReady && panel) {
+				lastModels = rows;
+				modelsAt = Date.now();
+				void panel.webview.postMessage({ type: 'models', models: lastModels });
 			}
-		})();
-		return modelsInFlight;
+		} catch (error) {
+			if (!run.signal.aborted) {
+				void panel?.webview.postMessage({ type: 'error', message: describe(error) });
+			}
+		} finally {
+			if (modelsInFlight === run) {
+				modelsInFlight = undefined;
+			}
+		}
 	};
 
 	/**
@@ -490,26 +491,18 @@ export function settingsPanel(ctx: Context): void {
 	 */
 	let statusRows = new Map<string, ProviderStatusRow>();
 	/** The newest status run; an older one may not post once a newer one started. */
-	let statusRun = 0;
+	let statusRun: AbortController | undefined;
+	const stopProbe = (): void => {
+		statusRun?.abort();
+		statusRun = undefined;
+	};
 	let statusTimer: NodeJS.Timeout | undefined;
 	/** The endpoint set the last probe saw: a settings write that changes none of it costs no probe. */
 	let lastProviderSignature = '';
 
-	/** The endpoint rows as one string, so an unrelated settings write never re-probes the network. */
-	const providerSignature = (): string =>
-		providersOf(ctx.settings.get())
-			.map((entry) =>
-				[
-					entry.id,
-					definitionIdOf(entry),
-					entry.base,
-					entry.model ?? '',
-					entry.origin ?? '',
-					entry.keySource ?? '',
-					Array.isArray(entry.keyEnv) ? entry.keyEnv.join(',') : (entry.keyEnv ?? ''),
-				].join('|'),
-			)
-			.join('\n');
+	/** Include wire, paths and headers without retaining a second copy of private settings. */
+	const providerSignature = (entries = ctx.settings.providers()): string =>
+		createHash('sha256').update(JSON.stringify([ctx.host.workspace(), entries])).digest('hex');
 
 	const panelConfig = (config: Config) => ({
 		...modelFacts(ctx, config),
@@ -554,23 +547,24 @@ export function settingsPanel(ctx: Context): void {
 		memory: config.memory,
 		checkpoints: config.checkpoints,
 		model: config.model,
-		providers: config.providers,
 		modelRoutes: config.modelRoutes,
 		permissions: config.permissions,
 		subagents: config.subagents,
 	});
 
-	const pushState = (requestId?: SettingsGuestMessage['requestId']): void => {
-		if (!panel) {
+	const pushState = (requestId?: SettingsGuestMessage['requestId'], initial = false): void => {
+		if (!panel || !panelReady) {
 			return;
 		}
 		const config = ctx.settings.get();
 		const user = ctx.settings.getForScope('user');
 		const layers = ctx.host.layers();
-		const session = ctx.sessions.active();
+		const session = ctx.sessions.displayActive();
 		const sessionConfig = session ? ctx.settings.get(session) : undefined;
 		observeSession(session, sessionConfig);
-		const scope = scopeState();
+		const scope = scopeState(undefined, session);
+		const entries = providersOf(config);
+		const workspaceConfig = panelConfig(config);
 		// One walk of the plugin tree answers every question the panel asks about it.
 		const dependencies = pluginDependencies();
 		void panel.webview.postMessage({
@@ -589,8 +583,13 @@ export function settingsPanel(ctx: Context): void {
 				revision: sessionRevision,
 			} : null,
 			sessionKeys: [...SESSION_KEYS],
-			config: panelConfig(config),
-			layerConfigs: { user: panelConfig(user), workspace: panelConfig(config) },
+			config: workspaceConfig,
+			// The provider editor reads these two scopes. Keep catalogs and custom
+			// headers out of the duplicate chat and generic configuration snapshots.
+			layerConfigs: {
+				user: { ...panelConfig(user), providers: user.providers },
+				workspace: { ...workspaceConfig, providers: config.providers },
+			},
 			layerKeys: { user: Object.keys(layers.user), workspace: Object.keys(layers.workspace) },
 			// MCP is a whole-key override. Only a deliberate copy should cross this boundary.
 			mcpLayers: { user: layers.user.mcpServers ?? {}, workspace: layers.workspace.mcpServers ?? {} },
@@ -641,8 +640,10 @@ export function settingsPanel(ctx: Context): void {
 				toolCards: TOOL_CARD_LABELS,
 				contexts: CONTEXT_LABELS,
 			},
-			models: lastModels,
-			endpoints: providersOf(config).map((entry) => ({
+			// The guest retains the listing between pushes. Send it once per document,
+			// then only send updates through 'models' or an explicit clear on invalidation.
+			...(initial || !lastModels.length ? { models: lastModels } : {}),
+			endpoints: entries.map((entry) => ({
 				id: entry.id,
 				definitionId: definitionIdOf(entry),
 				providerLabel: providerLabelFor(definitionIdOf(entry)),
@@ -650,11 +651,6 @@ export function settingsPanel(ctx: Context): void {
 				model: entry.model ?? '',
 				origin: entry.origin ?? 'user',
 			})),
-			providerEntries: providersOf(config).map((entry) => {
-				const copy = { ...entry };
-				delete copy.origin;
-				return copy;
-			}),
 			definitions: ctx.model.definitions().map((def) => ({
 				id: def.id,
 				label: providerLabelFor(def.id),
@@ -663,7 +659,7 @@ export function settingsPanel(ctx: Context): void {
 			})),
 			// The status snapshot travels with the rows it describes, so the two can never disagree
 			// and a fresh row is rendered as "checking…" rather than as a healthy unknown.
-			providerStatus: providersOf(config).flatMap((entry) => {
+			providerStatus: entries.flatMap((entry) => {
 				const row = statusRows.get(entry.id);
 				return row ? [row] : [];
 			}),
@@ -695,6 +691,9 @@ export function settingsPanel(ctx: Context): void {
 	 */
 	let pushTimer: NodeJS.Timeout | undefined;
 	const schedulePush = (): void => {
+		if (!panelReady) {
+			return;
+		}
 		clearTimeout(pushTimer);
 		pushTimer = setTimeout(() => {
 			pushTimer = undefined;
@@ -812,13 +811,9 @@ export function settingsPanel(ctx: Context): void {
 	 * what makes a provider that was just added light up in the same frame as its row, instead of
 	 * waiting out every other endpoint's probe.
 	 */
-	const postProviderStatus = async (): Promise<void> => {
-		if (!panel) {
-			return;
-		}
-		const run = ++statusRun;
-		const entries = providersOf(ctx.settings.get());
-		lastProviderSignature = providerSignature();
+	const probeProviders = async (run: AbortController): Promise<void> => {
+		const entries = ctx.settings.providers();
+		lastProviderSignature = providerSignature(entries);
 		const postRows = (rows: ProviderStatusRow[]): void => {
 			void panel?.webview.postMessage({ type: 'providerStatus', rows });
 		};
@@ -835,33 +830,62 @@ export function settingsPanel(ctx: Context): void {
 		statusRows = new Map(credentials.map((row) => [row.id, row]));
 		postRows(credentials);
 
-		// Concurrent, so one dead host cannot hold back every other row: each probe is already
-		// bounded by the model menu's own timeout.
-		const probed = await Promise.all(
-			keyed.map(async ({ entry, info }) => ({ entry, info, probe: await ctx.model.probeModels(entry.id) })),
-		);
-		if (!panel || run !== statusRun) {
+		// Share listings with the menu. Deliver each completed group without waiting for
+		// the slowest provider, and stop queuing work for an obsolete panel.
+		let next = 0;
+		let scheduled = false;
+		await Promise.all(Array.from({ length: Math.min(4, keyed.length) }, async () => {
+			while (run === statusRun && next < keyed.length) {
+				const { entry, info } = keyed[next++]!;
+				const probe = await ctx.model.probeModels(entry.id, run.signal);
+				if (!panel || run !== statusRun) {
+					return;
+				}
+				statusRows.set(entry.id, providerStatusRow(entry, info, probe));
+				if (!scheduled) {
+					scheduled = true;
+					queueMicrotask(() => {
+						scheduled = false;
+						if (run === statusRun) {
+							postRows([...statusRows.values()]);
+						}
+					});
+				}
+			}
+		}));
+	};
+
+	// Never put network I/O in the serialized settings edit queue. A newer probe or
+	// panel disposal supersedes both late results and late errors.
+	const postProviderStatus = (): void => {
+		if (!panel || !panelReady) {
 			return;
 		}
-		const rows = probed.map(({ entry, info, probe }) => providerStatusRow(entry, info, probe));
-		statusRows = new Map(rows.map((row) => [row.id, row]));
-		postRows(rows);
+		stopProbe();
+		const run = new AbortController();
+		statusRun = run;
+		void probeProviders(run).catch(error => {
+			if (run === statusRun) {
+				void panel?.webview.postMessage({ type: 'error', message: describe(error) });
+			}
+		});
 	};
 
 	/** Coalesce the writes one action makes into a single probe. */
 	const scheduleProviderStatus = (force = false): void => {
-		if (!panel) {
+		if (!panelReady) {
 			return;
 		}
+		const run = statusRun;
 		clearTimeout(statusTimer);
 		statusTimer = setTimeout(() => {
 			statusTimer = undefined;
 			// A panel action may already have probed what this wake-up was queued for: the run sets
 			// the signature, so a match means nothing is left to read.
-			if (!force && providerSignature() === lastProviderSignature) {
+			if (run !== statusRun || (!force && providerSignature() === lastProviderSignature)) {
 				return;
 			}
-			void postProviderStatus();
+			postProviderStatus();
 		}, 150);
 	};
 
@@ -951,7 +975,6 @@ export function settingsPanel(ctx: Context): void {
 			throw new Error(checked.errors.join('\n'));
 		}
 		await ctx.settings.updateMany({ providers }, target.scope);
-		ctx.model.invalidateCatalog(id);
 	};
 	const endpointLabel = (entry: ProviderEntry, scope: SettingsScope): string => {
 		const url = new URL(entry.base);
@@ -973,18 +996,19 @@ export function settingsPanel(ctx: Context): void {
 			switch (message.type) {
 				case 'refresh':
 					// A refresh is the user asking the endpoints again, so skip the cached model lists.
-					pushState();
 					void refreshModels(true);
+					pushState();
 					return;
 				case 'ready':
-					pushState();
+					panelReady = true;
+					pushState(undefined, true);
 					if (initialLocation) {
 						reply({ ...initialLocation, type: 'navigate', scope: panelScopeName });
 						initialLocation = undefined;
 					}
 					// The first paint has no status yet; read the credentials now rather than making the
 					// user press List models to see where each key comes from.
-					void postProviderStatus();
+					postProviderStatus();
 					return;
 				case 'listDirs':
 					reply({ type: 'dirs', ...listDirs(String(message.path ?? '')) });
@@ -1052,7 +1076,6 @@ export function settingsPanel(ctx: Context): void {
 							? 'Comonad Local reconnected.'
 							: 'Comonad Local is still unreachable — check that the extension is installed on this machine.',
 					});
-					void refreshModels(true);
 					break;
 				}
 				case 'configureModel': {
@@ -1066,8 +1089,7 @@ export function settingsPanel(ctx: Context): void {
 					if (scope === panelScopeName) {
 						reply({ type: 'editProvider', id: saved.providerId, scope });
 					}
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'saveProvider': {
@@ -1093,8 +1115,7 @@ export function settingsPanel(ctx: Context): void {
 					await writeProvider(target, id, result.providers[id]);
 					pushState();
 					reply({ type: 'ok', message: `${id}: provider saved.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'setProviderKey': {
@@ -1119,10 +1140,8 @@ export function settingsPanel(ctx: Context): void {
 					}
 					checkedProvider(id, scope, entry.base, original);
 					await ctx.model.setSecret(id, answer.trim(), entry.base, scope);
-					ctx.model.invalidateCatalog(id);
 					reply({ type: 'ok', message: `${id}: key saved.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'deleteProvider': {
@@ -1144,8 +1163,7 @@ export function settingsPanel(ctx: Context): void {
 					const target = checkedProvider(id, scope, entry.base, original);
 					await writeProvider(target, id, owned ? undefined : null);
 					reply({ type: 'ok', message: `${id}: provider removed from this scope.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'saveProviders': {
@@ -1167,14 +1185,12 @@ export function settingsPanel(ctx: Context): void {
 						throw new Error('Provider IDs must be unique, including case and whitespace differences.');
 					}
 					await ctx.settings.update('providers', result.providers, scope);
-					ctx.model.invalidateCatalog();
 					pushState();
 					reply({
 						type: 'ok',
 						message: `Provider overrides updated in ${settingsDisplayPath(ctx.host.settingsPath(scope), homedir())}.`,
 					});
-					void refreshModels(true);
-					void postProviderStatus();
+					postProviderStatus();
 					break;
 				}
 				case 'saveRoutes': {
@@ -1211,7 +1227,7 @@ export function settingsPanel(ctx: Context): void {
 				}
 				case 'probeProviders':
 					// No settings changed: answer with rows only, and skip the fall-through schedulePush.
-					await postProviderStatus();
+					postProviderStatus();
 					return;
 				case 'forgetKey': {
 					const id = String(message.id ?? '');
@@ -1228,10 +1244,8 @@ export function settingsPanel(ctx: Context): void {
 					}
 					checkedProvider(id, scope, entry.base, original);
 					await ctx.model.forgetSecret(id, scope, entry.base);
-					ctx.model.invalidateCatalog(id);
 					reply({ type: 'ok', message: `${id}: ${scope} key forgotten.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'disableProvider': {
@@ -1266,8 +1280,7 @@ export function settingsPanel(ctx: Context): void {
 						await ctx.model.forgetSecret(id, scope, entry.base);
 					}
 					reply({ type: 'ok', message: `${id}: disabled in ${scope} settings.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'resetProvider': {
@@ -1279,8 +1292,7 @@ export function settingsPanel(ctx: Context): void {
 					}
 					await writeProvider(target, id, undefined);
 					reply({ type: 'ok', message: `${id}: override removed from ${scope} settings.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'setKeySource': {
@@ -1291,8 +1303,7 @@ export function settingsPanel(ctx: Context): void {
 					const target = checkedProvider(id, scope, message.base);
 					await writeProvider(target, id, { ...withoutOrigin(target.entry), keySource: source });
 					reply({ type: 'ok', message: `${id}: key now comes from ${source === 'env' ? 'the environment' : 'the keychain'}.` });
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'editKeyEnv': {
@@ -1320,8 +1331,7 @@ export function settingsPanel(ctx: Context): void {
 						type: 'ok',
 						message: names.length ? `${id}: keyEnv = ${names.join(', ')}.` : `${id}: keyEnv cleared — using the definition's default.`,
 					});
-					void postProviderStatus();
-					void refreshModels(true);
+					postProviderStatus();
 					break;
 				}
 				case 'saveMcp': {
@@ -1433,12 +1443,19 @@ export function settingsPanel(ctx: Context): void {
 		}
 		if (panel) {
 			panel.reveal();
+			if (!panelReady) {
+				if (initialScope || location) {
+					initialLocation = location;
+					panelScopeName = scopeState(initialScope).defaultScope;
+				}
+				return;
+			}
 			pushState();
 			if (initialScope || location) {
 				// Only change the host scope after the guest has resolved unsaved edits.
 				void panel.webview.postMessage({ ...location, type: 'navigate', scope: initialScope || panelScopeName });
 			}
-			void postProviderStatus();
+			postProviderStatus();
 			return;
 		}
 		const extensionUri = vscode.Uri.file(ctx.host.resourceRoot!);
@@ -1457,18 +1474,20 @@ export function settingsPanel(ctx: Context): void {
 			}
 			clearTimeout(pushTimer);
 			clearTimeout(statusTimer);
-			statusRun++;
+			stopProbe();
+			stopListing();
 			sessionRevision++;
+			panelReady = false;
 			panel = null;
 		});
-		panel.webview.html = settingsDocument(panel.webview, extensionUri, scopeState(initialScope));
 		panel.webview.onDidReceiveMessage((message: unknown) => {
 			if (isSettingsGuestMessage(message)) {
 				queue = queue.then(() => panel === owner ? handle(message) : undefined);
 			}
 		});
-		pushState();
-		void postProviderStatus();
+		// Register first. The guest's ready message requests the one initial snapshot and
+		// credential probe. A pre-ready push is otherwise lost by a newly created Webview.
+		panel.webview.html = settingsDocument(panel.webview, extensionUri, first);
 	};
 
 	ctx.effect(() => () => {
@@ -1477,6 +1496,12 @@ export function settingsPanel(ctx: Context): void {
 		panel?.dispose();
 	});
 	ctx.on('settings/changed', () => {
+		if (!panelReady) {
+			modelsAt = 0;
+			lastModels = [];
+			statusRows.clear();
+			return;
+		}
 		schedulePush();
 		// A provider added through the chat menu, the command palette, the slash command or a hand
 		// edit lands here, not in a handler of this panel. Only a change to the endpoint set costs a
@@ -1484,6 +1509,10 @@ export function settingsPanel(ctx: Context): void {
 		if (providerSignature() === lastProviderSignature) {
 			return;
 		}
+		modelsAt = 0;
+		lastModels = [];
+		stopProbe();
+		statusRows.clear();
 		scheduleProviderStatus();
 	});
 	ctx.on('tools/changed', schedulePush);
@@ -1492,7 +1521,7 @@ export function settingsPanel(ctx: Context): void {
 	// All three scopes show the active chat's effective values. Observe switches in every scope,
 	// without repainting for each token of the same chat.
 	const sessionChanged = (): void => {
-		if (panel && observeSession()) {
+		if (panelReady && observeSession()) {
 			schedulePush();
 		}
 	};
@@ -1501,16 +1530,17 @@ export function settingsPanel(ctx: Context): void {
 	// A saved key changes both the no-key markers and the lists each endpoint can now report. The
 	// key is not part of the endpoint signature, so this wake-up may not be skipped.
 	ctx.on('llm/keys-changed', () => {
+		stopProbe();
+		statusRows.clear();
 		schedulePush();
-		void refreshModels(true);
+		void refreshModels(true, 'remote');
 		scheduleProviderStatus(true);
 	});
 	ctx.on('model/catalog-changed', () => {
 		schedulePush();
-		void refreshModels(true);
+		void refreshModels(true, 'remote');
 	});
-	// The local half moved: force the local read, but leave the remote endpoints on their cached
-	// lists. A local provider edit must not send every remote provider back to `/models`.
+	// Merge the catalog the bridge has just published without requesting a second refresh.
 	ctx.on('model/local-catalog-changed', () => {
 		schedulePush();
 		void refreshModels(true, 'local');
@@ -1518,9 +1548,14 @@ export function settingsPanel(ctx: Context): void {
 	// A lease that expired and re-helloed changes the status card without changing the catalog;
 	// repaint the state (not the model list) so "Connected" is never a stale claim.
 	ctx.on('model/local-status-changed', schedulePush);
-	lastProviderSignature = providerSignature();
 
-	registerCommand(ctx, 'comonad.openSettings', (scope?: SettingsTarget, location?: SettingsLocation) => open(scope, location));
+	registerCommand(ctx, 'comonad.openSettings', async (scope?: SettingsTarget, location?: SettingsLocation) => {
+		const preparing = ctx.sessions.prepareActive();
+		if (preparing) {
+			await preparing;
+		}
+		open(scope, location);
+	});
 	registerCommand(ctx, 'comonad.reconnectLocalModelHost', async () => {
 		const ok = await ctx.model.reconnectLocalHost();
 		void vscode.window.showInformationMessage(

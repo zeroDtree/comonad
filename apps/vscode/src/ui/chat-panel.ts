@@ -401,7 +401,7 @@ export function chatPanel(ctx: Context): void {
 	 * The context card a chat draws: its measurement once the provider has one, else the provisional estimate,
 	 * else an empty card for a chat that has not sent a request yet.
 	 */
-	const cardOf = (session: Session | undefined, priced: boolean): ContextCard | null => {
+	const cardOf = (session: Session | undefined, priced: boolean, windowTokens: number): ContextCard | null => {
 		if (!session) {
 			return null;
 		}
@@ -409,7 +409,7 @@ export function chatPanel(ctx: Context): void {
 		return contextCardOf({
 			measured: session.lastInputTokens,
 			snapshot: estimate ? estimate.context : session.lastContext,
-			window: estimate ? estimate.window : ctx.agent.windowFor(session),
+			window: estimate ? estimate.window : windowTokens,
 			windowSource: estimate ? estimate.windowSource : ctx.agent.windowSourceFor(session),
 			sessionDetail: sessionDetail(session, priced),
 		});
@@ -421,9 +421,20 @@ export function chatPanel(ctx: Context): void {
 	 * chat from another project; the scope button widens it on demand.
 	 */
 	let historyScope: 'workspace' | 'all' = 'workspace';
-
-	const inHistory = (session: Session): boolean =>
-		historyScope === 'all' || inWorkspace(session, ctx.host.workspace());
+	const historyClients = new Set<vscode.Webview>();
+	const searches = new Map<vscode.Webview, AbortController>();
+	const recentChats = (activeId: string | undefined) => {
+		const workspace = ctx.host.workspace();
+		const sessions = ctx.sessions.history();
+		const all = historyScope === 'all' ? sessions : sessions.filter(item => inWorkspace(item, workspace));
+		return {
+			sessionTotal: all.length,
+			sessions: all.slice(0, 60).map(item => ({
+				id: item.id, title: item.title, active: item.id === activeId, updatedAt: item.updatedAt,
+				running: sessionRunning(item.id),
+			})),
+		};
+	};
 
 	// A chord pressed inside a webview is resolved against the workbench's *root* context, where the
 	// part-scoped keys (`auxiliaryBarFocus`, `focusedView`) are out of scope — that is why `Cmd+N`
@@ -527,8 +538,15 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	const detach = (webview: vscode.Webview): void => {
+		historyClients.delete(webview);
+		searches.get(webview)?.abort();
+		searches.delete(webview);
 		clients.delete(webview);
 		readyClients.delete(webview);
+		if (!readyClients.size) {
+			modelsInFlight?.abort();
+			modelsInFlight = undefined;
+		}
 		pendingReferences = pendingReferences.filter(item => item.target !== webview);
 		focusedClients.delete(webview);
 		subagentViews.delete(webview);
@@ -563,16 +581,16 @@ export function chatPanel(ctx: Context): void {
 		const config = ctx.settings.get(session);
 		const activeRunning = sessionRunning(session?.id);
 		const checked = checkedChat === session?.id && checkedDestination === modelDestination(ctx, config.model);
-		const all = ctx.sessions.list().filter(inHistory);
 		const effort = config.reasoningEffort;
 		// One resolver decides what this model can be asked for and what the pick becomes.
 		const { thinking, modelWindow, reasoningEffortResolved } = modelFacts(ctx, config);
 		// Until the provider measures this chat, the card carries the last estimate the agent handed us, still
 		// marked provisional, so a mid-request refresh or a resync does not drop it.
 		const priced = pricedFor(ctx, config.model);
+		const windowTokens = session ? ctx.agent.windowFor(session) : 0;
 		return {
 			type: 'state',
-			card: cardOf(session, priced),
+			card: cardOf(session, priced, windowTokens),
 			suspended: Boolean(session?.cursor),
 			pause: pausedTurn(session),
 			waiting: decisionCounts(),
@@ -602,7 +620,7 @@ export function chatPanel(ctx: Context): void {
 			contextWindow: config.contextWindow,
 			// The window this chat's requests are measured against, which is what the model menu's
 			// `Auto (…)` reads out.
-			windowTokens: session ? ctx.agent.windowFor(session) : 0,
+			windowTokens,
 			// The catalog window, before any per-chat override: the context ladder is bounded by it.
 			modelWindow,
 			modes: splitChoices(MODE_LABELS),
@@ -632,13 +650,8 @@ export function chatPanel(ctx: Context): void {
 			// The list of models to pick from is not part of this snapshot: `refreshModels()` posts it
 			// on its own message, so a slow endpoint can never delay state.
 			historyScope,
-			sessionTotal: all.length,
-			sessions: all
-				.slice(0, 60)
-				.map((item) => ({
-					id: item.id, title: item.title, active: item.id === session?.id, updatedAt: item.updatedAt,
-					running: sessionRunning(item.id),
-				})),
+			// A collapsed history menu needs no directory scan or serialized rows.
+			...(historyClients.size ? recentChats(session?.id) : {}),
 			todos: session ? ctx.agent.todos(session.id).map((todo) => ({ status: todo.status, text: todo.text })) : [],
 			taskBoard: session ? ctx.orchestrator.board(session) : undefined,
 		};
@@ -1061,13 +1074,13 @@ export function chatPanel(ctx: Context): void {
 
 	/**
 	 * The model list the composer offers, fetched off the state path: an endpoint that is slow or down
-	 * must never stall a snapshot. `Llm` caches the lists, so a read per refresh is cheap; a request
-	 * that lands while one is in flight folds into one more pass, so only the newest list is posted.
+	 * must never stall a snapshot. Only configuration changes invalidate an outstanding read.
+	 * A turn ending or a second view attaching can use the latest list without another round trip.
 	 */
 	let lastModels: Awaited<ReturnType<typeof ctx.model.availableModels>> | null = null;
 	let lastSetup: ReturnType<typeof ctx.model.setupChoices> = [];
-	let modelsInFlight: Promise<void> | null = null;
-	let modelsDirty = false;
+	let modelsInFlight: AbortController | undefined;
+	let modelsAt = 0;
 
 	const postModels = (only?: vscode.Webview): void => {
 		if (lastModels) {
@@ -1075,48 +1088,57 @@ export function chatPanel(ctx: Context): void {
 		}
 	};
 
-	const refreshModels = (refreshLocal = false): void => {
-		// A guest that just (re)attached gets the list known now instead of waiting for a read.
-		postModels();
-		if (disposed || !clients.size) {
+	const refreshModels = (reuseLocal = false): void => {
+		if (disposed || !readyClients.size) {
+			modelsAt = 0;
 			return;
 		}
-		if (modelsInFlight) {
-			modelsDirty = true;
+		if (modelsInFlight || (!reuseLocal && Date.now() - modelsAt < 60_000)) {
 			return;
 		}
-		modelsInFlight = (async () => {
+		const controller = new AbortController();
+		modelsInFlight = controller;
+		const { signal } = controller;
+		void (async () => {
 			try {
-				do {
-					modelsDirty = false;
-					lastModels = await ctx.model.availableModels(
-						refreshLocal ? { refreshLocal: true, usableOnly: true } : { usableOnly: true },
-					);
-					// The chat's one setup entry is the "⚙ Configure a provider…" row at the end of the
-					// menu; per-vendor setup rows belong to Settings → Models, not to the model list.
-					lastSetup = [];
-				} while (modelsDirty && !disposed);
-				if (!disposed) {
-					postModels();
+				const choices = await ctx.model.availableModels({ reuseLocal, usableOnly: true, signal });
+				if (signal.aborted || disposed) {
+					return;
 				}
+				lastModels = choices;
+				modelsAt = Date.now();
+				// The chat only offers the shared "Configure a provider" action.
+				lastSetup = [];
+				postModels();
 			} catch (error) {
-				if (!disposed) {
+				if (!signal.aborted && !disposed) {
 					ctx.log.message(`model list failed: ${describe(error)}`);
 				}
 			} finally {
-				modelsInFlight = null;
+				if (modelsInFlight === controller) {
+					modelsInFlight = undefined;
+				}
 			}
 		})();
 	};
 
+	// An edited endpoint can be healthy while the old one is still waiting for a timeout.
+	const reloadRemoteModels = (): void => {
+		modelsInFlight?.abort();
+		modelsInFlight = undefined;
+		lastModels = null;
+		modelsAt = 0;
+		refreshModels(true);
+	};
+
 	const refresh = (): void => {
-		if (disposed) {
+		if (disposed || !readyClients.size) {
 			return;
 		}
 		if (assetsDirty && !runs.size) {
 			rebuildAssets();
 		}
-		const session = ctx.sessions.active();
+		const session = ctx.sessions.displayActive();
 		refreshState(session);
 		refreshModels();
 		void refreshChanges(session);
@@ -1126,6 +1148,7 @@ export function chatPanel(ctx: Context): void {
 	const resyncClient = (webview: vscode.Webview): void => {
 		published.delete(webview);
 		refresh();
+		postModels(webview);
 	};
 
 	/** A hidden chat is not where the keyboard is. */
@@ -1168,8 +1191,7 @@ export function chatPanel(ctx: Context): void {
 
 	/** Provider presence, catalog freshness and an API key are different checks. None of them
 	 * proves a model call succeeded. The guest gets one next action for the first failing check. */
-	const setupStatus = async (session = ctx.sessions.active()): Promise<ModelSetup | undefined> => {
-		const model = ctx.settings.get(session).model;
+	const setupStatus = async (model: string): Promise<ModelSetup | undefined> => {
 		const resolved = ctx.model.resolveRoute(model).model;
 		const local = resolved.startsWith('local/');
 		if (local) {
@@ -1223,46 +1245,57 @@ export function chatPanel(ctx: Context): void {
 	let modelCheck = 0;
 	const refreshModelReady = (session = ctx.sessions.active()): void => {
 		const version = ++modelCheck;
-		const destination = modelDestination(ctx, ctx.settings.get(session).model);
-		void setupStatus(session).catch((): ModelSetup => ({
+		const model = ctx.settings.get(session).model;
+		const destination = modelDestination(ctx, model);
+		void setupStatus(model).catch((): ModelSetup => ({
 			action: 'settings', hint: 'Could not check model credentials.', label: 'Open Models',
 		})).then((status) => {
 			if (disposed || version !== modelCheck) {
 				return;
 			}
-			const current = ctx.sessions.active();
+			const current = ctx.sessions.displayActive();
 			if (current?.id !== session?.id || destination !== modelDestination(ctx, ctx.settings.get(current).model)) {
 				return;
 			}
 			if (checkedDestination === destination && checkedChat === current?.id && JSON.stringify(status) === JSON.stringify(cachedSetup)) {
 				return;
 			}
+			// The optimistic state already showed a known model as ready. Avoid rebuilding
+			// the entire conversation when an asynchronous check just confirms that.
+			const wasChecked = checkedDestination === destination && checkedChat === current?.id;
 			checkedDestination = destination;
 			checkedChat = current?.id;
 			cachedSetup = status;
-			post(state(current));
+			if (status || wasChecked || !ctx.model.known(model)) {
+				post(state(current));
+			}
 		});
 	};
 
-	const targetChanged = (sessionId: string | null, source?: vscode.Webview): boolean => {
+	const targetChanged = (sessionId: string | null, source?: vscode.Webview, currentId?: string | null): boolean => {
 		if (disposed) {
 			return true;
 		}
-		if ((ctx.sessions.active()?.id ?? null) === sessionId) {
+		if ((currentId === undefined ? ctx.sessions.active()?.id ?? null : currentId) === sessionId) {
 			return false;
 		}
 		post({ type: 'notice', text: 'Chat changed. Your draft stays in its original chat. Try again there.' }, source);
 		return true;
 	};
 
-	const refuseIfModelMissing = async (source?: vscode.Webview): Promise<boolean> => {
-		const session = ctx.sessions.active();
-		const destination = modelDestination(ctx, ctx.settings.get(session).model);
-		const status = await setupStatus(session);
-		if (targetChanged(session?.id ?? null, source)) {
+	/** Recheck the actual document and model after an asynchronous credential or attachment read.
+	 * An external replacement can keep the same chat id while changing its destination. */
+	const refuseIfModelMissing = (
+		session: Session | undefined, destination: string, status: ModelSetup | undefined, source?: vscode.Webview,
+	): boolean => {
+		if (disposed) {
 			return true;
 		}
-		if (destination !== modelDestination(ctx, ctx.settings.get(session).model)) {
+		const current = ctx.sessions.active();
+		if (targetChanged(session?.id ?? null, source, current?.id ?? null)) {
+			return true;
+		}
+		if (current !== session || destination !== modelDestination(ctx, ctx.settings.get(current).model)) {
 			post({ type: 'notice', text: 'The selected model changed. Check the model and send again.' }, source);
 			return true;
 		}
@@ -1273,14 +1306,13 @@ export function chatPanel(ctx: Context): void {
 		return Boolean(status);
 	};
 
-	const refreshState = (session = ctx.sessions.active()): void => {
+	const refreshState = (session = ctx.sessions.displayActive()): void => {
 		if (!clients.size) {
 			return;
 		}
 		// Composed and posted in one turn, so it is enqueued in call order with turn-start/turn-end: a
 		// snapshot can never arrive behind the turn it describes.
 		post(state(session));
-		refreshModelReady(session);
 		const activeRunning = sessionRunning(session?.id);
 		if (panel) {
 			panel.title = session ? `Comonad · ${trimTitle(session.title)}` : 'Comonad';
@@ -1292,6 +1324,7 @@ export function chatPanel(ctx: Context): void {
 			if ([...clients].some((client) => published.has(client))) {
 				publishTurns(undefined);
 			}
+			refreshModelReady(session);
 			return;
 		}
 		// A different chat, or one that was cut shorter behind the panel's back — a fork above, or an
@@ -1317,6 +1350,7 @@ export function chatPanel(ctx: Context): void {
 		// After a repaint, not before it: a card the guest already holds is deduped by id.
 		postPendingApprovals();
 		postPendingQuestions();
+		refreshModelReady(session);
 	};
 
 	// Pending checkpoint changes: the list above the composer, with the per-file counts the review
@@ -1374,17 +1408,23 @@ export function chatPanel(ctx: Context): void {
 	};
 
 	/** A chat switch or a metadata save needs the chat snapshot and changes — not the model list. */
-	const refreshSession = (session = ctx.sessions.active()): void => {
+	const refreshSession = (session = ctx.sessions.displayActive()): void => {
 		refreshState(session);
 		void refreshChanges(session);
 	};
 	let sessionRefreshTimer: NodeJS.Timeout | undefined;
-	const scheduleSessionRefresh = (): void => {
+	const scheduleSessionRefresh = (id?: string): void => {
+		if (!readyClients.size) {
+			return;
+		}
+		// A switch needs a fresh transcript on the next tick. Keep the longer coalescing
+		// window for runs of metadata saves in the chat already on screen.
+		const switching = id && ctx.sessions.isActive(id) && [...clients].some(client => published.get(client)?.id !== id);
 		clearTimeout(sessionRefreshTimer);
 		sessionRefreshTimer = setTimeout(() => {
 			sessionRefreshTimer = undefined;
 			refreshSession();
-		}, 25);
+		}, switching ? 0 : 25);
 	};
 
 	/** Only this panel's quiet turn accumulates; another trigger or chat is ignored. */
@@ -1426,6 +1466,8 @@ export function chatPanel(ctx: Context): void {
 	// webview can paint, so a short window folds them into one message per kind.
 	const pendingStream = new Map<string, { text: string; reasoning: string }>();
 	let streamTimer: NodeJS.Timeout | undefined;
+	let streamOwner: string | undefined;
+	let streamKind: 'text' | 'reasoning' | undefined;
 	const flushStream = (): void => {
 		clearTimeout(streamTimer);
 		streamTimer = undefined;
@@ -1441,11 +1483,17 @@ export function chatPanel(ctx: Context): void {
 	};
 	const queueStream = (sessionId: string, kind: 'text' | 'reasoning', text: string): void => {
 		const pending = pendingStream.get(sessionId) ?? { text: '', reasoning: '' };
+		// Show a new reply or the transition out of reasoning on the next tick. Keep
+		// folding subsequent chunks into batches while the same step is streaming.
+		const first = streamOwner !== sessionId || streamKind !== kind;
+		if (!streamTimer || (first && !pending[kind])) {
+			clearTimeout(streamTimer);
+			streamOwner = sessionId;
+			streamKind = kind;
+			streamTimer = setTimeout(flushStream, first ? 0 : 24);
+		}
 		pending[kind] += text;
 		pendingStream.set(sessionId, pending);
-		if (!streamTimer) {
-			streamTimer = setTimeout(flushStream, 24);
-		}
 	};
 	ctx.effect(() => () => flushStream());
 	ctx.on('agent/token', (ref, text) => {
@@ -1459,7 +1507,7 @@ export function chatPanel(ctx: Context): void {
 			if (run) {
 				run.streamed = true;
 			}
-			if (activeSession(ref.sessionId)) {
+			if (ctx.sessions.isActive(ref.sessionId)) {
 				queueStream(ref.sessionId, 'text', text);
 			}
 		}
@@ -1475,7 +1523,7 @@ export function chatPanel(ctx: Context): void {
 				}
 				trace.open.step.text = `${trace.open.step.text ?? ''}${text}`;
 			}
-			if (activeSession(ref.sessionId)) {
+			if (ctx.sessions.isActive(ref.sessionId)) {
 				queueStream(ref.sessionId, 'reasoning', text);
 			}
 		}
@@ -1483,12 +1531,18 @@ export function chatPanel(ctx: Context): void {
 	// A new turn may rewrite or revise the same plan: its preview is opened again, once per file.
 	ctx.on('agent/turn-start', (ref) => {
 		if (ref.surface === SURFACE) {
+			if (streamOwner === ref.sessionId) {
+				streamOwner = undefined;
+			}
 			previewedPlans.clear();
 		}
 	});
 	ctx.on('agent/tool-start', (ref, call) => {
 		if (ref.surface === SURFACE) {
 			flushStream();
+			if (streamOwner === ref.sessionId) {
+				streamOwner = undefined;
+			}
 			const trace = quietTraceFor(ref);
 			if (trace) {
 				closeQuietThought(trace);
@@ -1507,7 +1561,7 @@ export function chatPanel(ctx: Context): void {
 			if (run) {
 				run.streamed = true;
 			}
-			if (activeSession(ref.sessionId)) {
+			if (ctx.sessions.isActive(ref.sessionId)) {
 				postForSession(ref.sessionId, {
 					type: 'tool-start',
 					id: call.id,
@@ -1531,9 +1585,9 @@ export function chatPanel(ctx: Context): void {
 			entry.step.ms = Math.max(0, Date.now() - entry.startedAt);
 		}
 		// Route by the turn's own session: a switch mid-turn must not target the chat now on screen.
-		const session = ctx.sessions.get(ref.sessionId);
-		const plan = isPlanWriterTool(call.name) ? planInfoOf(session, output) : undefined;
-		if (activeSession(ref.sessionId)) {
+		const session = isPlanWriterTool(call.name) ? ctx.sessions.get(ref.sessionId) : undefined;
+		const plan = session ? planInfoOf(session, output) : undefined;
+		if (ctx.sessions.isActive(ref.sessionId)) {
 			postForSession(ref.sessionId, {
 				type: 'tool-result',
 				id: call.id,
@@ -1553,7 +1607,7 @@ export function chatPanel(ctx: Context): void {
 		}
 	});
 	ctx.on('agent/attachments', (ref, attachments) => {
-		if (ref.surface === SURFACE && activeSession(ref.sessionId)) {
+		if (ref.surface === SURFACE && ctx.sessions.isActive(ref.sessionId)) {
 			postForSession(ref.sessionId, {
 				type: 'attachments',
 				attachments: promptAttachmentMeta(attachments),
@@ -1561,7 +1615,7 @@ export function chatPanel(ctx: Context): void {
 		}
 	});
 	ctx.on('agent/notice', (ref, text, detail) => {
-		if (ref.surface !== SURFACE || !activeSession(ref.sessionId)) {
+		if (ref.surface !== SURFACE || !ctx.sessions.isActive(ref.sessionId)) {
 			return;
 		}
 		// A fold is not a loose line: the card belongs to the turn that folded, at the point it
@@ -1572,6 +1626,7 @@ export function chatPanel(ctx: Context): void {
 		}
 		postForSession(ref.sessionId, { type: 'notice', text });
 	});
+	const statusModel = (id: string) => (ctx.agent.liveSession(id) ?? ctx.sessions.forDisplay(id))?.policy.model;
 	// A request is about to be sent and the chat has never been measured: paint its local estimate,
 	// marked `~`, so the context share is visible during the first reply. Status-only, like the
 	// listener below; the first measurement replaces this line.
@@ -1581,9 +1636,12 @@ export function chatPanel(ctx: Context): void {
 			windowSource: estimated.windowSource,
 			context: estimated.context,
 		});
+		if (!readyClients.size || !ctx.sessions.isActive(ref.sessionId)) {
+			return;
+		}
 		const detail = sessionDetail(
 			{ usage: estimated.usage, turnIndex: estimated.turnIndex },
-			pricedFor(ctx, ctx.sessions.get(ref.sessionId)?.policy.model),
+			pricedFor(ctx, statusModel(ref.sessionId)),
 		);
 		post({
 			type: 'status',
@@ -1602,7 +1660,10 @@ export function chatPanel(ctx: Context): void {
 	ctx.on('agent/usage', (ref, measured) => {
 		// The provider's count is authoritative from now on; the provisional card is obsolete.
 		estimates.delete(ref.sessionId);
-		const detail = sessionDetail(measured, pricedFor(ctx, ctx.sessions.get(ref.sessionId)?.policy.model));
+		if (!readyClients.size || !ctx.sessions.isActive(ref.sessionId)) {
+			return;
+		}
+		const detail = sessionDetail(measured, pricedFor(ctx, statusModel(ref.sessionId)));
 		post({
 			type: 'status',
 			sessionId: ref.sessionId,
@@ -1617,7 +1678,7 @@ export function chatPanel(ctx: Context): void {
 	});
 	// The card gains its "Open session" link as soon as the child exists, while the call still runs.
 	ctx.on('agent/subagent-start', (ref, info) => {
-		if (ref.surface === SURFACE && activeSession(ref.sessionId)) {
+		if (ref.surface === SURFACE && ctx.sessions.isActive(ref.sessionId)) {
 			postForSession(ref.sessionId, { type: 'subagent-start', ...info });
 		}
 	});
@@ -1634,6 +1695,10 @@ export function chatPanel(ctx: Context): void {
 	ctx.on('agent/turn-end', (ref) => {
 		if (ref.surface === SURFACE) {
 			flushStream();
+			return;
+		}
+		if (!readyClients.size) {
+			return;
 		}
 		// Neither this panel's own turn (the guest streamed it, and a replay would drop what it
 		// animated) nor a child run or a chat this panel is not showing.
@@ -1642,7 +1707,7 @@ export function chatPanel(ctx: Context): void {
 				surface: ref.surface,
 				sessionId: ref.sessionId,
 				ownSurface: SURFACE,
-				activeSessionId: ctx.sessions.active()?.id,
+				activeSessionId: ctx.sessions.displayActive()?.id,
 			})
 		) {
 			return;
@@ -1656,7 +1721,7 @@ export function chatPanel(ctx: Context): void {
 	});
 	// The task board belongs to the root chat; a child's events never repaint the parent's overview.
 	ctx.on('orchestrator/changed', (id, board) => {
-		if (ctx.sessions.active()?.id !== id) {
+		if (!ctx.sessions.isActive(id)) {
 			return;
 		}
 		post({ type: 'task-board', board: board ?? null });
@@ -1670,7 +1735,9 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'subagent-children', id: viewed, ...(node ? taskHeaderOf(node) : { task: undefined, children: [] }) }, client);
 		}
 		// The Task Graph follows the same event; a missing board closes the map.
-		publishTaskGraph(ctx.sessions.active(), board);
+		if (taskGraphViews.size) {
+			publishTaskGraph(ctx.sessions.displayActive(), board);
+		}
 	});
 	// A watched subagent gained a step, finished or failed: repaint the open overlay only.
 	ctx.on('subagent/changed', (id) => {
@@ -1727,15 +1794,20 @@ export function chatPanel(ctx: Context): void {
 		refreshSoon();
 	});
 	// Storing or clearing a key changes which rows the model menu can actually run.
-	ctx.on('llm/keys-changed', refreshSoon);
-	// The local catalog is loaded asynchronously (and changes when local providers
-	// are edited), so the merged model menu must re-read it without reopening the panel.
-	ctx.on('model/catalog-changed', () => refreshModels());
-	// A local edit forces the local read only; remote provider lists stay on their cache.
+	ctx.on('llm/keys-changed', () => {
+		reloadRemoteModels();
+		refreshSoon();
+	});
+	ctx.on('model/catalog-changed', reloadRemoteModels);
+	// The bridge finished reading the local catalog. Just merge that snapshot.
 	ctx.on('model/local-catalog-changed', () => refreshModels(true));
 	// A lease that expired does not change the list, but the status line above the composer must
 	// stop claiming a local model runs while the bridge is down.
-	ctx.on('model/local-status-changed', refreshState);
+	ctx.on('model/local-status-changed', () => {
+		if (readyClients.size) {
+			refreshState();
+		}
+	});
 	ctx.on('checkpoints/changed', changesSoon);
 	// The `/` menu is state, not a query: a new command (a plugin mounting, a file written) repaints it.
 	ctx.on('commands/changed', refreshSoon);
@@ -1856,9 +1928,8 @@ export function chatPanel(ctx: Context): void {
 
 	/** Hand the guest the cards of the chat now on screen, e.g. after a switch or a reload. */
 	const postPendingApprovals = (): void => {
-		const active = ctx.sessions.active()?.id;
 		for (const approval of approvals.values()) {
-			if (approval.sessionId === active) {
+			if (ctx.sessions.isActive(approval.sessionId)) {
 				post(approval.payload);
 			}
 		}
@@ -1866,9 +1937,8 @@ export function chatPanel(ctx: Context): void {
 
 	/** The same replay for questions: only the chat on screen gets its card back. */
 	const postPendingQuestions = (): void => {
-		const active = ctx.sessions.active()?.id;
 		for (const question of questions.values()) {
-			if (question.sessionId === active) {
+			if (ctx.sessions.isActive(question.sessionId)) {
 				post(question.payload);
 			}
 		}
@@ -1996,14 +2066,20 @@ export function chatPanel(ctx: Context): void {
 		source?: vscode.Webview,
 		receipt?: SendReceipt,
 	): Promise<void> => {
-		const active = ctx.sessions.active();
-		const destination = modelDestination(ctx, ctx.settings.get(active).model);
+		const input = text.trim();
+		const command = slashName(input);
+		// Normal prompts verify the document in refuseIfModelMissing immediately after
+		// the credential read. Commands can start synchronously, so verify those now.
+		const active = command ? ctx.sessions.active() : ctx.sessions.displayActive();
 		const targetId = active?.id ?? null;
-		// Slash commands such as /help still run with no provider.
-		if (!slashName(text.trim()) && (await refuseIfModelMissing(source))) {
+		if (receipt && targetChanged(receipt.sessionId, source, targetId)) {
+			refresh();
 			return;
 		}
-		if (targetChanged(targetId, source)) {
+		const model = ctx.settings.get(active).model;
+		const destination = modelDestination(ctx, model);
+		// Slash commands such as /help still run with no provider.
+		if (!command && refuseIfModelMissing(active, destination, await setupStatus(model), source)) {
 			return;
 		}
 		if (active && sessionRunning(active.id)) {
@@ -2030,19 +2106,22 @@ export function chatPanel(ctx: Context): void {
 		let quietTurn = false;
 		let settled: ReturnType<typeof deliver> = null;
 		try {
-			const input = text.trim();
-			const { attachments, problem } = await ingestAttachments(incoming);
-			if (run.controller.signal.aborted || targetChanged(targetId, source)) {
-				return;
-			}
-			if (destination !== modelDestination(ctx, ctx.settings.get(active).model) || (active && ctx.agent.isRunning(active.id))) {
-				post({ type: 'notice', text: 'The model or active turn changed while attaching files. Check the draft and send again.' }, source);
-				return;
-			}
-			if (problem) {
-				post({ type: 'notice', text: problem }, source);
-				if (Array.isArray(incoming) && attachments.length !== incoming.length) {
+			let attachments: AttachmentPart[] = [];
+			if (Array.isArray(incoming) && incoming.length) {
+				const ingested = await ingestAttachments(incoming);
+				if (run.controller.signal.aborted || refuseIfModelMissing(active, destination, undefined, source)) {
 					return;
+				}
+				if (active && ctx.agent.isRunning(active.id)) {
+					post({ type: 'notice', text: 'The active turn changed while attaching files. Check the draft and send again.' }, source);
+					return;
+				}
+				attachments = ingested.attachments;
+				if (ingested.problem) {
+					post({ type: 'notice', text: ingested.problem }, source);
+					if (attachments.length !== incoming.length) {
+						return;
+					}
 				}
 			}
 			if (!input && !attachments.length && !references.length) {
@@ -2232,14 +2311,14 @@ export function chatPanel(ctx: Context): void {
 			if (runs.get(run.sessionId) === run) {
 				runs.delete(run.sessionId);
 			}
-			const settledSession = turnSession ? ctx.sessions.get(turnSession) : undefined;
+			const settledSession = turnSession ? ctx.sessions.forDisplay(turnSession) : undefined;
 			const quietSteps = settled?.type === 'quiet-reply' ? finishQuietTrace(run) : undefined;
 			// Persist before `turn-end`: a reload between the two messages must still find the card.
 			const stored =
 				settled?.type === 'quiet-reply' && turnSession
 					? ctx.sessions.addQuietReply(turnSession, { text: settled.text, at: Date.now(), steps: quietSteps })
 					: undefined;
-			if ((rewrite || refused) && settledSession && activeSession(settledSession.id)) {
+			if ((rewrite || refused) && settledSession && ctx.sessions.isActive(settledSession.id)) {
 				publishTurns(settledSession);
 			}
 			if (started) {
@@ -2288,7 +2367,8 @@ export function chatPanel(ctx: Context): void {
 			post({ type: 'notice', text: 'Start a chat before using this generation type.' }, source);
 			return;
 		}
-		if (await refuseIfModelMissing(source) || targetChanged(session.id, source)) {
+		const model = ctx.settings.get(session).model;
+		if (refuseIfModelMissing(session, modelDestination(ctx, model), await setupStatus(model), source)) {
 			return;
 		}
 		if (sessionRunning(session.id)) {
@@ -2951,7 +3031,6 @@ export function chatPanel(ctx: Context): void {
 			: undefined;
 		try {
 			switch (message.type) {
-				case 'send':
 				case 'generate':
 				case 'editPrompt':
 				case 'regenerate':
@@ -2974,12 +3053,21 @@ export function chatPanel(ctx: Context): void {
 					break;
 			}
 			switch (message.type) {
-				case 'ready':
+				case 'ready': {
+					historyClients.delete(source);
+					const preparing = ctx.sessions.prepareActive();
+					if (preparing) {
+						await preparing;
+						if (disposed || !clients.has(source)) {
+							return;
+						}
+					}
 					readyClients.add(source);
 					// A fresh guest has no transcript of its own: hand it the one the session holds.
 					// Only this client is forgotten; another panel may be mid-turn with its own copy.
 					published.delete(source);
 					refresh();
+					postModels(source);
 					if (pendingDeleteMode) {
 						const wanted = pendingDeleteMode;
 						pendingDeleteMode = null;
@@ -3012,6 +3100,7 @@ export function chatPanel(ctx: Context): void {
 					// The Task Graph modal is transient: a reloaded guest starts with it closed.
 					taskGraphViews.delete(source);
 					break;
+				}
 				case 'resync': {
 					// The guest lost the live stream (a dropped message, a race with a reload) and
 					// asks for the transcript the host persisted while the turn ran. Only this client
@@ -3162,7 +3251,18 @@ export function chatPanel(ctx: Context): void {
 					postPendingApprovals();
 					postPendingQuestions();
 					break;
+				case 'historyVisibility':
+					if (message.visible) {
+						historyClients.add(source);
+					} else {
+						historyClients.delete(source);
+						searches.get(source)?.abort();
+					}
+					break;
 				case 'setHistoryScope':
+					for (const search of searches.values()) {
+						search.abort();
+					}
 					historyScope = message.scope === 'all' ? 'all' : 'workspace';
 					refresh();
 					break;
@@ -3200,7 +3300,20 @@ export function chatPanel(ctx: Context): void {
 					break;
 				case 'search': {
 					const query = String(message.query ?? '');
-					post({ type: 'search', query, items: ctx.sessions.search(query, 40, inHistory) });
+					searches.get(source)?.abort();
+					const search = new AbortController();
+					searches.set(source, search);
+					const workspace = historyScope === 'all' ? undefined : ctx.host.workspace();
+					try {
+						const items = await ctx.sessions.searchHistory(query, workspace, search.signal);
+						if (!disposed && !search.signal.aborted && (workspace === undefined || workspace === ctx.host.workspace())) {
+							post({ type: 'search', query, items }, source);
+						}
+					} finally {
+						if (searches.get(source) === search) {
+							searches.delete(source);
+						}
+					}
 					break;
 				}
 				case 'loadOlder': {
@@ -3931,6 +4044,10 @@ export function chatPanel(ctx: Context): void {
 
 	ctx.effect(() => () => {
 		disposed = true;
+		modelsInFlight?.abort();
+		for (const search of searches.values()) {
+			search.abort();
+		}
 		changesRun++;
 		clearTimeout(sessionRefreshTimer);
 		clearTimeout(refreshTimer);
@@ -3951,7 +4068,12 @@ export function chatPanel(ctx: Context): void {
 	registerCommand(ctx, 'comonad.referenceSelection', () => referenceSelection());
 	registerCommand(ctx, 'comonad.openChatWindow', () => { openPanel({ popOut: true }); });
 	// The title-bar icons are commands; the chat list itself lives in the webview.
-	registerCommand(ctx, 'comonad.toggleHistory', () => post({ type: 'toggleHistory' }));
+	registerCommand(ctx, 'comonad.toggleHistory', async () => {
+		await ctx.sessions.prepareHistory();
+		if (!disposed && readyClients.size) {
+			post({ type: 'toggleHistory', historyScope, ...recentChats(ctx.sessions.displayActive()?.id) });
+		}
+	});
 	registerCommand(ctx, 'comonad.selectMessages', () => selectMessages());
 }
 chatPanel.inject = ['sessions', 'agent', 'orchestrator', 'runs', 'attachments', 'references', 'settings', 'model', 'usage', 'commands', 'catalog', 'audit', 'log', 'host'];
