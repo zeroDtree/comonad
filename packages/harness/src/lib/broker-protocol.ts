@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { isInsideReal, realPathFor } from './scratch';
 import {
 	isInside,
+	SYSTEM_READ_PREFIXES,
 	sandboxReads,
 	sandboxWrites,
 	writeScopeFor,
@@ -189,8 +190,6 @@ export function brokerCapabilityFor(input: BrokerOpenInput): BrokerCapability {
 	};
 }
 
-const SYSTEM_PREFIXES = ['/usr', '/bin', '/sbin', '/private/tmp', '/var', '/etc', '/opt', '/Library', '/System', '/Applications', '/dev'];
-
 const ENV_KEYS = new Set([
 	'PATH',
 	'HOME',
@@ -223,7 +222,7 @@ function readable(cap: BrokerCapability, target: string): boolean {
 	return (
 		isInsideReal(cap.workspace, target) ||
 		isInsideReal(cap.scratch, target) ||
-		SYSTEM_PREFIXES.some((prefix) => isInsideReal(prefix, target))
+		SYSTEM_READ_PREFIXES.some((prefix) => isInsideReal(prefix, target))
 	);
 }
 

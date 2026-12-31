@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { lstat } from 'node:fs/promises';
+import type { ExecutionHost } from '../contracts/execution';
+import { executionFor } from './local-execution';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 /**
@@ -7,7 +8,11 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
  * already there or the path leaves `workspace`. A command that creates it owns that whole subtree,
  * so recording this one path is enough for the deletion check to trust everything below it.
  */
-export async function missingAncestor(directory: string, workspace: string): Promise<string | undefined> {
+export async function missingAncestor(
+	directory: string,
+	workspace: string,
+	execution: Pick<ExecutionHost, 'lstat'> = executionFor(),
+): Promise<string | undefined> {
 	const root = resolve(workspace);
 	let current = resolve(directory);
 	let missing: string | undefined;
@@ -21,7 +26,7 @@ export async function missingAncestor(directory: string, workspace: string): Pro
 			return undefined;
 		}
 		try {
-			await lstat(current);
+			await execution.lstat(current);
 			return missing;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { missingAncestor } from '../lib/created';
+import { join } from 'node:path';
+import { executionFor } from '../lib/local-execution';
 import { planFileName, planFolder, planTargetFor, planWriteFileName } from '../lib/plan-files';
-import { guardPath, PathEscapeError } from '../lib/sandbox';
+import { isDeniedRead, PathEscapeError } from '../lib/sandbox';
+import { readable, writeText } from '../lib/tool-files';
 import { applyLiteralEdits, type LiteralEdit } from '../lib/text-edit';
 import { objectSchema, type ToolContext } from '../lib/types';
 import { toolset } from '../services/tools';
@@ -17,21 +17,12 @@ function planDir(ctx: ToolContext): string {
 	return planFolder(ctx.policy.planDirectory, ctx.rootSessionId ?? ctx.sessionId);
 }
 
-/** Resolves a plan path through the workspace guard, so a symlinked plan folder cannot escape. */
-function planPath(ctx: ToolContext, name: string | null, access: 'read' | 'write'): Promise<string> {
-	const parts = [planDir(ctx)];
-	if (name !== null) {
-		const clean = planFileName(name);
-		if (!clean) {
-			throw new PathEscapeError(`invalid plan name: ${name}`);
-		}
-		parts.push(clean);
+function planPath(ctx: ToolContext, name: string): string {
+	const clean = planFileName(name);
+	if (!clean) {
+		throw new PathEscapeError(`invalid plan name: ${name}`);
 	}
-	return guardPath(ctx.policy.workingDirectory, join(...parts), {
-		access,
-		sandboxMode: ctx.policy.sandboxMode,
-		denyReadPaths: ctx.policy.denyReadPaths,
-	});
+	return join(planDir(ctx), clean);
 }
 
 /** The workspace-relative path a plan tool records for the card and the Build turn. */
@@ -51,9 +42,12 @@ export const planTools = toolset([
 		needsWorkspace: true,
 		parameters: objectSchema({}),
 		async execute(_args, ctx) {
-			const dir = await planPath(ctx, null, 'read');
+			const dir = await readable(ctx, planDir(ctx));
+			const workspace = await readable(ctx, '.');
 			try {
-				const names = await readdir(dir);
+				const names = (await executionFor(ctx).list(dir))
+					.map((entry) => entry.name)
+					.filter((name) => !isDeniedRead(workspace, join(dir, name), ctx.policy.denyReadPaths));
 				return names.join('\n') || '(no plans)';
 			} catch (error) {
 				if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -72,7 +66,8 @@ export const planTools = toolset([
 		parameters: objectSchema({ name: { type: 'string' } }, ['name']),
 		async execute(args, ctx) {
 			const { name } = args as { name: string };
-			return readFile(await planPath(ctx, name, 'read'), 'utf8');
+			const target = await readable(ctx, planPath(ctx, name));
+			return (await executionFor(ctx).read(target, { signal: ctx.signal })).toString('utf8');
 		},
 	},
 	{
@@ -96,29 +91,7 @@ export const planTools = toolset([
 			if (!file) {
 				throw new PathEscapeError(`invalid plan name: ${name}`);
 			}
-			const target = await planPath(ctx, file, 'write');
-			let existed = true;
-			try {
-				await lstat(target);
-			} catch (error) {
-				existed = (error as NodeJS.ErrnoException).code !== 'ENOENT';
-			}
-			const createdDir = await missingAncestor(dirname(target), ctx.policy.workingDirectory);
-			const write = async () => {
-				await mkdir(dirname(target), { recursive: true });
-				await writeFile(target, content);
-			};
-			if (ctx.edit) {
-				await ctx.edit(target, write);
-			} else {
-				await write();
-			}
-			if (createdDir) {
-				ctx.noteCreatedDir?.(createdDir);
-			}
-			if (!existed) {
-				ctx.noteCreated?.(target);
-			}
+			await writeText(ctx, planPath(ctx, file), content);
 			return `wrote plan ${file}\nplan path: ${recordedPlanPath(ctx, file)}\n\nThe plan is recorded. Stop here and summarize it; do not call more tools. Implementation starts when the user builds the plan.`;
 		},
 	},
@@ -166,25 +139,15 @@ export const planTools = toolset([
 				return { old: pair.old, new: pair.new };
 			});
 			const file = planFileName(name) ?? name;
-			const target = await planPath(ctx, name, 'write');
-			const write = async () => {
-				let text: string;
-				try {
-					text = await readFile(target, 'utf8');
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-						throw new Error(
-							`no plan named ${file} exists in this chat; create it with write_plan first, then revise it with edit_plan`,
-						);
-					}
-					throw error;
+			try {
+				await writeText(ctx, planPath(ctx, name), (text) => applyLiteralEdits(text, pairs, `plan "${file}"`));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+					throw new Error(
+						`no plan named ${file} exists in this chat; create it with write_plan first, then revise it with edit_plan`,
+					);
 				}
-				await writeFile(target, applyLiteralEdits(text, pairs, `plan "${file}"`));
-			};
-			if (ctx.edit) {
-				await ctx.edit(target, write);
-			} else {
-				await write();
+				throw error;
 			}
 			const count = pairs.length;
 			return `edited plan ${file}\nplan path: ${recordedPlanPath(ctx, file)}\n\n${count} edit${count === 1 ? '' : 's'} applied. The plan is recorded. Stop here and summarize it; do not call more tools. Implementation starts when the user builds the plan.`;

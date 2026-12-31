@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { Service, type Context } from 'cordis';
-import { runCommand, sandboxKind, shellArgv, type SandboxOptions } from '../lib/sandbox';
+import type { ExecutionHost } from '../contracts/execution';
+import { brokerFromEnv } from '../lib/broker-client';
+import { executionFor } from '../lib/local-execution';
+import { deniedFiles, sandboxKind, sandboxNested, shellArgv, type SandboxOptions } from '../lib/sandbox';
 import type { SessionPolicy } from '../lib/types';
 import type { GenerationTrigger } from '../lib/generations';
 import type { CustomCommand } from './catalog';
@@ -137,7 +140,11 @@ export class Commands extends Service {
 			surface.markdown(`Unknown command \`/${name}\`. Try \`/help\`.`);
 			return { done: true };
 		}
-		const expanded = await expandCommand(custom, args, this.ctx.settings.workspace(), this.sandboxOptions());
+		// Template snippets have no tool authorization. Restricted and untrusted hosts must
+		// send any commands through the normal shell tool and its approval gate.
+		const host = this.ctx.get('host');
+		const execution = host?.trusted() && !host.access ? executionFor(host) : undefined;
+		const expanded = await expandCommand(custom, args, this.ctx.settings.workspace(), this.sandboxOptions(), execution);
 		return { done: false, text: expanded };
 	}
 
@@ -172,19 +179,30 @@ function stripSlash(prompt: string): string {
  * resolves them from the effective prompt with the session policy (`ctx.references`), so a command
  * template and a typed prompt use the same richer grammar.
  */
-async function expandCommand(command: CustomCommand, args: string, workspace: string, options: SandboxOptions): Promise<string> {
+async function expandCommand(
+	command: CustomCommand,
+	args: string,
+	workspace: string,
+	options: SandboxOptions,
+	execution: ExecutionHost | undefined,
+): Promise<string> {
 	let output = command.template.replaceAll('$ARGUMENTS', args);
 	const shellPattern = /!`([^`]+)`/g;
 	for (const match of [...output.matchAll(shellPattern)]) {
 		const snippet = match[1]!;
 		let replacement = `(command failed: ${snippet})`;
-		if (workspace && sandboxKind() === 'none' && options.sandboxMode !== 'no-sandbox') {
+		if (!execution || brokerFromEnv() || sandboxNested()) {
+			replacement = '(command failed: template shell snippets are unavailable on this host)';
+		} else if (workspace && sandboxKind() === 'none' && options.sandboxMode !== 'no-sandbox') {
 			replacement = '(command failed: no OS sandbox; only sandbox mode no-sandbox can run commands on this host)';
 		} else if (workspace && !options.network && (sandboxKind() === 'none' || options.sandboxMode === 'no-sandbox')) {
 			replacement = '(command failed: an unconfined shell cannot enforce the network access policy)';
 		} else if (workspace) {
 			try {
-				const result = await runCommand(shellArgv(snippet), workspace, options);
+				const result = await execution.run(shellArgv(snippet), workspace, {
+					...options,
+					denyReadPaths: deniedFiles(workspace, options.denyReadPaths),
+				});
 				replacement = [result.stdout, result.stderr].filter(Boolean).join('\n').trim() || `(no output: ${snippet})`;
 				if (result.code !== 0) {
 					replacement = `(exit ${result.code})\n${replacement}`;
@@ -193,7 +211,7 @@ async function expandCommand(command: CustomCommand, args: string, workspace: st
 				replacement = `(command failed: ${error instanceof Error ? error.message : String(error)})`;
 			}
 		}
-		output = output.replace(match[0], replacement);
+		output = output.replace(match[0], () => replacement);
 	}
 	return output;
 }

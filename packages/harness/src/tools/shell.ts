@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { lstat } from 'node:fs/promises';
+import type { ExecutionHost } from '../contracts/execution';
+import { executionFor } from '../lib/local-execution';
 import { missingAncestor } from '../lib/created';
 import {
 	deniedFiles,
 	formatResult,
-	runCommand,
 	shellArgv,
 	sandboxAllowsWrites,
 	sandboxConfinesReads,
@@ -33,26 +33,26 @@ const TIMER_SAFE_SECONDS = Math.floor(0x7fff_ffff / 1000);
 type Presence = 'present' | 'absent' | 'unknown';
 
 /** Only ENOENT proves a path absent; a permission error must not become provenance. */
-async function presence(path: string): Promise<Presence> {
+async function presence(execution: ExecutionHost, path: string): Promise<Presence> {
 	try {
-		await lstat(path);
+		await execution.lstat(path);
 		return 'present';
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'unknown';
 	}
 }
 
-async function createdFile(path: string): Promise<boolean> {
+async function createdFile(execution: ExecutionHost, path: string): Promise<boolean> {
 	try {
-		return !(await lstat(path)).isDirectory();
+		return !(await execution.lstat(path)).isDirectory();
 	} catch {
 		return false;
 	}
 }
 
-async function createdDirectory(path: string): Promise<boolean> {
+async function createdDirectory(execution: ExecutionHost, path: string): Promise<boolean> {
 	try {
-		return (await lstat(path)).isDirectory();
+		return (await execution.lstat(path)).isDirectory();
 	} catch {
 		return false;
 	}
@@ -151,15 +151,18 @@ async function run(
 	if (unconfinedWrite && !ctx.policy.network) {
 		return 'Error: shell commands need an OS sandbox to enforce the network access policy';
 	}
+	ctx.signal.throwIfAborted();
 	const workspace = ctx.policy.workingDirectory;
+	const execution = executionFor(ctx);
 	// A test shell cannot create workspace files, so its redirections must not become provenance.
 	const track = process.platform !== 'win32' && Boolean(workspace.trim()) && write !== 'scratch';
 	const creates = track ? creationTargets(command, workspace) : [];
 	const removals = track ? rmTargets(command, workspace) : [];
-	const before = await Promise.all(creates.map(presence));
+	const before = await Promise.all(creates.map((path) => presence(execution, path)));
 	// A literal mkdir names a directory the session may own; remembering the highest missing
 	// ancestor before the command keeps the whole subtree owned even for `mkdir -p a/b/c`.
-	const directories = track ? await Promise.all(directoryTargets(command, workspace).map((dir) => missingAncestor(dir, workspace))) : [];
+	const directories = track ? await Promise.all(directoryTargets(command, workspace).map((dir) => missingAncestor(dir, workspace, execution))) : [];
+	ctx.signal.throwIfAborted();
 	const endpoint = brokerFromEnv();
 	let result;
 	if (endpoint) {
@@ -189,23 +192,23 @@ async function run(
 		if (sandboxNested()) {
 			return 'Error: NestedSandboxUnsupported: this process is already inside an OS sandbox and no broker is available; run the command on the host instead';
 		}
-		result = await runCommand(shellArgv(command), workspace, shellOptions(ctx, write, requestedTimeout, broker));
+		result = await execution.run(shellArgv(command), workspace, shellOptions(ctx, write, requestedTimeout, broker));
 	}
 	for (let index = 0; index < creates.length; index += 1) {
 		const path = creates[index]!;
-		if (before[index] === 'absent' && (await createdFile(path))) {
+		if (before[index] === 'absent' && (await createdFile(execution, path))) {
 			ctx.noteCreated?.(path);
 		}
 	}
 	for (const dir of directories) {
-		if (dir && (await createdDirectory(dir))) {
+		if (dir && (await createdDirectory(execution, dir))) {
 			ctx.noteCreatedDir?.(dir);
 		}
 	}
 	// A parsed rm that actually removed the path makes its provenance stale: a later user file at
 	// the same path must not inherit the exemption.
 	for (const path of removals) {
-		if ((await presence(path)) === 'absent') {
+		if ((await presence(execution, path)) === 'absent') {
 			ctx.noteDeleted?.(path);
 		}
 	}
@@ -232,7 +235,7 @@ function shellOptions(
 		scratch: ctx.scratchDirectory,
 		network: ctx.policy.network,
 		denyReadPaths: deniedFiles(workspace, ctx.policy.denyReadPaths),
-		// Only runCommand reads these; start_shell spawns without a deadline or a turn signal.
+		// Only the foreground command has a deadline. A background task survives its turn.
 		timeoutMs: shellTimeoutSeconds(ctx.policy, requestedTimeout) * 1000,
 		signal: ctx.signal,
 		broker,

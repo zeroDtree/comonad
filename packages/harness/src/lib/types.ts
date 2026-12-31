@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { ExecutionHost } from '../contracts/execution';
 /** Domain types shared by the agent kernel. This module must not import `vscode` or `cordis`. */
 
 import type {
@@ -256,6 +257,8 @@ export interface AgentSpawnOutcome {
 }
 
 export interface ToolContext {
+	/** Bound by the dispatcher after authorization, never deserialized from a session. */
+	readonly execution?: ExecutionHost;
 	sessionId: string;
 	/** The chat that owns this run's plan files and journal; a subagent's own session is `sub-…`. */
 	rootSessionId?: string;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
-import { realpath } from 'node:fs/promises';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { lstat, realpath } from 'node:fs/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { abortable } from './cancel';
@@ -87,7 +87,7 @@ export function isInside(root: string, target: string): boolean {
 
 export function isDeniedRead(workspace: string, target: string, patterns: readonly string[]): boolean {
 	const rel = relative(resolve(workspace), resolve(target)).replaceAll('\\', '/');
-	const inside = !rel.startsWith('..') && !isAbsolute(rel);
+	const inside = rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
 	const name = target.replaceAll('\\', '/').split('/').pop() ?? '';
 	return patterns.some((pattern) => {
 		// An absolute pattern names a place on disk, not a path inside the workspace: it must apply
@@ -114,7 +114,8 @@ export function isDeniedRead(workspace: string, target: string, patterns: readon
 		if (pattern === '**/.env') {
 			return name === '.env';
 		}
-		return rel === pattern || name === pattern;
+		const denied = pattern.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
+		return !!denied && (rel === denied || rel.startsWith(`${denied}/`) || (!denied.includes('/') && rel.split('/').includes(denied)));
 	});
 }
 
@@ -205,7 +206,7 @@ function collectDeniedNames(dir: string, found: Set<string>, names: Set<string>,
 			found.add(path);
 		}
 		try {
-			if (statSync(path).isDirectory()) {
+			if (lstatSync(path).isDirectory()) {
 				collectDeniedNames(path, found, names, depth + 1);
 			}
 		} catch {
@@ -216,6 +217,8 @@ function collectDeniedNames(dir: string, found: Set<string>, names: Set<string>,
 
 /** How a path argument is resolved and how far it may reach. */
 export interface GuardOptions {
+	/** I/O uses the checked destination. Journal entries retain the workspace's spelling. */
+	canonical?: boolean;
 	access: 'read' | 'write';
 	sandboxMode: SandboxMode;
 	denyReadPaths: readonly string[];
@@ -236,22 +239,9 @@ async function realRoot(workspace: string): Promise<string> {
  * ancestor, so a symlinked parent is caught before the write lands behind it.
  */
 async function realTarget(target: string): Promise<string> {
-	try {
-		return await realpath(target);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-			throw error;
-		}
-	}
 	const missing: string[] = [];
 	let current = target;
 	for (;;) {
-		const parent = dirname(current);
-		if (parent === current) {
-			return target;
-		}
-		missing.unshift(basename(current));
-		current = parent;
 		try {
 			return join(await realpath(current), ...missing);
 		} catch (error) {
@@ -259,6 +249,22 @@ async function realTarget(target: string): Promise<string> {
 				throw error;
 			}
 		}
+		// A dangling link is not a missing path. Its destination may be outside the workspace.
+		try {
+			if ((await lstat(current)).isSymbolicLink()) {
+				throw new PathEscapeError(`refusing to follow a dangling symlink: ${current}`);
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+				throw error;
+			}
+		}
+		const parent = dirname(current);
+		if (parent === current) {
+			return target;
+		}
+		missing.unshift(basename(current));
+		current = parent;
 	}
 }
 
@@ -287,13 +293,13 @@ export async function guardPath(workspace: string, input: string, options: Guard
 			throw new PathEscapeError(`the ${options.sandboxMode} sandbox cannot write outside the workspace: ${input}`);
 		}
 	}
-	if (isDeniedRead(root, real, options.denyReadPaths)) {
+	if (isDeniedRead(workspace, target, options.denyReadPaths) || isDeniedRead(root, real, options.denyReadPaths)) {
 		throw new PathEscapeError(`${options.access === 'read' ? 'reading' : 'writing'} ${input} is denied by policy`);
 	}
-	if (options.access === 'write' && isProtectedPath(root, real)) {
+	if (options.access === 'write' && (isProtectedPath(workspace, target) || isProtectedPath(root, real))) {
 		throw new PathEscapeError('the .git directory is protected; use git commands through the shell for repository changes');
 	}
-	return target;
+	return options.canonical ? real : target;
 }
 
 /**
@@ -890,12 +896,10 @@ export function formatResult(result: RunResult, limit = 30_000): string {
 	return parts.join('\n');
 }
 
-const SYSTEM_READ_PREFIXES = [
+export const SYSTEM_READ_PREFIXES = [
 	'/usr',
 	'/bin',
 	'/sbin',
-	'/private/tmp',
-	'/var',
 	'/etc',
 	'/opt',
 	'/Library',
@@ -951,6 +955,10 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 	if (sandboxConfinesReads(options.sandboxMode)) {
 		// Reads start closed, so the boundary is the allow-list below rather than a deny-list.
 		lines.push('(deny file-read*)');
+		// macOS opens the root itself at process startup and /bin/sh reads its selector.
+		// Use literal paths so these grants do not expose files under / or /private/var.
+		lines.push('(allow file-read-data (literal "/"))');
+		lines.push('(allow file-read* (literal "/private/var/select/sh"))');
 	}
 	lines.push(`(allow file-read* (subpath "${quote(root)}"))`);
 	// Test output is meant to be read back, even when reads are confined to the workspace.
@@ -963,13 +971,6 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 			lines.push(`(allow file-read* (subpath "${quote(path)}"))`);
 		}
 	}
-	for (const denyPath of options.denyReadPaths) {
-		if (denyPath && denyPath.includes('/')) {
-			const denied = canonicalPath(denyPath);
-			lines.push(`(deny file-read* (subpath "${quote(denied)}"))`);
-			lines.push(`(deny file-write* (subpath "${quote(denied)}"))`);
-		}
-	}
 	for (const prefix of [...SYSTEM_READ_PREFIXES, process.execPath.replace(/\/[^/]+$/, '')]) {
 		if (prefix) {
 			lines.push(`(allow file-read* (subpath "${quote(prefix)}"))`);
@@ -979,6 +980,14 @@ export function buildSbpl(workspace: string, options: SandboxOptions): string {
 	// directories the system prefixes above do not cover.
 	for (const entry of effectivePath().split(delimiter).filter(Boolean)) {
 		lines.push(`(allow file-read* (subpath "${quote(entry)}"))`);
+	}
+	// Explicit denials must win even under a system prefix or a directory on PATH.
+	for (const denyPath of options.denyReadPaths) {
+		if (denyPath && denyPath.includes('/')) {
+			const denied = canonicalPath(denyPath);
+			lines.push(`(deny file-read* (subpath "${quote(denied)}"))`);
+			lines.push(`(deny file-write* (subpath "${quote(denied)}"))`);
+		}
 	}
 	if (options.network) {
 		lines.push('(allow network*)');

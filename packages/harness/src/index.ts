@@ -2,6 +2,9 @@
 import './events';
 export { SecretRedactor } from './lib/redaction';
 export { type HostTransport, HostTransportMissingError } from './contracts/host-transport';
+export type { ExecutionHost } from './contracts/execution';
+export { LocalExecutionHost } from './lib/local-execution';
+export type { RunResult, SandboxOptions } from './lib/sandbox';
 export type { HostAccess } from './contracts/access';
 export { type Host, hostStorage } from './contracts/host';
 export { CORE_PLUGINS, CORE_ROWS, createHarness, type Harness, type HarnessOptions, type PluginRow } from './create-harness';

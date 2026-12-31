@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { ExecutionHost } from './execution';
 import type { HostAccess } from './access';
 import { join } from 'node:path';
 import type { SecretRedactor } from '../lib/redaction';
@@ -24,6 +25,8 @@ export interface HostStorage {
 
 export interface Host {
 	readonly storage: HostStorage;
+	/** Trusted on-device I/O. The built-in local implementation is the default. */
+	readonly execution?: ExecutionHost;
 	readonly access?: HostAccess;
 	readonly scratchRoot?: string;
 	/** Share one credential registry between host output and harness logs. */

@@ -1,26 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { readdir, realpath } from 'node:fs/promises';
-import { isAbsolute, join, posix, relative } from 'node:path';
-import type { Ignore } from 'ignore';
+import { realpath } from 'node:fs/promises';
+import { isAbsolute, join, posix, relative, sep } from 'node:path';
 import { brokerFromEnv, runBrokerExec } from '../lib/broker-client';
 import { gitReadArgv, type GitReadCommand } from '../lib/broker-protocol';
-import { deniedFiles, deniedGitExcludes, formatResult, guardPath, isDeniedRead, isInside, runCommand, sandboxNested } from '../lib/sandbox';
+import { executionFor } from '../lib/local-execution';
+import { deniedFiles, deniedGitExcludes, formatResult, isInside, sandboxConfinesReads, sandboxNested } from '../lib/sandbox';
 import { objectSchema, type ToolContext, type ToolSpec } from '../lib/types';
-import { DEFAULT_IGNORE_OPTIONS, WorkspaceIgnore } from '../lib/workspace-ignore';
+import { readable, walkFiles } from '../lib/tool-files';
 import { toolset } from '../services/tools';
 
 export function fileLimit(max = 200): number {
 	return Number.isFinite(max) ? Math.min(400, Math.max(1, Math.floor(max))) : 200;
-}
-
-async function workspaceRoot({ policy, signal }: ToolContext): Promise<string> {
-	signal.throwIfAborted();
-	const root = await guardPath(policy.workingDirectory, '.', {
-		access: 'read',
-		sandboxMode: policy.sandboxMode,
-		denyReadPaths: policy.denyReadPaths,
-	});
-	return realpath(root);
 }
 
 export const findFiles: ToolSpec = {
@@ -32,49 +22,19 @@ export const findFiles: ToolSpec = {
 	parameters: objectSchema({ glob: { type: 'string' }, max: { type: 'number' } }, ['glob']),
 	async execute(args, ctx) {
 		const { glob, max } = args as { glob: string; max?: number };
-		const root = await workspaceRoot(ctx);
-		const ignores = new WorkspaceIgnore(root);
-		const readable = (path: string) => !isDeniedRead(root, path, ctx.policy.denyReadPaths);
+		const root = await readable(ctx, '.');
 		const pattern = glob.replace(/^\.\//, '');
 		const limit = fileLimit(max);
 		const files: string[] = [];
 
 		// The glob only filters relative names. It never controls which directory is opened.
-		const walk = async (prefix: string, parent?: Ignore): Promise<void> => {
-			ctx.signal.throwIfAborted();
-			const directory = join(root, prefix);
-			let entries;
-			try {
-				entries = await readdir(directory, { withFileTypes: true });
-			} catch (error) {
-				if (!prefix) {
-					throw error;
-				}
-				return;
+		await walkFiles(ctx, root, root, (path) => {
+			const name = relative(root, path).split(sep).join('/');
+			if (posix.matchesGlob(name, pattern)) {
+				files.push(name);
 			}
-			const matcher = await ignores.loadDirectory(directory, parent, readable);
-			entries.sort((a, b) => a.name.localeCompare(b.name));
-			for (const entry of entries) {
-				ctx.signal.throwIfAborted();
-				if (files.length >= limit) {
-					break;
-				}
-				if (!entry.isFile() && !entry.isDirectory()) {
-					continue;
-				}
-				const name = prefix ? `${prefix}/${entry.name}` : entry.name;
-				if (ignores.ignoredWith(matcher, name, entry.isDirectory(), DEFAULT_IGNORE_OPTIONS) || !readable(join(root, name))) {
-					continue;
-				}
-				if (entry.isDirectory()) {
-					await walk(name, matcher);
-				} else if (posix.matchesGlob(name, pattern)) {
-					files.push(name);
-				}
-			}
-		};
-		await walk('');
-		ctx.signal.throwIfAborted();
+			return files.length < limit;
+		});
 		return files.join('\n') || '(no files)';
 	},
 };
@@ -114,7 +74,7 @@ export const gitDiff: ToolSpec = {
 	parameters: objectSchema({ staged: { type: 'boolean' } }),
 	async execute(args, ctx) {
 		const { staged } = args as { staged?: boolean };
-		const workspace = await workspaceRoot(ctx);
+		const workspace = await readable(ctx, '.');
 		const broker = brokerFromEnv();
 		if (!broker && sandboxNested()) {
 			throw new Error('NestedSandboxUnsupported: git_diff requires an authenticated broker inside a sandbox');
@@ -132,11 +92,11 @@ export const gitDiff: ToolSpec = {
 					command,
 					cwd: workspace,
 					workspace,
-					mode: ctx.policy.sandboxMode === 'workspace-read' ? 'workspace-read' : 'read-only',
+					mode: sandboxConfinesReads(ctx.policy.sandboxMode) ? 'workspace-read' : 'read-only',
 					timeoutMs,
 				}, ctx.signal);
 			}
-			return runCommand(gitReadArgv(command, workspace), workspace, {
+			return executionFor(ctx).run(gitReadArgv(command, workspace), workspace, {
 				sandboxMode: ctx.policy.sandboxMode,
 				write: 'none',
 				network: false,

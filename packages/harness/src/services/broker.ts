@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { executionFor } from '../lib/local-execution';
 import type { ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
@@ -21,7 +22,7 @@ import {
 	type BrokerVscodeRequest,
 } from '../lib/broker-protocol';
 import { SecretRedactor } from '../lib/redaction';
-import { killProcessTree, sandboxKind, shellArgv, spawnSandboxed, warmLoginPath } from '../lib/sandbox';
+import { killProcessTree, sandboxKind, shellArgv, warmLoginPath } from '../lib/sandbox';
 
 declare module 'cordis' {
 	interface Context {
@@ -310,7 +311,7 @@ export class Broker extends Service implements BrokerApi {
 		const cwd = request.cwd;
 		let child: ChildProcess;
 		try {
-			child = spawnSandboxed(argv, cwd, options);
+			child = executionFor(this.ctx.host).spawn(argv, cwd, options);
 		} catch (error) {
 			if (childRecord) {
 				session.tokens.delete(childRecord);

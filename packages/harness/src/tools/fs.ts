@@ -1,54 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createReadStream } from 'node:fs';
-import { lstat, mkdir, open, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { createInterface } from 'node:readline';
-import { missingAncestor } from '../lib/created';
-import type { Dirent } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import type { Context } from 'cordis';
 import { sniffDocument } from '../lib/attachments';
 import { MAX_IMAGE_BYTES, looksLikeImagePath, sniffImage } from '../lib/images';
-import { guardPath, isDeniedRead } from '../lib/sandbox';
-import { objectSchema, type ToolContext, type ToolSpec } from '../lib/types';
-import { DEFAULT_IGNORE_OPTIONS, WorkspaceIgnore } from '../lib/workspace-ignore';
+import { executionFor } from '../lib/local-execution';
+import { isDeniedRead } from '../lib/sandbox';
+import { readable, walkFiles, writeText } from '../lib/tool-files';
+import { objectSchema, type ToolSpec } from '../lib/types';
 import { MAX_GREP_MAX_HITS } from '../services/settings';
 
 /** Workspace file tools. Every path the model names goes through `guardPath`. */
 
-const SKIP = new Set(['node_modules', '.git', 'dist', 'out', '.next', 'build', 'vendor']);
 const GREP_CONCURRENCY = 8;
 const GREP_MAX_FILE_BYTES = 1_000_000;
 const GREP_HEAD_BYTES = 8_192;
 const TEXT_READ_CAP = 30_000;
 const TEXT_READ_BYTES = 120_000;
-
-function readable(ctx: ToolContext, path: string): Promise<string> {
-	return guardPath(ctx.policy.workingDirectory, path, {
-		access: 'read',
-		sandboxMode: ctx.policy.sandboxMode,
-		denyReadPaths: ctx.policy.denyReadPaths,
-	});
-}
-
-function writable(ctx: ToolContext, path: string): Promise<string> {
-	return guardPath(ctx.policy.workingDirectory, path, {
-		access: 'write',
-		sandboxMode: ctx.policy.sandboxMode,
-		denyReadPaths: ctx.policy.denyReadPaths,
-	});
-}
-
-/** The first bytes of a file, for sniffing a type without loading a large body. */
-async function readHead(path: string, size: number): Promise<Buffer> {
-	const handle = await open(path, 'r');
-	try {
-		const head = Buffer.alloc(size);
-		const { bytesRead } = await handle.read(head, 0, size, 0);
-		return head.subarray(0, bytesRead);
-	} finally {
-		await handle.close();
-	}
-}
 
 /** A PDF page argument: absent, a valid range, or `null` when the text is not a range. */
 function parsePages(value?: string): { start: number; end: number } | null | undefined {
@@ -71,46 +38,6 @@ function looksBinary(head: Buffer): boolean {
 	return head.includes(0);
 }
 
-async function walk(
-	dir: string,
-	ignores: WorkspaceIgnore,
-	visit: (file: string) => Promise<boolean | void>,
-): Promise<boolean> {
-	let entries: Dirent[] = [];
-	try {
-		entries = await readdir(dir, { withFileTypes: true });
-	} catch {
-		return true;
-	}
-	for (const entry of entries) {
-		if (SKIP.has(entry.name)) {
-			continue;
-		}
-		const path = join(dir, entry.name);
-		if (entry.isDirectory()) {
-			if (await ignores.ignored(path, true, DEFAULT_IGNORE_OPTIONS)) {
-				continue;
-			}
-			if (!(await walk(path, ignores, visit))) {
-				return false;
-			}
-		} else if (entry.isFile()) {
-			if (await ignores.ignored(path, false, DEFAULT_IGNORE_OPTIONS)) {
-				continue;
-			}
-			if ((await visit(path)) === false) {
-				return false;
-			}
-		}
-	}
-	return true;
-}
-
-async function readTextPrefix(path: string, size: number): Promise<string> {
-	const head = await readHead(path, Math.min(size, TEXT_READ_BYTES));
-	return head.toString('utf8');
-}
-
 function grepLimit(requested: unknown, fallback: number): number {
 	const value = typeof requested === 'number' ? requested : typeof requested === 'string' ? Number(requested) : fallback;
 	if (!Number.isFinite(value)) {
@@ -119,34 +46,21 @@ function grepLimit(requested: unknown, fallback: number): number {
 	return Math.min(MAX_GREP_MAX_HITS, Math.max(1, Math.round(value)));
 }
 
-async function readLineWindow(path: string, startLine: number, lines: number): Promise<string> {
+async function readLineWindow(reader: AsyncIterable<string>, startLine: number, lines: number): Promise<string> {
 	const from = Math.max(1, startLine) - 1;
 	const count = Math.max(1, lines);
-	const stream = createReadStream(path, { encoding: 'utf8' });
-	const reader = createInterface({ input: stream, crlfDelay: Infinity });
 	const slice: string[] = [];
 	let index = 0;
-	let more = false;
-	try {
-		for await (const line of reader) {
-			if (index < from) {
-				index += 1;
-				continue;
-			}
-			if (slice.length < count) {
-				slice.push(`${index + 1}\t${line}`);
-				index += 1;
-				continue;
-			}
-			more = true;
-			break;
+	for await (const line of reader) {
+		if (index++ < from) {
+			continue;
 		}
-	} finally {
-		reader.close();
-		stream.destroy();
+		if (slice.length >= count) {
+			return `${slice.join('\n')}\n[...more lines]`;
+		}
+		slice.push(`${index}\t${line}`);
 	}
-	const numbered = slice.join('\n');
-	return more ? `${numbered}\n[...more lines]` : numbered;
+	return slice.join('\n');
 }
 
 function specs(settings: { grepMaxHits: number }): ToolSpec[] {
@@ -161,10 +75,11 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 			async execute(args, ctx) {
 				const { path } = args as { path: string };
 				const target = await readable(ctx, path);
-				const entries = await readdir(target, { withFileTypes: true });
+				const workspace = await readable(ctx, '.');
+				const entries = await executionFor(ctx).list(target);
 				const lines = entries
 					.filter((entry) => entry.name !== '.DS_Store')
-					.filter((entry) => !isDeniedRead(ctx.policy.workingDirectory, join(target, entry.name), ctx.policy.denyReadPaths))
+					.filter((entry) => !isDeniedRead(workspace, join(target, entry.name), ctx.policy.denyReadPaths))
 					.map((entry) => `${entry.isDirectory() ? 'dir ' : 'file'}\t${entry.name}`)
 					.sort();
 				return lines.join('\n') || '(empty)';
@@ -189,8 +104,10 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 			async execute(args, ctx) {
 				const { path, startLine, lines, pages } = args as { path: string; startLine?: number; lines?: number; pages?: string };
 				const target = await readable(ctx, path);
-				const info = await stat(target);
-				const head = await readHead(target, 1_024);
+				const execution = executionFor(ctx);
+				const info = await execution.lstat(target);
+				const read = (limit?: number) => execution.read(target, { limit, signal: ctx.signal });
+				const head = await read(1_024);
 				if (sniffDocument(head)) {
 					const range = parsePages(pages);
 					if (range === null) {
@@ -207,41 +124,27 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 					const problem = resolved?.errors?.[0]?.message;
 					return `Error: ${problem ?? 'the PDF has no extractable text; scanned PDFs are not supported.'}`;
 				}
-				// A huge binary is not loaded just to learn it is an image; a header is enough.
-				if (info.size > MAX_IMAGE_BYTES) {
-					const probe = sniffImage(await readHead(target, 64 * 1024));
-					if (probe) {
-						return `Error: image ${path} (${probe.mime}, ${probe.width}x${probe.height}, ${info.size} bytes) is too large to attach (limit ${MAX_IMAGE_BYTES} bytes).`;
-					}
-				}
-				if (startLine !== undefined || lines !== undefined) {
-					const imageHead = sniffImage(head) ?? (info.size > head.length ? sniffImage(await readHead(target, 64 * 1024)) : undefined);
-					if (imageHead) {
-						return {
-							content: `Read image ${path} (${imageHead.mime}, ${imageHead.width}x${imageHead.height}, ${info.size} bytes). startLine/lines were ignored; they apply to text files.`,
-							images: [{ data: await readFile(target), mime: imageHead.mime, name: basename(path) }],
-						};
-					}
-					if (looksLikeImagePath(path)) {
-						return `Error: ${path} has an image extension but is not a valid PNG, JPEG, GIF or WebP image.`;
-					}
-					return readLineWindow(target, startLine ?? 1, lines ?? 200);
-				}
-				const probe = sniffImage(head) ?? (info.size > head.length ? sniffImage(await readHead(target, 64 * 1024)) : undefined);
-				if (probe) {
+				// Sniff just the header before attempting to load an image or stream a line window.
+				const image = sniffImage(head) ?? (info.size > head.length ? sniffImage(await read(64 * 1024)) : undefined);
+				const window = startLine !== undefined || lines !== undefined;
+				if (image) {
 					if (info.size > MAX_IMAGE_BYTES) {
-						return `Error: image ${path} (${probe.mime}, ${probe.width}x${probe.height}, ${info.size} bytes) is too large to attach (limit ${MAX_IMAGE_BYTES} bytes).`;
+						return `Error: image ${path} (${image.mime}, ${image.width}x${image.height}, ${info.size} bytes) is too large to attach (limit ${MAX_IMAGE_BYTES} bytes).`;
 					}
-					const data = await readFile(target);
+					const data = await read();
+					const note = window ? ' startLine/lines were ignored; they apply to text files.' : '';
 					return {
-						content: `Read image ${path} (${probe.mime}, ${probe.width}x${probe.height}, ${data.byteLength} bytes).`,
-						images: [{ data, mime: probe.mime, name: basename(path) }],
+						content: `Read image ${path} (${image.mime}, ${image.width}x${image.height}, ${data.byteLength} bytes).${note}`,
+						images: [{ data, mime: image.mime, name: basename(path) }],
 					};
 				}
 				if (looksLikeImagePath(path)) {
 					return `Error: ${path} has an image extension but is not a valid PNG, JPEG, GIF or WebP image.`;
 				}
-				const text = info.size > TEXT_READ_BYTES ? await readTextPrefix(target, info.size) : (await readFile(target)).toString('utf8');
+				if (window) {
+					return readLineWindow(execution.lines(target, ctx.signal), startLine ?? 1, lines ?? 200);
+				}
+				const text = (info.size <= head.length ? head : await read(Math.min(info.size, TEXT_READ_BYTES))).toString('utf8');
 				if (text.length > TEXT_READ_CAP || info.size > TEXT_READ_BYTES) {
 					return `${text.slice(0, TEXT_READ_CAP)}\n[...truncated, ${info.size > TEXT_READ_BYTES ? `${info.size} bytes` : `${text.length} chars`}]`;
 				}
@@ -268,9 +171,9 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 				const regex = new RegExp(pattern, 'i');
 				const limit = grepLimit(max, settings.grepMaxHits);
 				const root = await readable(ctx, path);
-				const info = await stat(root);
-				const workspace = ctx.policy.workingDirectory;
-				const ignores = new WorkspaceIgnore(workspace);
+				const execution = executionFor(ctx);
+				const info = await execution.lstat(root);
+				const workspace = await readable(ctx, '.');
 				const hits: string[] = [];
 				const skipped: string[] = [];
 				let truncated = false;
@@ -282,7 +185,7 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 					}
 					let size = 0;
 					try {
-						size = (await stat(file)).size;
+						size = (await execution.lstat(file)).size;
 					} catch {
 						return;
 					}
@@ -292,7 +195,7 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 					}
 					let head: Buffer;
 					try {
-						head = await readHead(file, GREP_HEAD_BYTES);
+						head = await execution.read(file, { limit: GREP_HEAD_BYTES, signal: ctx.signal });
 					} catch {
 						return;
 					}
@@ -302,7 +205,7 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 					}
 					let text = '';
 					try {
-						text = size <= GREP_HEAD_BYTES ? head.toString('utf8') : await readFile(file, 'utf8');
+						text = size <= GREP_HEAD_BYTES ? head.toString('utf8') : (await execution.read(file, { limit: size, signal: ctx.signal })).toString('utf8');
 					} catch {
 						return;
 					}
@@ -331,16 +234,12 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 					return hits.length < limit;
 				};
 				if (info.isDirectory()) {
-					await walk(root, ignores, async (file) => {
-						if (isDeniedRead(workspace, file, ctx.policy.denyReadPaths)) {
-							return;
-						}
-						return enqueue(file);
-					});
-				} else if (!isDeniedRead(workspace, root, ctx.policy.denyReadPaths)) {
+					await walkFiles(ctx, workspace, root, enqueue);
+				} else {
 					await enqueue(root);
 				}
 				await Promise.all(inflight);
+				ctx.signal.throwIfAborted();
 				if (hits.length > limit) {
 					hits.length = limit;
 				}
@@ -368,32 +267,7 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 			parameters: objectSchema({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
 			async execute(args, ctx) {
 				const { path, content } = args as { path: string; content: string };
-				const target = await writable(ctx, path);
-				// A file that did not exist before this write is the session's own: the gate may later let
-				// it be removed without asking. Any error other than ENOENT means "assume it existed".
-				let existed = true;
-				try {
-					await lstat(target);
-				} catch (error) {
-					existed = (error as NodeJS.ErrnoException).code !== 'ENOENT';
-				}
-				// A new file's missing parents are new too: the session owns that whole subtree.
-				const createdDir = await missingAncestor(dirname(target), ctx.policy.workingDirectory);
-				const write = async () => {
-					await mkdir(dirname(target), { recursive: true });
-					await writeFile(target, content);
-				};
-				if (ctx.edit) {
-					await ctx.edit(target, write);
-				} else {
-					await write();
-				}
-				if (createdDir) {
-					ctx.noteCreatedDir?.(createdDir);
-				}
-				if (!existed) {
-					ctx.noteCreated?.(target);
-				}
+				await writeText(ctx, path, content);
 				return `wrote ${path} (${content.length} chars)`;
 			},
 		},
@@ -407,21 +281,12 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 			parameters: objectSchema({ path: { type: 'string' }, old: { type: 'string' }, new: { type: 'string' } }, ['path', 'old', 'new']),
 			async execute(args, ctx) {
 				const { path, old, new: replacement } = args as { path: string; old: string; new: string };
-				const target = await writable(ctx, path);
-				// The read is inside the tracked-write callback, so the per-path lock covers the whole
-				// read-check-write: a parallel subagent cannot change the file between them.
-				const write = async (): Promise<void> => {
-					const text = await readFile(target, 'utf8');
+				await writeText(ctx, path, (text) => {
 					if (!text.includes(old)) {
 						throw new Error(`the old text was not found in ${path}`);
 					}
-					await writeFile(target, text.replace(old, replacement));
-				};
-				if (ctx.edit) {
-					await ctx.edit(target, write);
-				} else {
-					await write();
-				}
+					return text.replace(old, () => replacement);
+				});
 				return `patched ${path}`;
 			},
 		},

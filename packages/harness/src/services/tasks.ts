@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { executionFor } from '../lib/local-execution';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { Service, type Context } from 'cordis';
 import { SecretRedactor } from '../lib/redaction';
-import { killProcessTree, shellArgv, spawnSandboxed, warmLoginPath, type SandboxOptions } from '../lib/sandbox';
+import { killProcessTree, shellArgv, warmLoginPath, type SandboxOptions } from '../lib/sandbox';
 import type { BackgroundTask, TaskApi } from '../lib/types';
 
 const MAX_OUTPUT = 400_000;
@@ -16,7 +17,7 @@ declare module 'cordis' {
 
 /**
  * Background shell tasks. They run under the same OS sandbox and the same workspace boundary as a
- * foreground command, which is why the child comes from `spawnSandboxed` rather than `spawn`.
+ * foreground command. The service owns the child after the turn finishes.
  * Children are killed when the service unloads.
  */
 export class Tasks extends Service implements TaskApi {
@@ -31,10 +32,11 @@ export class Tasks extends Service implements TaskApi {
 
 	async start(command: string, cwd: string, options: SandboxOptions): Promise<BackgroundTask> {
 		await warmLoginPath();
+		options.signal?.throwIfAborted();
 		const id = randomUUID().slice(0, 8);
 		const redactor = this.ctx.get('log')?.redactor ?? new SecretRedactor();
 		const task: BackgroundTask = { id, command: redactor.text(command), cwd, startedAt: Date.now(), output: '', exitCode: null };
-		const child = spawnSandboxed(shellArgv(command), cwd, options);
+		const child = executionFor(this.ctx.host).spawn(shellArgv(command), cwd, options);
 		const append = (chunk: string) => {
 			task.output = `${task.output}${chunk}`.slice(-MAX_OUTPUT);
 		};

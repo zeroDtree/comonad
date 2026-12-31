@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import ignore, { type Ignore } from 'ignore';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import type { ExecutionHost } from '../contracts/execution';
+import { executionFor } from './local-execution';
 import { join, relative, sep } from 'node:path';
 
 /**
@@ -47,7 +48,10 @@ function normalise(root: string, path: string): string {
  * be able to reveal it.
  */
 export class WorkspaceIgnore {
-	constructor(readonly root: string) {}
+	constructor(
+		readonly root: string,
+		private readonly execution: ExecutionHost = executionFor(),
+	) {}
 
 	async ignored(path: string, directory: boolean, options: IgnoreOptions): Promise<boolean> {
 		return this.ignoredWith(await this.matcher(), path, directory, options);
@@ -83,14 +87,14 @@ export class WorkspaceIgnore {
 	 * Siblings can share their parent's matcher until they have rules of their own.
 	 */
 	async loadDirectory(directory: string, parent: Ignore | undefined, readable: (path: string) => boolean): Promise<Ignore> {
-		const rules = await readRules(join(directory, '.gitignore'), readable);
+		const rules = await readRules(this.execution, join(directory, '.gitignore'), readable);
 		if (!parent) {
 			const matcher = ignore();
 			const git = join(directory, '.git');
 			const info = join(git, 'info');
 			// info/exclude has lower priority. Do not follow worktree pointers or symlinked metadata.
-			if (readable(git) && (await isDirectory(git)) && readable(info) && (await isDirectory(info))) {
-				matcher.add(await readRules(join(info, 'exclude'), readable));
+			if (readable(git) && (await isDirectory(this.execution, git)) && readable(info) && (await isDirectory(this.execution, info))) {
+				matcher.add(await readRules(this.execution, join(info, 'exclude'), readable));
 			}
 			return matcher.add(rules);
 		}
@@ -112,7 +116,7 @@ export class WorkspaceIgnore {
 		const walk = async (directory: string): Promise<void> => {
 			let children;
 			try {
-				children = await readdir(directory, { withFileTypes: true });
+				children = await this.execution.list(directory);
 			} catch {
 				return;
 			}
@@ -121,7 +125,7 @@ export class WorkspaceIgnore {
 					continue;
 				}
 				const absolute = join(directory, child.name);
-				const rules = await readRules(join(absolute, '.gitignore'), readable);
+				const rules = await readRules(this.execution, join(absolute, '.gitignore'), readable);
 				if (rules) {
 					addNested(matcher, relative(this.root, absolute), rules);
 				}
@@ -154,20 +158,20 @@ function addNested(matcher: Ignore, directory: string, text: string): void {
 	}
 }
 
-async function isDirectory(path: string): Promise<boolean> {
+async function isDirectory(execution: ExecutionHost, path: string): Promise<boolean> {
 	try {
-		return (await lstat(path)).isDirectory();
+		return (await execution.lstat(path)).isDirectory();
 	} catch {
 		return false;
 	}
 }
 
-async function readRules(path: string, readable: (path: string) => boolean): Promise<string> {
+async function readRules(execution: ExecutionHost, path: string, readable: (path: string) => boolean): Promise<string> {
 	if (!readable(path)) {
 		return '';
 	}
 	try {
-		return (await lstat(path)).isFile() ? await readFile(path, 'utf8') : '';
+		return (await execution.lstat(path)).isFile() ? (await execution.read(path)).toString('utf8') : '';
 	} catch {
 		return '';
 	}
