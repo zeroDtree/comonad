@@ -7,119 +7,40 @@ import {
 	PROTOCOL_VERSION,
 	RpcRemoteError,
 	type ModelCatalogResult,
-	type RpcRequest,
-	type RpcResponse,
 } from '@comonad/protocol';
 import { localCatalog } from '../plugins/local-catalog';
-import type { LocalModelClient } from '../services/local-model-client';
+import { HostTransportMissingError } from '../contracts/host-transport';
+import { vscodeTransport } from '../platform/vscode-transport';
 import { createTestKernel, waitFor, type TestKernel } from './harness';
 
-/**
- * The local bridge is a command RPC with an in-memory lease. These tests replace the one call that
- * crosses the extension-host boundary, so the lease logic (ping, re-hello, retry, stale catalog) is
- * exercised without a second VS Code host.
- */
-suite('Local model bridge', () => {
+suite('Local model catalog and command adapter', () => {
 	let kernel: TestKernel;
-	let client: LocalModelClient;
 
 	setup(async () => {
 		kernel = await createTestKernel();
-		// The bridge is only consulted in a remote window or when the UI half is installed; tests
-		// replace the command itself, so they stand in a remote window.
-		kernel.host.remoteValue = 'ssh-remote';
-		client = kernel.ctx.localModelClient;
 	});
 
 	teardown(async () => {
 		await kernel.dispose();
 	});
 
-	const hello = (request: RpcRequest): RpcResponse => ({
-		protocol: PROTOCOL_VERSION,
-		requestId: request.requestId,
-		ok: true,
-		result: {
-			protocol: PROTOCOL_VERSION,
-			localVersion: 'test',
-			connectionId: request.connectionId,
-			capabilities: ['model.v1'],
-			maxBodyBytes: 1,
-			maxBatchBytes: 1,
-			maxBatchEvents: 1,
-			waitMs: 1_000,
-		},
-	});
-
-	const catalog = (request: RpcRequest): RpcResponse => ({
-		protocol: PROTOCOL_VERSION,
-		requestId: request.requestId,
-		ok: true,
-		result: { choices: [], setup: [], profiles: {} } satisfies ModelCatalogResult,
-	});
-
-	const closed = (request: RpcRequest): RpcResponse => ({
-		protocol: PROTOCOL_VERSION,
-		requestId: request.requestId,
-		ok: false,
-		error: { code: 'connection_closed', message: 'connection is not open' },
-	});
-
-	test('a forgotten lease is re-helloed and the call is retried once', async () => {
-		const seen: string[] = [];
-		let refused = false;
-		(client as unknown as { invoke: (request: RpcRequest) => Promise<RpcResponse> }).invoke = async (request) => {
-			seen.push(request.method);
-			if (request.method === 'bridge.hello') {
-				return hello(request);
-			}
-			if (request.method === 'model.catalog') {
-				if (!refused) {
-					refused = true;
-					return closed(request);
-				}
-				return catalog(request);
-			}
-			throw new Error(`unexpected ${request.method}`);
-		};
-		assert.equal(await client.reconnect(), true);
-		const result = await client.catalog({ refresh: true });
-		assert.deepEqual(result.choices, []);
-		assert.deepEqual(seen, ['bridge.hello', 'model.catalog', 'bridge.hello', 'model.catalog']);
-		assert.equal(client.status().state, 'ready');
-		assert.equal(client.status().reconnects, 1, 'the second hello is counted as a reconnect');
-	});
-
-	test('a cold lease pings first and re-hellos when the ping is refused', async () => {
-		const seen: string[] = [];
-		(client as unknown as { invoke: (request: RpcRequest) => Promise<RpcResponse> }).invoke = async (request) => {
-			seen.push(request.method);
-			if (request.method === 'bridge.hello') {
-				return hello(request);
-			}
-			if (request.method === 'bridge.ping') {
-				return closed(request);
-			}
-			if (request.method === 'model.catalog') {
-				return catalog(request);
-			}
-			throw new Error(`unexpected ${request.method}`);
-		};
-		assert.equal(await client.reconnect(), true);
-		// Simulate a call after more than the guard window without changing the clock.
-		(client as unknown as { lastRequestAt: number }).lastRequestAt = 0;
-		await client.catalog();
-		assert.deepEqual(seen, ['bridge.hello', 'bridge.ping', 'bridge.hello', 'model.catalog']);
-		assert.equal(client.status().state, 'ready');
-	});
-
-	test('a missing command is reported as "not installed", not as a bad protocol', async () => {
-		(client as unknown as { invoke: (request: RpcRequest) => Promise<RpcResponse> }).invoke = async () => {
-			throw new Error("command 'comonad.local.rpc' not found");
-		};
-		assert.equal(await client.reconnect(), false);
-		assert.equal(client.status().state, 'missing');
-		assert.match(client.status().error ?? '', /not found/);
+	test('the adapter distinguishes a missing local extension command', async () => {
+		const original = vscode.commands.executeCommand;
+		const commands = vscode.commands as { executeCommand: typeof original };
+		try {
+			commands.executeCommand = async (id: string) => {
+				assert.equal(id, 'comonad.local.rpc');
+				throw new Error("command 'comonad.local.rpc' not found");
+			};
+			await assert.rejects(vscodeTransport.invoke({
+				requestId: 'request',
+				connectionId: 'connection',
+				method: 'bridge.hello',
+				protocol: PROTOCOL_VERSION,
+			}, new AbortController().signal), HostTransportMissingError);
+		} finally {
+			commands.executeCommand = original;
+		}
 	});
 
 	test('a failed catalog read keeps the last known local models as stale', async () => {

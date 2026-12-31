@@ -3,7 +3,8 @@ import * as assert from 'node:assert';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Context, type Fiber } from 'cordis';
+import type { Context } from 'cordis';
+import { CORE_ROWS, createHarness } from '../create-harness';
 import {
 	makeFakeProtocol,
 	type Disposable,
@@ -16,32 +17,7 @@ import { DEFAULT_COMPACTION_RETAIN_PERCENT } from '../lib/prompt';
 import type { SandboxKind } from '../lib/sandbox';
 import { defaultWriteScope, type SettingsScope } from '../lib/settings-file';
 import { hostStorage, type Host } from '../services/host';
-import { tokenizersPlugin } from '../services/tokenizers';
-import { logPlugin } from '../services/log';
-import { settingsPlugin, DEFAULT_AUTO_COLLAPSE_PROCESS, DEFAULT_PROMPT_FOLD_LINES } from '../services/settings';
-import { auditPlugin } from '../services/audit';
-import { decisionsPlugin } from '../services/decisions';
-import { sessionsPlugin } from '../services/sessions';
-import { attachmentsPlugin } from '../services/attachments';
-import { referencesPlugin } from '../services/references';
-import { Checkpoints } from '../services/checkpoints';
-import { usagePlugin } from '../services/usage';
-import { tasksPlugin } from '../services/tasks';
-import { scratchPlugin } from '../services/scratch';
-import { toolsPlugin } from '../services/tools';
-import { catalogPlugin } from '../services/catalog';
-import { commandsPlugin } from '../services/commands';
-import { localModelClientPlugin } from '../services/local-model-client';
-import { modelPlugin } from '../services/model';
-import { hooksPlugin } from '../services/hooks';
-import { approvalPlugin } from '../services/approval';
-import { dangerReviewPlugin } from '../services/danger-review';
-import { brokerPlugin } from '../services/broker';
-import { graphPlugin } from '../services/graph';
-import { mailboxPlugin } from '../services/mailbox';
-import { orchestratorPlugin } from '../services/orchestrator';
-import { runsPlugin } from '../services/runs';
-import { agentPlugin } from '../services/agent';
+import { DEFAULT_AUTO_COLLAPSE_PROCESS, DEFAULT_PROMPT_FOLD_LINES } from '../services/settings';
 
 /**
  * A headless Cordis kernel for tests: the real services on a temporary storage root,
@@ -151,7 +127,6 @@ export function fakeHost(root: string, values: Record<string, unknown>, workspac
 		workspaceValues,
 		writes,
 		storage: hostStorage(root),
-		extensionUri: undefined,
 		home: () => join(root, 'home'),
 		workspace: () => workspace,
 		trusted: () => true,
@@ -271,78 +246,14 @@ export async function createTestKernel(
 		...options.config,
 	};
 	const host = fakeHost(root, values, workspace);
-	const ctx = new Context();
-	let ready!: () => void;
-	const readyPromise = new Promise<void>((resolve) => {
-		ready = resolve;
+	// Fixtures add tool providers explicitly. The kernel services follow production registration.
+	const skipped = new Set<string>(['mcp', ...(options.skip ?? [])]);
+	const harness = await createHarness({
+		host,
+		pluginFiles: false,
+		rows: CORE_ROWS.filter(({ id, group }) => group === 'kernel' && !skipped.has(id)),
 	});
-	// The gate activates only once every service below is ACTIVE, so tests can
-	// access ctx.<service> right after createTestKernel() resolves.
-	function waitForServices(): void {
-		ready();
-	}
-	const skipped = new Set<string>(options.skip ?? []);
-	waitForServices.inject = [
-		'host',
-		'settings',
-		'sessions',
-		'attachments',
-		'references',
-		'checkpoints',
-		'tools',
-		'model',
-		'hooks',
-		'catalog',
-		'tokenizers',
-		'usage',
-		'broker',
-		'tasks',
-		'scratch',
-		'approval',
-		'audit',
-		'decisions',
-		'log',
-		'commands',
-		'graphs',
-		'mailbox',
-		'orchestrator',
-		'agent',
-		'runs',
-	].filter((name) => !skipped.has(name));
-	const fiber: Fiber & PromiseLike<Fiber> = ctx.plugin(function kernel(child: Context) {
-		child.provide('host', host);
-		child.plugin(logPlugin);
-		child.plugin(settingsPlugin);
-		child.plugin(auditPlugin);
-		child.plugin(decisionsPlugin);
-		child.plugin(sessionsPlugin);
-		child.plugin(attachmentsPlugin);
-		child.plugin(referencesPlugin);
-		if (!skipped.has('checkpoints')) {
-			child.plugin(Checkpoints);
-		}
-		child.plugin(usagePlugin);
-		child.plugin(brokerPlugin);
-		child.plugin(tasksPlugin);
-		child.plugin(scratchPlugin);
-		child.plugin(toolsPlugin);
-		child.plugin(catalogPlugin);
-		child.plugin(commandsPlugin);
-		child.plugin(tokenizersPlugin);
-		child.plugin(localModelClientPlugin);
-		child.plugin(modelPlugin);
-		child.plugin(hooksPlugin);
-		child.plugin(approvalPlugin);
-		child.plugin(dangerReviewPlugin);
-		child.plugin(graphPlugin);
-		child.plugin(mailboxPlugin);
-		child.plugin(orchestratorPlugin);
-		child.plugin(agentPlugin);
-		child.plugin(runsPlugin);
-		child.plugin(waitForServices);
-	});
-	await fiber;
-	await readyPromise;
+	const { ctx } = harness;
 	if (options.notificationDelayMs !== undefined) {
 		ctx.runs.notificationDelayMs = options.notificationDelayMs;
 	}
@@ -351,7 +262,7 @@ export async function createTestKernel(
 		root,
 		host,
 		async dispose() {
-			await fiber.dispose();
+			await harness.dispose();
 			rmSync(root, { recursive: true, force: true });
 		},
 	};

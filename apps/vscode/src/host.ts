@@ -17,12 +17,7 @@ import { hostStorage, type Host } from './services/host';
 
 /** The VS Code implementation of the Host contract. This is the only vscode-bound core module. */
 
-export interface HostConfig {
-	extension: vscode.ExtensionContext;
-}
-
-export function host(ctx: Context, config: HostConfig): void {
-	const { extension } = config;
+export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContext): Host {
 	const output = vscode.window.createOutputChannel('Comonad');
 	ctx.effect(() => () => output.dispose());
 
@@ -116,7 +111,11 @@ export function host(ctx: Context, config: HostConfig): void {
 
 	const service: Host = {
 		storage: hostStorage(extension.globalStorageUri.fsPath),
-		extensionUri: extension.extensionUri,
+		resourceRoot: extension.extensionPath,
+		bundledPluginsPath: vscode.Uri.joinPath(extension.extensionUri, 'packages').fsPath,
+		pluginModules: { vscode },
+		pluginCapabilities: ['chatWebview', 'references'],
+		recoverSessions: true,
 		home,
 		workspace,
 		trusted,
@@ -144,7 +143,6 @@ export function host(ctx: Context, config: HostConfig): void {
 		},
 		notify: (message) => void vscode.window.showInformationMessage(`Comonad: ${message}`),
 	};
-	ctx.provide('host', service);
 	ctx.log.attach({ write: (line) => output.appendLine(line), show: () => output.show() });
 	ctx.log.message(`host: ${vscode.env.remoteName ? `remote (${vscode.env.remoteName})` : 'local'} · sandbox: ${sandboxKind()}`);
 
@@ -192,5 +190,5 @@ export function host(ctx: Context, config: HostConfig): void {
 			trust.dispose();
 		};
 	});
+	return service;
 }
-host.inject = ['log'];

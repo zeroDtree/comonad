@@ -42,7 +42,7 @@ import {
 import { EFFORT_ORDER, resolveThinking } from '@comonad/model';
 import type { SettingsScope } from '../lib/settings-file';
 import type { ModelProfileWire } from '@comonad/protocol';
-import { LocalModelClient, type LocalModelState, type LocalModelStatus } from './local-model-client';
+import type { LocalModelState, LocalModelStatus } from './local-model-client';
 import { providersOf } from './settings';
 
 /** Model access: provider-instance resolution plus the Model Runtime that runs them. */
@@ -642,6 +642,9 @@ export class Model extends Service {
 	private async refreshLocalCatalog(refresh = false, notify = false): Promise<void> {
 		const hadChoices = this.localChoices.length > 0;
 		if (!this.ctx.localModelClient.active && !(await this.ctx.localModelClient.ensureReady())) {
+			if (!hadChoices && this.ctx.localModelClient.status().state === 'idle') {
+				return;
+			}
 			// A disconnect is not a deletion: keep the last known rows and let the status explain why
 			// they cannot run. Only a successful catalog read may shrink the list.
 			this.markLocalFailure(this.ctx.localModelClient.status().error ?? 'Comonad Local is not available');

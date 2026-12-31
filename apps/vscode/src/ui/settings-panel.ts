@@ -1157,7 +1157,7 @@ export function settingsPanel(ctx: Context): void {
 			void postProviderStatus();
 			return;
 		}
-		const extensionUri = ctx.host.extensionUri as vscode.Uri;
+		const extensionUri = vscode.Uri.file(ctx.host.resourceRoot!);
 		const first = scopeState(initialScope);
 		panelScopeName = first.defaultScope;
 		panel = vscode.window.createWebviewPanel('comonad.settings', 'Comonad Settings', vscode.ViewColumn.Active, {

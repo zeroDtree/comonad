@@ -4365,7 +4365,7 @@ suite('Cordis kernel', () => {
 			);
 			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
 			writeFileSync(join(source, 'resources', 'page.js'), '// current');
-			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+			(kernel.host as { bundledPluginsPath?: string }).bundledPluginsPath = join(extension, 'packages');
 
 			// The copy an install left in the library, from an older build of the same plugin.
 			const installed = join(kernel.host.home(), '.comonad', 'plugins', 'demo');
@@ -4400,7 +4400,7 @@ suite('Cordis kernel', () => {
 				JSON.stringify({ name: 'demo', main: './dist/index.js', comonad: { plugin: true, bundledDefault: true } }),
 			);
 			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
-			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+			(kernel.host as { bundledPluginsPath?: string }).bundledPluginsPath = join(extension, 'packages');
 
 			const home = kernel.host.home();
 			const library = join(home, '.comonad', 'plugins');
@@ -4450,7 +4450,7 @@ suite('Cordis kernel', () => {
 				JSON.stringify({ name: 'demo', main: './dist/index.js', comonad: { plugin: true, bundledDefault: true } }),
 			);
 			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
-			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+			(kernel.host as { bundledPluginsPath?: string }).bundledPluginsPath = join(extension, 'packages');
 
 			const home = kernel.host.home();
 			const userFile = join(home, '.comonad', 'cordis.yml');
@@ -4475,7 +4475,7 @@ suite('Cordis kernel', () => {
 				JSON.stringify({ name: 'demo', main: './dist/index.js', comonad: { plugin: true, bundledDefault: true } }),
 			);
 			writeFileSync(join(source, 'dist', 'index.js'), 'module.exports = () => {};');
-			(kernel.host as { extensionUri?: unknown }).extensionUri = vscode.Uri.file(extension);
+			(kernel.host as { bundledPluginsPath?: string }).bundledPluginsPath = join(extension, 'packages');
 
 			const library = join(kernel.host.home(), '.comonad', 'plugins');
 			mkdirSync(library, { recursive: true });
@@ -5857,7 +5857,7 @@ suite('Cordis kernel', () => {
 		assert.strictEqual(turnsOf([{ role: 'user', content: 'x' }, { role: 'assistant', content: '', startedAt: 0, at: 10, toolCalls: [{ id: 'c9', name: 'shell', arguments: '{}' }] }])[0]!.steps[0]!.ms, undefined);
 	});
 
-	test('legacy “(fork)” titles are renumbered on the first store access', async () => {
+	test('explicit title maintenance renumbers legacy forks and continues the series', async () => {
 		const kernel = await createTestKernel();
 		try {
 			// Three chats from an older version, all forks of the same conversation.
@@ -9347,7 +9347,7 @@ async function harness(): Promise<Harness> {
 	const values: Record<string, unknown> = {};
 	const host = {
 		storage: hostStorage(join(root, 'storage')),
-		extensionUri: undefined,
+		resourceRoot: undefined,
 		home: () => root,
 		workspace: () => work,
 		trusted: () => true,
@@ -12030,6 +12030,7 @@ suite('Markdown math plugin', () => {
 		const root = join(__dirname, '..', '..');
 		const panel = vscode.window.createWebviewPanel('comonad.test.fileReviewGuest', 'file review guest', vscode.ViewColumn.Active, {
 			enableScripts: true,
+			retainContextWhenHidden: true,
 			localResourceRoots: [vscode.Uri.file(root)],
 		});
 		const messages: Array<Record<string, unknown>> = [];

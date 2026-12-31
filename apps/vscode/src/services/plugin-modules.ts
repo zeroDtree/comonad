@@ -3,7 +3,6 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cordis from 'cordis';
 import * as schemastery from 'schemastery';
-import * as vscode from 'vscode';
 
 /**
  * The modules Comonad lends a plugin of yours.
@@ -20,14 +19,6 @@ import * as vscode from 'vscode';
 /** Where the generated modules read their values from: one bridge for the whole process. */
 const BRIDGE = Symbol.for('comonad.plugin.bindings');
 
-/** The names a plugin may require and be handed the host's own module for. */
-const LENT = ['cordis', 'schemastery', 'vscode'] as const;
-
-/** What the lent names mean here, as a plugin's `require` sees them. */
-function bindings(): Record<string, unknown> {
-	return { cordis, schemastery, vscode };
-}
-
 /** `default` and friends cannot be declared as a binding, and a module may still export them. */
 function declarable(name: string): boolean {
 	return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !['default', 'class', 'function', 'import', 'export', 'new', 'delete', 'in', 'with', 'void', 'typeof'].includes(name);
@@ -37,12 +28,15 @@ function declarable(name: string): boolean {
  * Writes the lent modules under `<library>/node_modules`, and answers the names it wrote. Written
  * again at every start: the files are tiny, and a half-installed one is worse than a slow one.
  */
-export function writeModuleShims(library: string): string[] {
-	const bridge = bindings();
+export function writeModuleShims(library: string, modules: Readonly<Record<string, object>> = {}): string[] {
+	const bridge: Record<string, object> = { ...modules, cordis, schemastery };
 	(globalThis as Record<symbol, unknown>)[BRIDGE] = bridge;
 	const root = join(library, 'node_modules');
 	const written: string[] = [];
-	for (const name of LENT) {
+	for (const name of Object.keys(bridge)) {
+		if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+			throw new Error(`Unsupported host module ${name}`);
+		}
 		const exports = bridge[name] as Record<string, unknown>;
 		const folder = join(root, name);
 		mkdirSync(folder, { recursive: true });

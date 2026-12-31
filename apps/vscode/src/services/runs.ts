@@ -164,6 +164,9 @@ export class Runs extends Service {
 			this.sessionCache.delete(id);
 			void this.cancelRoot(id, 'the chat was deleted');
 		});
+		if (!ctx.get('host')?.recoverSessions) {
+			return;
+		}
 		// Recovery reads persisted sessions; defer it until every service is mounted.
 		setTimeout(() => {
 			if (!this.disposed) {

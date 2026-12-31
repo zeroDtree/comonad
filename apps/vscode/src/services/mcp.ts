@@ -35,11 +35,13 @@ interface RpcMessage {
 interface Transport {
 	send(message: Record<string, unknown>): void;
 	handler: (message: RpcMessage) => void;
+	onError?: (error: Error) => void;
 	close(): void;
 }
 
 class StdioTransport implements Transport {
 	handler: (message: RpcMessage) => void = () => {};
+	onError?: (error: Error) => void;
 	private buffer = '';
 	private readonly child;
 
@@ -65,10 +67,15 @@ class StdioTransport implements Transport {
 			if (start) {
 				this.buffer = this.buffer.slice(start);
 			}
+			if (this.buffer.length > 8 * 1024 * 1024) {
+				this.onError?.(new Error('MCP response exceeded the stdio frame limit'));
+			}
 		});
 		this.child.stderr.setEncoding('utf8');
 		this.child.stderr.on('data', () => undefined);
-		this.child.on('error', () => undefined);
+		this.child.stdin.on('error', (error) => this.onError?.(error));
+		this.child.on('error', (error) => this.onError?.(error));
+		this.child.once('exit', () => this.onError?.(new Error('MCP child process exited')));
 	}
 
 	send(message: Record<string, unknown>): void {
@@ -76,13 +83,20 @@ class StdioTransport implements Transport {
 	}
 
 	close(): void {
+		if (!this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null) {
+			return;
+		}
+		this.child.stdin.end();
 		this.child.kill();
+		const force = setTimeout(() => this.child.kill('SIGKILL'), 1_000).unref();
+		this.child.once('exit', () => clearTimeout(force));
 	}
 }
 
 class HttpTransport implements Transport {
 	handler: (message: RpcMessage) => void = () => {};
 	private session: string | undefined;
+	private readonly lifetime = new AbortController();
 
 	constructor(private readonly url: string, private readonly headers: Record<string, string>, private readonly timeoutMs: number) {}
 
@@ -104,7 +118,7 @@ class HttpTransport implements Transport {
 				method: 'POST',
 				headers,
 				body: JSON.stringify(message),
-				signal: AbortSignal.timeout(this.timeoutMs),
+				signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.timeoutMs)]),
 			});
 			const session = response.headers.get('mcp-session-id');
 			if (session) {
@@ -128,6 +142,7 @@ class HttpTransport implements Transport {
 	}
 
 	close(): void {
+		this.lifetime.abort();
 		this.session = undefined;
 	}
 }
@@ -158,13 +173,16 @@ function parseSse(text: string): RpcMessage[] {
 
 export class McpConnection {
 	private nextId = 1;
+	private closed?: Error;
 	private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
 	private constructor(private readonly transport: Transport, private readonly timeoutMs: number) {
 		transport.handler = (message) => this.route(message);
+		transport.onError = (error) => this.close(error);
 	}
 
-	static async connect(settings: McpServerSettings, cwd: string): Promise<McpConnection> {
+	static async connect(settings: McpServerSettings, cwd: string, signal?: AbortSignal): Promise<McpConnection> {
+		signal?.throwIfAborted();
 		const timeoutMs = settings.timeoutMs && settings.timeoutMs > 0 ? settings.timeoutMs : 30_000;
 		let transport: Transport;
 		if (settings.url) {
@@ -175,13 +193,22 @@ export class McpConnection {
 			throw new Error('server needs command or url');
 		}
 		const connection = new McpConnection(transport, timeoutMs);
-		await connection.request('initialize', {
-			protocolVersion: '2025-06-18',
-			capabilities: {},
-			clientInfo: { name: 'comonad', version: '0.2.0' },
-		});
-		connection.notify('notifications/initialized', {});
-		return connection;
+		const abort = () => connection.close();
+		signal?.addEventListener('abort', abort, { once: true });
+		try {
+			await connection.request('initialize', {
+				protocolVersion: '2025-06-18',
+				capabilities: {},
+				clientInfo: { name: 'comonad', version: '0.2.0' },
+			});
+			connection.notify('notifications/initialized', {});
+			return connection;
+		} catch (error) {
+			connection.close();
+			throw error;
+		} finally {
+			signal?.removeEventListener('abort', abort);
+		}
 	}
 
 	async listTools(): Promise<McpToolInfo[]> {
@@ -208,9 +235,13 @@ export class McpConnection {
 		return result.isError ? `Error: ${text}` : text;
 	}
 
-	close(): void {
+	close(reason = new Error('connection closed')): void {
+		if (this.closed) {
+			return;
+		}
+		this.closed = reason;
 		for (const waiter of this.pending.values()) {
-			waiter.reject(new Error('connection closed'));
+			waiter.reject(reason);
 		}
 		this.pending.clear();
 		this.transport.close();
@@ -240,6 +271,9 @@ export class McpConnection {
 	}
 
 	private request(method: string, params: Record<string, unknown>): Promise<unknown> {
+		if (this.closed) {
+			return Promise.reject(this.closed);
+		}
 		const id = this.nextId++;
 		return new Promise((resolvePromise, reject) => {
 			const timer = setTimeout(() => {
@@ -268,6 +302,7 @@ export class McpConnection {
 interface ServerState {
 	settings: McpServerSettings;
 	connection?: McpConnection;
+	toolsFiber?: Fiber;
 	tools: number;
 	error?: string;
 }
@@ -281,52 +316,46 @@ declare module 'cordis' {
 export class Mcp extends Service {
 	static inject = ['settings', 'tools', 'log'];
 
-	private fiber: Fiber | undefined;
 	private readonly state = new Map<string, ServerState>();
-	private readonly pending = new Map<string, McpServerSettings>();
-	private connecting: Promise<void> | undefined;
+	private lifetime = new AbortController();
+	private connecting?: Promise<void>;
 
-	constructor(ctx: Context) {
-		super(ctx, 'mcp');
-		ctx.effect(() => () => void this.fiber?.dispose());
+	constructor(private readonly owner: Context) {
+		super(owner, 'mcp');
+		owner.effect(() => () => this.disconnect());
 	}
 
-	/** Disposes the current server tree and mounts a fresh one from settings. */
-	async reload(): Promise<void> {
-		const previous = this.fiber;
-		this.fiber = undefined;
+	private async disconnect(): Promise<void> {
+		this.lifetime.abort();
+		const entries = [...this.state.values()];
+		this.state.clear();
 		this.connecting = undefined;
-		await previous?.dispose();
-		for (const entry of this.state.values()) {
+		for (const entry of entries) {
 			entry.connection?.close();
 		}
-		this.state.clear();
-		this.pending.clear();
-		this.fiber = await this.ctx.plugin(mcpServers, { owner: this });
+		await Promise.all(entries.map(({ toolsFiber }) => toolsFiber?.dispose()));
 	}
 
-	/** Connects scheduled servers. Activation only records them; the first turn or call pays the spawn. */
-	async ensure(): Promise<void> {
-		if (this.connecting) {
-			return this.connecting;
-		}
-		if (!this.pending.size) {
+	/** Record configuration at startup. Only the first actual turn starts server processes. */
+	async reload(): Promise<void> {
+		const closing = this.disconnect();
+		const lifetime = this.lifetime = new AbortController();
+		await closing;
+		if (lifetime.signal.aborted) {
 			return;
 		}
-		const batch = [...this.pending.entries()];
-		this.pending.clear();
-		this.connecting = Promise.all(batch.map(([name, settings]) => this.connect(name, settings))).then(() => undefined);
-		try {
-			await this.connecting;
-		} finally {
-			this.connecting = undefined;
+		for (const [name, settings] of Object.entries(this.ctx.settings.get().mcpServers)) {
+			if (settings.enabled !== false) {
+				this.state.set(name, { settings, tools: 0 });
+			}
 		}
 	}
 
-	/** @internal */
-	schedule(name: string, settings: McpServerSettings): void {
-		this.expect(name, settings);
-		this.pending.set(name, settings);
+	ensure(): Promise<void> {
+		const { signal } = this.lifetime;
+		return this.connecting ??= Promise.all(
+			[...this.state].map(([name, entry]) => this.connect(name, entry, signal)),
+		).then(() => undefined);
 	}
 
 	status(): McpStatus[] {
@@ -347,63 +376,47 @@ export class Mcp extends Service {
 		return entry.connection.callTool(tool, args);
 	}
 
-	/** @internal called by the mounted server plugins */
-	expect(name: string, settings: McpServerSettings): void {
-		this.state.set(name, { settings, tools: 0 });
-	}
-
-	/** @internal */
-	attach(name: string, connection: McpConnection, tools: number): void {
-		const entry = this.state.get(name);
-		if (entry) {
-			entry.connection = connection;
-			entry.tools = tools;
-		}
-		this.ctx.emit('tools/changed');
-	}
-
-	/** @internal */
-	fail(name: string, message: string): void {
-		const entry = this.state.get(name) ?? { settings: {}, tools: 0 };
-		entry.error = message;
-		this.state.set(name, entry);
-		this.ctx.emit('tools/changed');
-	}
-
-	private async connect(name: string, settings: McpServerSettings): Promise<void> {
+	private async connect(name: string, entry: ServerState, signal: AbortSignal): Promise<void> {
+		const { settings } = entry;
 		try {
-			const connection = await McpConnection.connect(settings, this.ctx.settings.workspace());
-			const tools = await connection.listTools();
-			this.attach(name, connection, tools.length);
-			const excluded = new Set(settings.exclude ?? []);
-			for (const tool of tools) {
-				if (excluded.has(tool.name)) {
-					continue;
-				}
-				this.ctx.tools.register(mcpToolSpec(name, settings, connection, tool));
+			const connection = await McpConnection.connect(settings, this.ctx.settings.workspace(), signal);
+			if (signal.aborted) {
+				connection.close();
+				return;
 			}
-			this.ctx.log.message(`mcp ${name}: ${tools.length} tools`);
+			entry.connection = connection;
+			const tools = await connection.listTools();
+			signal.throwIfAborted();
+			const excluded = new Set(settings.exclude ?? []);
+			const specs = tools.filter(tool => !excluded.has(tool.name)).map(tool => mcpToolSpec(name, settings, connection, tool));
+			const fiber = this.owner.plugin(registerTools, specs);
+			entry.toolsFiber = fiber;
+			await fiber;
+			if (!signal.aborted) {
+				entry.tools = specs.length;
+				this.ctx.log.message(`mcp ${name}: ${specs.length} tools`);
+			}
 		} catch (error) {
-			const message = describe(error);
-			this.fail(name, message);
-			this.ctx.log.message(`mcp ${name} failed: ${message}`);
+			entry.connection?.close();
+			if (!signal.aborted) {
+				entry.error = describe(error);
+				this.ctx.log.message(`mcp ${name} failed: ${entry.error}`);
+			}
+		}
+		if (!signal.aborted) {
+			this.ctx.emit('tools/changed');
 		}
 	}
 }
 
 export const mcpPlugin = Mcp;
 
-function mcpServers(ctx: Context, config: { owner: Mcp }): void {
-	const servers = ctx.settings.get().mcpServers;
-	for (const [name, settings] of Object.entries(servers)) {
-		if (settings.enabled === false) {
-			continue;
-		}
-		config.owner.schedule(name, settings);
+function registerTools(ctx: Context, specs: ToolSpec[]): void {
+	for (const spec of specs) {
+		ctx.tools.register(spec);
 	}
 }
-mcpServers.inject = ['settings'];
-
+registerTools.inject = ['tools'];
 
 function mcpToolSpec(server: string, settings: McpServerSettings, connection: McpConnection, tool: McpToolInfo): ToolSpec {
 	const override = settings.overrides?.[tool.name];

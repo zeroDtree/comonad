@@ -117,9 +117,7 @@ export function reactions(ctx: Context): void {
 		return () => subscription.dispose();
 	});
 
-	// Initial load, and the one-time removal of snapshot repositories from the previous design.
-	void ctx.catalog.reload().catch((error) => ctx.log.message(`reactions: catalog reload failed: ${error}`));
-	void ctx.mcp.reload().catch((error) => ctx.log.message(`reactions: mcp reload failed: ${error}`));
+	ctx.effect(() => () => clearTimeout(timer));
 	// The journal is its own row: purge what an older design left behind, and nothing when it is off.
 	void ctx
 		.get('checkpoints')

@@ -247,7 +247,7 @@ export function chatPanel(ctx: Context): void {
 	// The chat's webview asset registry: plugins add scripts/styles to the document through it. It is
 	// mounted here because the chat panel is its only consumer, and its lifetime is the chat's.
 	ctx.plugin(ChatWebviewAssets);
-	const extensionUri = ctx.host.extensionUri as vscode.Uri;
+	const extensionUri = vscode.Uri.file(ctx.host.resourceRoot!);
 	/** Composer picks are a chat choice: they belong to the active Session, not a settings file. */
 	const sessionTarget = (): Session => ctx.sessions.active() ?? ctx.sessions.ensureActive(ctx.agent.policyFor());
 	const saveSessionSettings = (patch: Record<string, unknown>): void => {

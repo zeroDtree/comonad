@@ -109,6 +109,8 @@ export default defineConfig({
 		`--user-data-dir=${userData}`,
 		`--extensions-dir=${extensions}`,
 		'--disable-gpu',
+		'--disable-backgrounding-occluded-windows',
+		'--disable-renderer-backgrounding',
 		'--use-mock-keychain',
 		'--disable-workspace-trust',
 		'--skip-welcome',

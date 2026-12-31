@@ -4,7 +4,6 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Service, type Context, type Fiber, type Plugin } from 'cordis';
-import type * as vscode from 'vscode';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { writeModuleShims } from './plugin-modules';
 
@@ -305,16 +304,20 @@ export class Plugins extends Service {
 		// An installed plugin is loaded from the library, where `cordis` and `vscode` are the files
 		// Comonad lends it: they are written before any row loads, so a row of yours can require them.
 		try {
-			writeModuleShims(this.library);
+			writeModuleShims(this.library, ctx.host.pluginModules);
 		} catch (error) {
 			ctx.log.message(`plugins: could not write the modules a plugin requires: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		ctx.effect(() => () => this.unmount());
 	}
 
+	private get pluginRoot(): string {
+		return this.ctx.host.pluginRoot ?? join(this.ctx.host.home(), '.comonad');
+	}
+
 	/** The library a plugin of yours is installed in: what `install` fills, and where the shims sit. */
 	get library(): string {
-		return join(this.ctx.host.home(), '.comonad', 'plugins');
+		return join(this.pluginRoot, 'plugins');
 	}
 
 	/**
@@ -324,8 +327,7 @@ export class Plugins extends Service {
 	 * modules a plugin requires resolve.
 	 */
 	bundled(): { id: string; label: string; dir: string; default: boolean }[] {
-		const extension = this.ctx.host.extensionUri as vscode.Uri | undefined;
-		const folder = extension ? join(extension.fsPath, 'packages') : '';
+		const folder = this.ctx.host.bundledPluginsPath;
 		if (!folder || !existsSync(folder)) {
 			return [];
 		}
@@ -339,16 +341,16 @@ export class Plugins extends Service {
 				const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as {
 					name?: string;
 					displayName?: string;
-					comonad?: { plugin?: boolean; label?: string; bundledDefault?: boolean };
+					comonad?: { plugin?: boolean; label?: string; bundledDefault?: boolean; requires?: string[] };
 				};
-				if (!manifest.comonad?.plugin) {
+				if (!manifest.comonad?.plugin || manifest.name !== entry.name) {
 					continue;
 				}
 				found.push({
-					id: manifest.name ?? entry.name,
+					id: manifest.name,
 					label: manifest.comonad.label ?? manifest.displayName ?? entry.name,
 					dir,
-					default: manifest.comonad.bundledDefault === true,
+					default: manifest.comonad.bundledDefault === true && !this.missingCapability(manifest.comonad.requires),
 				});
 			} catch {
 				// A folder without a readable manifest is not a plugin source, and saying so once per
@@ -603,7 +605,7 @@ export class Plugins extends Service {
 
 	/** The user's `cordis.yml`: shared by every workspace, and read even where the project is not. */
 	get userFile(): string {
-		return join(this.ctx.host.home(), '.comonad', 'cordis.yml');
+		return join(this.pluginRoot, 'cordis.yml');
 	}
 
 	/**
@@ -1025,12 +1027,20 @@ export class Plugins extends Service {
 		return file.startsWith(home + sep) ? `~${sep}${file.slice(home.length + 1)}` : file;
 	}
 
+	private missingCapability(required: string[] = []): string | undefined {
+		const capabilities = this.ctx.host.pluginCapabilities ?? [];
+		return required.find((capability) => !capabilities.includes(capability) && !this.ctx.get(capability));
+	}
+
 	private async load(row: ResolvedRow): Promise<Plugin> {
 		const builtin = this.config.plugins[row.name ?? row.id];
 		if (builtin) {
 			return builtin;
 		}
 		const name = row.name ?? row.id;
+		if (name.startsWith('ui-') || name === 'localCatalog' || name === 'reactions') {
+			throw new Error(`${name} needs an editor host`);
+		}
 		if (!name) {
 			throw new Error('a row with no name, and no built-in plugin of that id, has nothing to load');
 		}
@@ -1042,6 +1052,14 @@ export class Plugins extends Service {
 		const file = resolve(row.nameDir || this.ctx.host.home(), expandHome(name));
 		if (!existsSync(file)) {
 			throw new Error(`no plugin at ${file}`);
+		}
+		const manifestFile = join(dirname(dirname(file)), 'package.json');
+		if (basename(dirname(file)) === 'dist' && existsSync(manifestFile)) {
+			const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+			const missing = this.missingCapability(manifest.comonad?.requires);
+			if (missing) {
+				throw new Error(`${row.id} requires the ${missing} host capability`);
+			}
 		}
 		return pickDefault((await import(pathToFileURL(file).href)) as { default?: Plugin });
 	}

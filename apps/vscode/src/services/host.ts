@@ -22,8 +22,13 @@ export interface HostStorage {
 
 export interface Host {
 	readonly storage: HostStorage;
-	/** `vscode.Uri` of the extension root; typed opaquely to keep this module vscode-free. */
-	readonly extensionUri: unknown;
+	/** Optional host assets, bundled plugin sources and host-owned writable plugin state. */
+	readonly resourceRoot?: string;
+	readonly bundledPluginsPath?: string;
+	readonly pluginRoot?: string;
+	readonly pluginModules?: Readonly<Record<string, object>>;
+	readonly pluginCapabilities?: readonly string[];
+	readonly recoverSessions?: boolean;
 	home(): string;
 	workspace(): string;
 	trusted(): boolean;

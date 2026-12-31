@@ -775,7 +775,7 @@ class FileReviewProvider implements vscode.CustomTextEditorProvider {
 }
 
 export function fileReviewEditor(ctx: Context): void {
-	const extensionUri = ctx.host.extensionUri as vscode.Uri | undefined;
+	const extensionUri = ctx.host.resourceRoot ? vscode.Uri.file(ctx.host.resourceRoot) : undefined;
 	if (!extensionUri) {
 		return;
 	}

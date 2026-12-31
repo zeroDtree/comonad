@@ -93,7 +93,7 @@ export function reviewDocument(webview: vscode.Webview, extensionUri: vscode.Uri
 }
 
 export function reviewPanel(ctx: Context): void {
-	const extensionUri = ctx.host.extensionUri as vscode.Uri | undefined;
+	const extensionUri = ctx.host.resourceRoot ? vscode.Uri.file(ctx.host.resourceRoot) : undefined;
 	let panel: vscode.WebviewPanel | null = null;
 	/** The file the reader last chose; kept across a close so reopening returns to it. */
 	let selectedPath: string | null = null;

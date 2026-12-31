@@ -15,6 +15,6 @@
       "comonad-plugin-pdf/*": ["../../plugins/pdf/src/*"]
     }
   },
-  "include": ["src", "../../plugins/math/src", "../../plugins/pdf/src"],
+  "include": ["src", "node-tests", "../../plugins/math/src", "../../plugins/pdf/src"],
   "exclude": ["src/webview", "../../plugins/math/src/webview.ts", "../../plugins/math/src/copy.ts", "../../plugins/math/src/format.ts"]
 }

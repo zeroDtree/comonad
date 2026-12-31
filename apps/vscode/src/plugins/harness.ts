@@ -187,7 +187,9 @@ function installResolver(note: (message: string) => void): HarnessCompatState['l
  * table, so harness names resolve the way they would with Comonad out of the picture.
  */
 export function harnessCompat(ctx: Context, config: { shimDirectory?: string } = {}): HarnessCompatState {
-	const directory = config.shimDirectory ?? join(ctx.host.home(), '.comonad', 'shims');
+	const directory = ctx.host.pluginRoot
+		? join(ctx.host.pluginRoot, 'shims')
+		: config.shimDirectory ?? join(ctx.host.home(), '.comonad', 'shims');
 	mkdirSync(directory, { recursive: true });
 	const note = (message: string): void => ctx.log.message(message);
 	(globalThis as Record<symbol, unknown>)[BRIDGE] = bindings();

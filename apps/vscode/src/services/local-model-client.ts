@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import * as vscode from 'vscode';
-import { Service, type Context } from 'cordis';
-import { ModelError, type ChatRequest, type ChatResult, type InvocationContext, type RuntimeStreamEvent } from '@comonad/model';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Context } from 'cordis';
+import { ModelError, parseModelRef, type ChatRequest, type ChatResult, type InvocationContext, type UsageRecord } from '@comonad/model';
+import type { CompleteCall, QuietCall } from '@comonad/model-host';
 import {
 	PROTOCOL_LIMITS,
 	PROTOCOL_VERSION,
 	RpcRemoteError,
+	hasCapability,
+	type HelloResult,
 	type ModelCatalogResult,
+	type ModelChunkParams,
 	type ModelCompleteParams,
 	type ModelCompleteQuietParams,
 	type ModelContextWire,
+	type ModelNextParams,
 	type ModelNextResult,
+	type ModelOpenResult,
 	type ModelStartParams,
-	type RpcRequest,
+	type ModelStartResult,
 	type RpcResponse,
 } from '@comonad/protocol';
+import { HostTransportMissingError, type HostTransport } from '../contracts/host-transport';
+import { ModelBridgePausedError, cancellation, sendRpc, waitForSignal } from './model-bridge-rpc';
+
+export { ModelBridgePausedError };
 
 export type LocalModelState = 'idle' | 'connecting' | 'ready' | 'degraded' | 'incompatible' | 'missing';
 
@@ -23,53 +33,78 @@ export interface LocalModelStatus {
 	state: LocalModelState;
 	localVersion?: string;
 	error?: string;
-	/** When a request last reached the local host; the UI shows it as "last ok". */
 	lastOkAt?: number;
-	/** How many times the lease had to be re-established after the first hello. */
 	reconnects: number;
 }
 
-/** A lease is refreshed by every request; this much idleness earns a ping before a call. */
+export interface ModelBridgeOptions {
+	/** Extra time to restore a previously established connection before pausing a turn. */
+	reconnectWaitMs?: number;
+	/** An explicit runtime provider, eligible only if the bridge never dispatched the request. */
+	fallbackModel?: string;
+}
+
 const LEASE_GUARD_MS = 20_000;
 const PING_TIMEOUT_MS = 8_000;
 
-/**
- * RPC client for the local model host. It knows model refs and stream events,
- * never provider URLs or credentials.
- */
-export class LocalModelClient extends Service {
-	static inject = ['host', 'log'];
+/** Older v3 hosts return text alone. Newer hosts can include usage for each attempt. */
+type CompletionResult = { text: string; usage?: UsageRecord[] };
+type ModelCalls = {
+	'model.catalog': [{ refresh?: boolean }, ModelCatalogResult];
+	'model.open': [Record<string, never>, ModelOpenResult];
+	'model.chunk': [ModelChunkParams, { ok: true }];
+	'model.start': [ModelStartParams, ModelStartResult];
+	'model.next': [ModelNextParams, ModelNextResult];
+	'model.complete': [ModelCompleteParams, CompletionResult];
+	'model.completeQuiet': [ModelCompleteQuietParams, CompletionResult];
+};
 
+function contextOf({ conversationId, turnId, requestId, attributes }: InvocationContext): ModelContextWire {
+	return { conversationId, turnId, requestId, ...(attributes ? { attributes } : {}) };
+}
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/** One model RPC lease. Provider URLs and credentials stay with the host that owns the model. */
+export class ModelBridgeClient {
+	readonly hostId: string;
+	readonly fallbackModel?: string;
 	private readonly connectionId = randomUUID();
+	private readonly shutdown = new AbortController();
+	private readonly running = new Set<string>();
+	private readonly stopWatching?: () => void;
+	private readonly reconnectWaitMs: number;
 	private state: LocalModelState = 'idle';
-	private localVersion: string | undefined;
-	private lastError: string | undefined;
-	private pending: Promise<boolean> | undefined;
-	private reconnectInFlight: Promise<boolean> | undefined;
-	private lastRequestAt = 0;
-	private lastOkAt: number | undefined;
-	private hellos = 0;
+	private negotiated?: HelloResult;
+	private lastError?: string;
+	private lastOkAt?: number;
 	private reconnects = 0;
-	private closed = false;
+	private pending?: Promise<boolean>;
+	private closing?: Promise<void>;
 
-	constructor(ctx: Context) {
-		super(ctx, 'localModelClient');
-		// A laptop that slept or an SSH window that lost its host comes back focused: the next
-		// request must not be the first thing that discovers the lease is gone.
-		this.ctx.effect(() => {
-			const focusListener = vscode.window.onDidChangeWindowState((event) => {
-				if (event.focused) {
-					void this.check().catch(() => undefined);
-				}
-			});
-			if (ctx.host.remoteName() || (ctx.host.extensionUri && vscode.extensions.getExtension('zeroDtree.comonad-local'))) {
-				void this.ensureReady().catch(() => undefined);
+	constructor(
+		private readonly transport?: HostTransport,
+		options: ModelBridgeOptions = {},
+		private readonly log?: (message: string) => void,
+	) {
+		this.hostId = transport?.hostId.trim() ?? 'local';
+		if (!this.hostId || this.hostId === 'runtime') {
+			throw new Error('Model transport requires a nonempty hostId other than "runtime"');
+		}
+		this.reconnectWaitMs = options.reconnectWaitMs ?? 2_000;
+		if (!Number.isSafeInteger(this.reconnectWaitMs) || this.reconnectWaitMs < 0 || this.reconnectWaitMs > PROTOCOL_LIMITS.maxRequestMs) {
+			throw new Error('Invalid model bridge reconnectWaitMs');
+		}
+		if (transport && options.fallbackModel) {
+			const ref = parseModelRef(options.fallbackModel);
+			if (!ref.providerId || ref.scope === 'local') {
+				throw new Error('Model bridge fallback must name a runtime provider');
 			}
-			return () => {
-				focusListener.dispose();
-				void this.dispose();
-			};
-		}, 'localModelClient');
+			this.fallbackModel = options.fallbackModel.trim().replace(/^remote\//, '');
+		}
+		this.stopWatching = transport?.onWake?.(() => void this.check());
 	}
 
 	get active(): boolean {
@@ -79,351 +114,366 @@ export class LocalModelClient extends Service {
 	status(): LocalModelStatus {
 		return {
 			state: this.state,
-			...(this.localVersion ? { localVersion: this.localVersion } : {}),
+			...(this.negotiated ? { localVersion: this.negotiated.localVersion } : {}),
 			...(this.lastError ? { error: this.lastError } : {}),
 			...(this.lastOkAt ? { lastOkAt: this.lastOkAt } : {}),
 			reconnects: this.reconnects,
 		};
 	}
 
-	/** Liveness check for the UI: cheap when the lease is fresh, a re-hello when it is not. */
-	async check(): Promise<boolean> {
-		if (!(await this.ensureReady())) {
-			return false;
-		}
-		return this.ensureLease();
+	ensureReady(): Promise<boolean> {
+		return this.check();
 	}
 
-	async ensureReady(): Promise<boolean> {
-		if (!this.ctx.host.remoteName() && !(this.ctx.host.extensionUri && vscode.extensions.getExtension('zeroDtree.comonad-local'))) {
-			this.state = 'idle';
-			return false;
-		}
-		if (this.reconnectInFlight) {
-			return this.reconnectInFlight;
-		}
-		if (this.state === 'ready') {
-			return true;
+	/** Concurrent calls, including wake notifications, share one lease probe or handshake. */
+	check(): Promise<boolean> {
+		return this.connect(false);
+	}
+
+	reconnect(): Promise<boolean> {
+		return this.connect(true);
+	}
+
+	private connect(force: boolean): Promise<boolean> {
+		if (this.shutdown.signal.aborted || !this.transport) {
+			return Promise.resolve(false);
 		}
 		if (this.pending) {
 			return this.pending;
 		}
-		this.state = 'connecting';
-		this.pending = this.hello().finally(() => {
+		try {
+			if (this.transport.available?.() === false) {
+				this.state = this.negotiated ? 'degraded' : 'idle';
+				return Promise.resolve(false);
+			}
+		} catch (error) {
+			this.disconnected(error);
+			return Promise.resolve(false);
+		}
+		if (!force && this.active && Date.now() - (this.lastOkAt ?? 0) < LEASE_GUARD_MS) {
+			return Promise.resolve(true);
+		}
+		this.pending = this.hello(this.transport, !force && this.active).finally(() => {
 			this.pending = undefined;
 		});
 		return this.pending;
 	}
 
-	async catalog(options: { refresh?: boolean } = {}): Promise<ModelCatalogResult> {
-		return this.call<ModelCatalogResult>('model.catalog', options, 60_000);
+	private async hello(transport: HostTransport, probe: boolean): Promise<boolean> {
+		const signal = this.shutdown.signal;
+		if (probe) {
+			try {
+				const response = await sendRpc(transport, this.connectionId, 'bridge.ping', undefined, { signal, timeoutMs: PING_TIMEOUT_MS });
+				if (response.ok) {
+					this.lastOkAt = Date.now();
+					return true;
+				}
+			} catch {
+				// A cold lease can expire while the machine sleeps. Try one new hello.
+			}
+		}
+		if (signal.aborted) {
+			return false;
+		}
+		const restore = Boolean(this.negotiated) || this.state === 'degraded';
+		this.state = 'connecting';
+		try {
+			const params = transport.hello?.() ?? { clientVersion: '0.0.0' };
+			const response = await sendRpc(transport, this.connectionId, 'bridge.hello', params, { signal, restore });
+			if (signal.aborted) {
+				return false;
+			}
+			if (!response.ok) {
+				throw new ModelError(response.error.code === 'protocol_mismatch' ? 'protocol' : 'transport', response.error.message);
+			}
+			const result = response.result as HelloResult;
+			if (result?.protocol !== PROTOCOL_VERSION || result.connectionId !== this.connectionId
+				|| !Number.isSafeInteger(result.maxBodyBytes) || result.maxBodyBytes <= 0
+				|| !Number.isSafeInteger(result.waitMs) || result.waitMs <= 0
+				|| !Array.isArray(result.capabilities) || !hasCapability(result, 'model.v1')) {
+				throw new ModelError('protocol', `Model host must support protocol ${PROTOCOL_VERSION} and model.v1`);
+			}
+			if (this.negotiated) {
+				this.reconnects += 1;
+			}
+			this.negotiated = result;
+			this.lastOkAt = Date.now();
+			this.state = 'ready';
+			this.lastError = undefined;
+			this.log?.(`Model host ${this.hostId} connected (${result.localVersion}, reconnects ${this.reconnects})`);
+			return true;
+		} catch (error) {
+			this.disconnected(error);
+			return false;
+		}
 	}
 
-	async chat(request: ChatRequest): Promise<ChatResult> {
-		if (!(await this.ensureReady())) {
-			throw new ModelError('transport', 'Comonad Local is not available');
+	private disconnected(error: unknown): void {
+		if (this.shutdown.signal.aborted) {
+			return;
 		}
-		const context: ModelContextWire = {
-			conversationId: request.ctx.conversationId,
-			turnId: request.ctx.turnId,
-			requestId: request.ctx.requestId,
-			...(request.ctx.attributes ? { attributes: request.ctx.attributes } : {}),
-		};
-		const start = {
+		this.state = error instanceof HostTransportMissingError ? 'missing'
+			: error instanceof ModelError && error.code === 'protocol' ? 'incompatible' : 'degraded';
+		this.lastError = messageOf(error);
+	}
+
+	/** Retry only discovery. Once an RPC may have run, a caller must explicitly resume. */
+	private async ready(method: keyof ModelCalls, signal: AbortSignal): Promise<void> {
+		if (signal.aborted) {
+			throw cancellation(signal);
+		}
+		let ready = await waitForSignal(this.check(), signal);
+		if (!ready && this.negotiated && this.state === 'degraded' && this.reconnectWaitMs && method !== 'model.catalog') {
+			const deadline = AbortSignal.timeout(this.reconnectWaitMs);
+			const waiting = AbortSignal.any([signal, deadline]);
+			try {
+				while (!ready && this.state === 'degraded') {
+					await delay(200, undefined, { signal: waiting });
+					ready = await waitForSignal(this.check(), waiting);
+				}
+			} catch (error) {
+				if (!waiting.aborted) {
+					throw error;
+				}
+			}
+		}
+		if (signal.aborted) {
+			throw cancellation(signal);
+		}
+		const outcome = method === 'model.next' ? 'unknown' : 'not-sent';
+		if (!ready || !this.negotiated) {
+			throw new ModelBridgePausedError(outcome, this.lastError ?? 'Local model host is not available',
+				this.state === 'incompatible' ? 'protocol' : 'transport');
+		}
+		const capability = method === 'model.catalog' ? 'model.v1'
+			: method === 'model.complete' || method === 'model.completeQuiet' ? 'model.complete' : 'model.streaming';
+		if (!hasCapability(this.negotiated, capability)) {
+			throw new ModelBridgePausedError(outcome, `Model host does not support ${capability}`, 'protocol');
+		}
+	}
+
+	async catalog(options: { refresh?: boolean } = {}): Promise<ModelCatalogResult> {
+		const result = await this.call('model.catalog', options, this.shutdown.signal, 60_000);
+		if (!Array.isArray(result?.choices) || !result.profiles || typeof result.profiles !== 'object') {
+			throw new ModelError('protocol', 'Invalid model catalog');
+		}
+		return result;
+	}
+
+	/** A per-message timeout alone cannot bound a host that keeps returning empty batches. */
+	private async request<T>(ctx: InvocationContext, run: (signal: AbortSignal) => Promise<T>, timeoutMs?: number): Promise<T> {
+		const timeout = Math.min(timeoutMs ?? PROTOCOL_LIMITS.maxRequestMs, PROTOCOL_LIMITS.maxRequestMs);
+		if (!Number.isFinite(timeout) || timeout < 0) {
+			throw new ModelError('invalid_request', 'Invalid model deadline');
+		}
+		const deadline = new AbortController();
+		const timer = setTimeout(() => {
+			const error = new ModelBridgePausedError('unknown', 'Model request timed out', 'timeout');
+			this.disconnected(error);
+			deadline.abort(error);
+		}, timeout);
+		try {
+			return await run(AbortSignal.any([ctx.signal, this.shutdown.signal, deadline.signal]));
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+
+	chat(request: ChatRequest): Promise<ChatResult> {
+		return this.request(request.ctx, (signal) => this.stream(request, signal));
+	}
+
+	private async stream(request: ChatRequest, signal: AbortSignal): Promise<ChatResult> {
+		await this.ready('model.start', signal);
+		const context = contextOf(request.ctx);
+		let start: ModelStartParams = {
 			model: request.model,
 			messages: request.messages,
 			tools: request.tools,
 			options: request.options,
 			context,
-		} satisfies ModelStartParams;
-		const payload = JSON.stringify(start);
-		let streamId: string;
-		if (Buffer.byteLength(payload, 'utf8') > PROTOCOL_LIMITS.maxChunkBytes) {
-			const opened = await this.call<{ bufferId: string }>('model.open', {});
-			const chunks = splitUtf8(payload, PROTOCOL_LIMITS.maxChunkBytes);
-			await mapPool(chunks.length, 4, (index) => this.call('model.chunk', { bufferId: opened.bufferId, index, data: chunks[index] }));
-			streamId = (await this.call<{ streamId: string }>('model.start', {
-				model: request.model,
-				messages: [],
-				tools: [],
-				context,
-				bufferId: opened.bufferId,
-			})).streamId;
-		} else {
-			streamId = (await this.call<{ streamId: string }>('model.start', start)).streamId;
-		}
-		const abort = (): void => {
-			void this.call('model.cancel', { streamId }).catch(() => undefined);
 		};
-		if (request.ctx.signal.aborted) {
-			abort();
-		} else {
-			request.ctx.signal.addEventListener('abort', abort, { once: true });
+		const payload = JSON.stringify(start);
+		const bytes = Buffer.byteLength(payload);
+		if (bytes > Math.min(this.negotiated!.maxBodyBytes, PROTOCOL_LIMITS.maxBodyBytes)) {
+			throw new ModelError('invalid_request', 'Model request exceeds the payload limit');
 		}
+		if (bytes > PROTOCOL_LIMITS.maxChunkBytes) {
+			const opened = await this.call('model.open', {}, signal);
+			if (typeof opened?.bufferId !== 'string' || !opened.bufferId) {
+				throw new ModelBridgePausedError('not-sent', 'Model host did not return a buffer id', 'protocol');
+			}
+			const { bufferId } = opened;
+			const chunks = splitUtf8(payload, PROTOCOL_LIMITS.maxChunkBytes);
+			const upload = new AbortController();
+			const uploading = AbortSignal.any([signal, upload.signal]);
+			try {
+				await mapPool(chunks.length, 4, (index) => this.call('model.chunk', { bufferId, index, data: chunks[index] }, uploading));
+			} finally {
+				upload.abort();
+			}
+			start = { model: request.model, messages: [], tools: [], context, bufferId };
+		}
+		const opened = await this.call('model.start', start, signal);
+		if (typeof opened?.streamId !== 'string' || !opened.streamId) {
+			throw new ModelBridgePausedError('unknown', 'Model host did not return a stream id', 'protocol');
+		}
+		const { streamId } = opened;
+		this.running.add(streamId);
 		try {
 			for (;;) {
-				const next = await this.call<ModelNextResult>(
-					'model.next',
-					{ streamId, waitMs: PROTOCOL_LIMITS.waitMs },
-					PROTOCOL_LIMITS.waitMs + 9_000,
-				);
+				const waitMs = Math.min(this.negotiated!.waitMs, PROTOCOL_LIMITS.waitMs);
+				const next = await this.call('model.next', { streamId, waitMs }, signal, waitMs + 9_000);
+				if (!Array.isArray(next?.events) || typeof next.done !== 'boolean') {
+					throw new ModelBridgePausedError('unknown', 'Invalid model stream batch', 'protocol');
+				}
 				for (const event of next.events) {
-					request.onEvent?.(event as RuntimeStreamEvent);
+					if (signal.aborted) {
+						throw cancellation(signal);
+					}
+					request.onEvent?.(event);
+				}
+				if (signal.aborted) {
+					throw cancellation(signal);
 				}
 				if (next.error) {
-					throw new ModelError('transport', next.error.message, { retryable: next.error.retryable });
+					throw new ModelBridgePausedError('unknown', next.error.message);
 				}
 				if (next.done) {
-					if (next.result) {
-						return next.result;
+					if (!next.result) {
+						throw new ModelBridgePausedError('unknown', 'Model stream ended without a result', 'protocol');
 					}
-					throw new ModelError('transport', 'local model stream ended without a result');
+					this.running.delete(streamId);
+					return next.result;
 				}
 			}
-		} catch (error) {
-			// connection_closed is retried by `call` itself; a stream that vanished means the local
-			// extension host restarted, which only a fresh turn can recover from.
-			if (error instanceof RpcRemoteError && /unknown model stream/i.test(error.message)) {
-				throw new ModelError('transport', 'Comonad Local restarted and the stream was lost — retry this turn.', { retryable: true });
-			}
-			throw error;
 		} finally {
-			request.ctx.signal.removeEventListener('abort', abort);
+			if (this.running.delete(streamId)) {
+				void this.cancel(streamId);
+			}
 		}
 	}
 
-	async complete(params: Omit<ModelCompleteParams, 'requestId' | 'context'> & { ctx: InvocationContext }): Promise<string> {
-		return this.completeCall('model.complete', params);
+	complete(call: CompleteCall): Promise<string> {
+		return this.completeCall('model.complete', call);
 	}
 
-	async completeQuiet(params: Omit<ModelCompleteQuietParams, 'requestId' | 'context'> & { ctx: InvocationContext }): Promise<string> {
-		return this.completeCall('model.completeQuiet', params);
+	completeQuiet(call: QuietCall): Promise<string> {
+		return this.completeCall('model.completeQuiet', call);
 	}
 
-	async dispose(): Promise<void> {
-		if (this.closed) {
+	private async completeCall(method: 'model.complete' | 'model.completeQuiet', call: CompleteCall | QuietCall): Promise<string> {
+		const { ctx, onUsage, model, system, prompt, options, timeoutMs, rejectReasoningOnly } = call;
+		const requestId = ctx.requestId || randomUUID();
+		const context = { ...contextOf(ctx), requestId };
+		const params = {
+			model, system, prompt, options, timeoutMs, rejectReasoningOnly, context, requestId,
+			...('maxTokens' in call ? { maxTokens: call.maxTokens, thinkingMaxTokens: call.thinkingMaxTokens } : {}),
+		};
+		try {
+			const result = await this.request(ctx, (signal) => this.call(method, params, signal, PROTOCOL_LIMITS.maxRequestMs), timeoutMs);
+			this.running.delete(requestId);
+			if (typeof result?.text !== 'string' || (result.usage !== undefined && !Array.isArray(result.usage))) {
+				throw new ModelBridgePausedError('unknown', 'Invalid completion result', 'protocol');
+			}
+			for (const usage of result.usage ?? []) {
+				onUsage?.(usage);
+			}
+			return result.text;
+		} finally {
+			if (this.running.delete(requestId)) {
+				void this.cancel(requestId);
+			}
+		}
+	}
+
+	private async call<M extends keyof ModelCalls>(
+		method: M, params: ModelCalls[M][0], signal: AbortSignal, timeoutMs?: number,
+	): Promise<ModelCalls[M][1]> {
+		const outcome = method === 'model.start' || method === 'model.next' || method === 'model.complete' || method === 'model.completeQuiet'
+			? 'unknown' : 'not-sent';
+		for (let attempt = 0; ; attempt += 1) {
+			await this.ready(method, signal);
+			if ('requestId' in params) {
+				if (Buffer.byteLength(JSON.stringify(params)) > Math.min(this.negotiated!.maxBodyBytes, PROTOCOL_LIMITS.maxBodyBytes)) {
+					throw new ModelError('invalid_request', 'Model request exceeds the payload limit');
+				}
+				this.running.add(params.requestId);
+			}
+			let response: RpcResponse;
+			try {
+				response = await sendRpc(this.transport!, this.connectionId, method, params, {
+					signal,
+					timeoutMs,
+					onLateStart: method === 'model.start' ? (id) => {
+						if (!this.shutdown.signal.aborted) {
+							void this.cancel(id);
+						}
+					} : undefined,
+				});
+			} catch (error) {
+				if (signal.aborted) {
+					throw cancellation(signal);
+				}
+				this.disconnected(error);
+				const code = error instanceof ModelError && (error.code === 'timeout' || error.code === 'protocol') ? error.code : 'transport';
+				const notSent = method !== 'model.next' && error instanceof HostTransportMissingError;
+				throw new ModelBridgePausedError(notSent ? 'not-sent' : outcome, messageOf(error), code);
+			}
+			if (response.ok) {
+				this.lastOkAt = Date.now();
+				return response.result as ModelCalls[M][1];
+			}
+			const { code, message, retryable } = response.error;
+			if (code === 'connection_closed') {
+				// v3 rejects a missing lease before dispatch. This is the only safe replay.
+				this.disconnected(new Error(message));
+				if (!attempt) {
+					continue;
+				}
+				throw new ModelBridgePausedError(method === 'model.next' ? 'unknown' : 'not-sent', message);
+			}
+			if (code === 'aborted') {
+				throw new ModelError('aborted', message);
+			}
+			if (code === 'timeout' || code === 'transport' || code === 'internal' || (method === 'model.next' && /unknown model stream/i.test(message))) {
+				throw new ModelBridgePausedError(outcome, message, code === 'timeout' ? 'timeout' : 'transport');
+			}
+			throw new RpcRemoteError(code, message, retryable);
+		}
+	}
+
+	/** Cleanup must never wait for a reconnect, create a new lease, or mask a caller's error. */
+	private async cleanup(method: 'model.cancel' | 'bridge.close', params?: unknown): Promise<void> {
+		if (!this.transport) {
 			return;
 		}
-		this.closed = true;
-		if (this.active) {
-			try {
-				await this.raw({
-					protocol: PROTOCOL_VERSION,
-					connectionId: this.connectionId,
-					requestId: randomUUID(),
-					method: 'bridge.close',
-				});
-			} catch {
-				// The local extension may already be gone.
-			}
+		try {
+			await sendRpc(this.transport, this.connectionId, method, params, { timeoutMs: 1_000 });
+		} catch {
+			// A disconnected host reclaims this lease itself.
 		}
+	}
+
+	private cancel(streamId: string): Promise<void> {
+		return this.cleanup('model.cancel', { streamId });
+	}
+
+	dispose(): Promise<void> {
+		return this.closing ??= this.close();
+	}
+
+	private async close(): Promise<void> {
+		this.stopWatching?.();
+		this.shutdown.abort();
 		this.state = 'idle';
-	}
-
-	private async hello(): Promise<boolean> {
-		try {
-			const response = await this.raw({
-				protocol: PROTOCOL_VERSION,
-				connectionId: this.connectionId,
-				requestId: randomUUID(),
-				method: 'bridge.hello',
-				params: {
-					clientVersion: String(vscode.extensions.getExtension('zeroDtree.comonad')?.packageJSON?.version ?? '0.0.0'),
-					workspace: vscode.workspace.workspaceFolders?.[0]?.uri.toString(),
-				},
-			});
-			if (!response.ok) {
-				this.state = response.error.code === 'protocol_mismatch' ? 'incompatible' : 'degraded';
-				this.lastError = response.error.message;
-				return false;
-			}
-			const result = response.result as { protocol?: number; localVersion?: string };
-			if (result.protocol !== PROTOCOL_VERSION) {
-				this.state = 'incompatible';
-				this.lastError = `local protocol ${String(result.protocol)} does not match ${PROTOCOL_VERSION}`;
-				return false;
-			}
-			const now = Date.now();
-			this.state = 'ready';
-			this.localVersion = result.localVersion;
-			this.lastError = undefined;
-			this.lastRequestAt = now;
-			this.lastOkAt = now;
-			this.hellos += 1;
-			if (this.hellos === 1) {
-				this.ctx.log.message(`local model host connected: ${result.localVersion ?? 'unknown version'}`);
-			} else {
-				this.reconnects += 1;
-				this.ctx.log.message(`local model host reconnected: ${result.localVersion ?? 'unknown version'} (${this.reconnects})`);
-			}
-			return true;
-		} catch (error) {
-			const message = error instanceof Error ? error.message : String(error);
-			this.state = /comonad\.local\.rpc.*not found|command .*not found/i.test(message) ? 'missing' : 'degraded';
-			this.lastError = message;
-			return false;
+		const running = [...this.running];
+		this.running.clear();
+		await Promise.all(running.map((id) => this.cancel(id)));
+		if (this.negotiated) {
+			await this.cleanup('bridge.close');
 		}
-	}
-
-	/**
-	 * The local server forgets a lease after 45 s of idleness. Any call made on a cold lease first
-	 * pings it; a rejected ping re-hellos, so the caller sees a working connection, not a stale id.
-	 */
-	private async ensureLease(): Promise<boolean> {
-		if (this.state !== 'ready') {
-			return false;
-		}
-		if (Date.now() - this.lastRequestAt < LEASE_GUARD_MS) {
-			return true;
-		}
-		if (await this.ping()) {
-			return true;
-		}
-		return this.reconnect();
-	}
-
-	private async ping(): Promise<boolean> {
-		try {
-			const response = await this.raw({
-				protocol: PROTOCOL_VERSION,
-				connectionId: this.connectionId,
-				requestId: randomUUID(),
-				method: 'bridge.ping',
-			}, PING_TIMEOUT_MS);
-			if (response.ok) {
-				this.lastRequestAt = Date.now();
-				this.lastOkAt = this.lastRequestAt;
-				return true;
-			}
-			this.lastError = response.error.message;
-		} catch (error) {
-			this.lastError = error instanceof Error ? error.message : String(error);
-		}
-		return false;
-	}
-
-	/** Re-hello on the same connection id. Concurrent callers share one attempt. */
-	async reconnect(): Promise<boolean> {
-		if (this.reconnectInFlight) {
-			return this.reconnectInFlight;
-		}
-		this.reconnectInFlight = (async () => {
-			this.state = 'connecting';
-			this.pending = undefined;
-			const ok = await this.hello();
-			const after = this.state as LocalModelState;
-			if (!ok && after !== 'missing' && after !== 'incompatible') {
-				this.state = 'degraded';
-				this.ctx.log.message(`local model host unavailable: ${this.lastError ?? 'unknown error'}`);
-			}
-			return ok;
-		})().finally(() => {
-			this.reconnectInFlight = undefined;
-		});
-		return this.reconnectInFlight;
-	}
-
-	private wireContext(ctx: InvocationContext): ModelContextWire {
-		return {
-			conversationId: ctx.conversationId,
-			turnId: ctx.turnId,
-			requestId: ctx.requestId,
-			...(ctx.attributes ? { attributes: ctx.attributes } : {}),
-		};
-	}
-
-	private async completeCall(
-		method: 'model.complete' | 'model.completeQuiet',
-		params: Omit<ModelCompleteParams, 'requestId' | 'context'> & { ctx: InvocationContext } & Partial<Pick<ModelCompleteQuietParams, 'maxTokens' | 'thinkingMaxTokens'>>,
-	): Promise<string> {
-		const requestId = params.ctx.requestId || randomUUID();
-		const abort = (): void => {
-			void this.call('model.cancel', { streamId: requestId }).catch(() => undefined);
-		};
-		if (params.ctx.signal.aborted) {
-			abort();
-			throw new ModelError('aborted', 'local completion was cancelled');
-		}
-		params.ctx.signal.addEventListener('abort', abort, { once: true });
-		try {
-			const { ctx, ...rest } = params;
-			const result = await this.call<{ text: string }>(
-				method,
-				{ ...rest, requestId, context: this.wireContext(ctx) },
-				PROTOCOL_LIMITS.maxRequestMs,
-			);
-			return result.text;
-		} catch (error) {
-			if (params.ctx.signal.aborted) {
-				throw new ModelError('aborted', 'local completion was cancelled');
-			}
-			throw error;
-		} finally {
-			params.ctx.signal.removeEventListener('abort', abort);
-		}
-	}
-
-	private async call<T>(method: RpcRequest['method'], params?: unknown, timeoutMs = 5_000): Promise<T> {
-		if (!(await this.ensureReady())) {
-			throw new ModelError('transport', this.lastError || 'Comonad Local is not available');
-		}
-		if (!(await this.ensureLease())) {
-			throw new ModelError('transport', this.lastError || 'Comonad Local is not available');
-		}
-		let response = await this.send(method, params, timeoutMs);
-		// A forgotten lease is harmless to retry: the server refused the request before running it.
-		// Timeouts are never retried — a completion may have run and charging twice is worse.
-		if (!response.ok && response.error.code === 'connection_closed') {
-			if (await this.reconnect()) {
-				response = await this.send(method, params, timeoutMs);
-			}
-		}
-		if (!response.ok) {
-			throw new RpcRemoteError(response.error.code, response.error.message, response.error.retryable);
-		}
-		this.lastRequestAt = Date.now();
-		this.lastOkAt = this.lastRequestAt;
-		return response.result as T;
-	}
-
-	private send(method: RpcRequest['method'], params: unknown, timeoutMs: number): Promise<RpcResponse> {
-		return this.raw({
-			protocol: PROTOCOL_VERSION,
-			connectionId: this.connectionId,
-			requestId: randomUUID(),
-			method,
-			params,
-		}, timeoutMs);
-	}
-
-	private async raw(request: RpcRequest, timeoutMs = 5_000): Promise<RpcResponse> {
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		try {
-			const response = await Promise.race([
-				this.invoke(request),
-				new Promise<never>((_, reject) => {
-					timer = setTimeout(() => reject(new Error('Comonad Local did not answer')), timeoutMs);
-				}),
-			]);
-			if (!response || typeof response !== 'object') {
-				throw new Error('Comonad Local returned an empty RPC response');
-			}
-			return response;
-		} catch (error) {
-			if (error instanceof RpcRemoteError) {
-				throw error;
-			}
-			throw new ModelError('transport', error instanceof Error ? error.message : String(error));
-		} finally {
-			if (timer) {
-				clearTimeout(timer);
-			}
-		}
-	}
-
-	/** The one place the bridge crosses into another extension host; tests replace it. */
-	private async invoke(request: RpcRequest): Promise<RpcResponse> {
-		return vscode.commands.executeCommand<RpcResponse>('comonad.local.rpc', request);
+		await this.transport?.dispose?.();
 	}
 }
 
@@ -459,8 +509,18 @@ async function mapPool(count: number, limit: number, worker: (index: number) => 
 
 declare module 'cordis' {
 	interface Context {
-		localModelClient: LocalModelClient;
+		localModelClient: ModelBridgeClient;
 	}
 }
 
-export const localModelClientPlugin = LocalModelClient;
+export function createModelBridgePlugin(transport?: HostTransport, options?: ModelBridgeOptions) {
+	function localModelClient(ctx: Context): void {
+		const client = new ModelBridgeClient(transport, options, (line) => ctx.log.message(line));
+		ctx.provide('localModelClient', client);
+		ctx.effect(() => () => client.dispose());
+	}
+	localModelClient.inject = ['log'];
+	return localModelClient;
+}
+
+export const localModelClientPlugin = createModelBridgePlugin();

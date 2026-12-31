@@ -7,6 +7,7 @@
 	"main": "./dist/index.js",
 	"comonad": {
 		"plugin": true,
+		"requires": ["references"],
 		"label": "PDF documents"
 	},
 	"files": [

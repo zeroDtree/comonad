@@ -7,6 +7,7 @@
 	"main": "./dist/index.js",
 	"comonad": {
 		"plugin": true,
+		"requires": ["chatWebview"],
 		"label": "Markdown math (KaTeX)",
 		"bundledDefault": true,
 		"assets": ["resources/math.css", "resources/fonts/KaTeX_Main-Regular.woff2"],
