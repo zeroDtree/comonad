@@ -35,25 +35,23 @@ code --install-extension zeroDtree.comonad-extension-pack
 文件工具留下的改动可以在输入框上方点 **Review** 查看，按需选择 **Keep** 或 **Undo**。
 Shell 命令造成的改动请另用版本控制工具检查。
 
-## 从当前源码运行 CLI
+## 安装 CLI
 
-下文介绍当前源码中的 CLI、ACP 和编辑器功能，商店版的功能可能不同。
-[GitHub Releases](https://github.com/zeroDtree/comonad/releases) 中 v1.3.1 及更早版本只提供编辑器扩展，CLI 需从源码构建。
-在仓库根目录使用 Node.js 24 和 pnpm 11.9.0 构建安装包。
-
-```sh
-pnpm install --frozen-lockfile
-pnpm release:local
-```
-
-在 macOS 或 Linux 上，把 CLI 装到自己的用户目录。
+在 macOS 或 Linux 上准备好 Node.js 24。从同一个 [GitHub 发布版本](https://github.com/zeroDtree/comonad/releases/latest) 下载 `comonad-cli-1.3.1.tgz` 和 `SHA256SUMS`，放入空目录。
+进入该目录，校验安装包并将 CLI 装到自己的用户目录。
 
 ```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-1.3.1.tgz
+pkg=comonad-cli-1.3.1.tgz
+grep -F "  $pkg" SHA256SUMS | shasum -a 256 -c - &&
+  npm install --global --prefix "$HOME/.local" --ignore-scripts "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"
-comonad --help
+comonad --version
 ```
 
+如需从源码构建，在仓库根目录用 pnpm 11.9.0 依次运行 `pnpm install --frozen-lockfile` 和 `pnpm release:local`。
+然后进入 `dist/release/` 运行上面的安装命令。
+
+切换到要使用的项目目录。
 以下示例假设已有兼容 OpenAI Chat Completions 的服务。
 请替换地址和模型名，通过环境变量 `LOCAL_MODEL_KEY` 提供密钥。
 请使用未占用的服务商 ID。第一条命令会替换同名用户配置，并选中该模型。
@@ -71,7 +69,7 @@ CLI 默认不信任新工作区，`run` 默认只读。
 <details>
 <summary>安装同一次构建的 VS Code 扩展</summary>
 
-用同一批生成的两个 VSIX 覆盖安装。
+在仓库根目录运行以下命令，安装同一次本地构建生成的两个 VSIX。
 重新加载窗口前，请保存草稿并等待当前任务结束。
 
 ```sh

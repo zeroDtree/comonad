@@ -154,11 +154,34 @@ See [migration and recovery](/architecture/migration) for state backups and roll
 
 ## <span id="releasing">Prepare a version</span>
 
-Use `pnpm version:bump patch --dry-run` on a clean local `main` branch.
-The actual command updates both extensions, the extension pack, the CLI, the root package, versioned install examples and the changelog.
-It commits locally unless passed `--no-commit`.
-The manual archive workflow runs the checks and uploads build artifacts.
-Signing, tagging and publishing the packages are separate owner operations.
+Write the user-facing notes under the leading `Unreleased` heading in `CHANGELOG.md` and commit them.
+Preview the change on a clean `main` branch. This example prepares a minor release.
+
+```sh
+pnpm version:bump minor --dry-run
+pnpm version:bump minor
+git show --stat HEAD
+git push origin main
+```
+
+The script updates five manifests and the install examples, moves pending notes into the version entry and commits locally.
+An empty section falls back to commit subjects. Use `--notes` to supply separate notes and keep pending changes, or `--no-commit` to review the files before committing.
+On a `release: x.y.z` commit, CI also checks session rollback and mixed extension versions.
+Running [Publish Comonad](https://github.com/zeroDtree/comonad/actions/workflows/publish.yml) manually rehearses the checks and uploads only the `comonad-archives` artifact.
+
+**Pushing the tag below publishes a public release.** Check the version and wait for CI to pass on the release commit, then run these commands on that commit.
+
+```sh
+tag="v$(node -p "require('./package.json').version")"
+git tag -a "$tag" -m "$tag"
+git push origin "refs/tags/$tag"
+```
+
+The workflow rebuilds and tests the packages, then verifies the tag, manifests, checksums and release notes.
+It uses Marketplace Trusted Publishing to upload both extensions followed by the pack.
+GitHub Releases receives those same VSIX files, the CLI tarball and `SHA256SUMS`.
+The publishing policy binds `zeroDtree/comonad`, `publish.yml` and the `marketplace` environment.
+If an upload fails, rerun the failed jobs in the same run to reuse the tested files. The Marketplace client skips versions already uploaded.
 
 ## <span id="documents">Documentation</span>
 

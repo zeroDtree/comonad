@@ -28,7 +28,7 @@ What it does:
   1. checks that the local branch is clean
   2. bumps the root package, both extensions, the CLI and the extension pack
   3. syncs versioned archive names in the installation guides
-  4. prepends a CHANGELOG.md section
+  4. promotes Unreleased in CHANGELOG.md, falling back to commit subjects if empty
   5. commits "release: x.y.z"
 
 This command is local only. Run pnpm release:local to build archives.
@@ -36,7 +36,7 @@ This command is local only. Run pnpm release:local to build archives.
 Options:
   -y, --yes          do not ask for confirmation
       --dry-run      print the plan and exit; change nothing
-      --notes TEXT   changelog bullets (default: commit subjects since the last tag)
+      --notes TEXT   use these notes for this version and leave Unreleased pending
       --no-changelog do not edit CHANGELOG.md
       --no-commit    write the files but do not commit
       --branch NAME  release branch (default: main)
@@ -44,7 +44,7 @@ Options:
 
 Examples:
   scripts/bump-version.sh patch --dry-run
-  scripts/bump-version.sh minor --notes "Add the new tool; fix the parser" --yes
+  scripts/bump-version.sh minor --notes "Add the new tool and fix the parser" --yes
 
 Requires git and node.
 EOF
@@ -136,17 +136,12 @@ TAG="v$NEW_VERSION"
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 	die "tag $TAG already exists"
 fi
-LAST_TAG="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
-if [ -n "$NOTES" ]; then
-	RELEASE_NOTES="$NOTES"
-elif [ -n "$LAST_TAG" ]; then
-	[ "$(git rev-list --count "$LAST_TAG"..HEAD)" -gt 0 ] || \
-		die "no commits since $LAST_TAG; pass --notes to prepare a metadata-only release"
-	RELEASE_NOTES="$(git log --no-merges --max-count=50 --pretty='- %s' "$LAST_TAG"..HEAD)"
-else
-	RELEASE_NOTES="$(git log --no-merges --max-count=20 --pretty='- %s' HEAD)"
+RELEASE_NOTES="(skipped)"
+if [ "$NO_CHANGELOG" != 1 ]; then
+	[ -f CHANGELOG.md ] || die "CHANGELOG.md not found"
+	CHANGELOG=(node scripts/changelog.mjs prepare "$NEW_VERSION" --notes="$NOTES")
+	RELEASE_NOTES="$("${CHANGELOG[@]}")"
 fi
-[ -n "$RELEASE_NOTES" ] || RELEASE_NOTES="- Maintenance release."
 
 cat <<EOF
 
@@ -181,33 +176,8 @@ info "Bumping $OLD_VERSION -> $NEW_VERSION"
 node scripts/sync-vsix-version.mjs --set "$NEW_VERSION"
 
 if [ "$NO_CHANGELOG" != 1 ]; then
-	[ -f CHANGELOG.md ] || die "CHANGELOG.md not found"
 	info "Updating CHANGELOG.md"
-	NEW_VERSION="$NEW_VERSION" RELEASE_DATE="$(date -u +%F)" RELEASE_NOTES="$RELEASE_NOTES" node <<'NODE'
-const fs = require("fs");
-const version = process.env.NEW_VERSION;
-const date = process.env.RELEASE_DATE;
-const notes = (process.env.RELEASE_NOTES || "").trim();
-
-const text = fs.readFileSync("CHANGELOG.md", "utf8");
-const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-if (new RegExp(`^## \\[${escaped}\\]`, "m").test(text)) {
-	console.error(`CHANGELOG.md already has a ${version} section`);
-	process.exit(1);
-}
-
-const lines = text.split("\n");
-const index = lines.findIndex(line => line.startsWith("## ["));
-const section = [`## [${version}] — ${date}`, "", ...notes.split("\n"), ""];
-if (index === -1) {
-	while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-	lines.push("", ...section);
-} else {
-	const lead = index > 0 && lines[index - 1].trim() !== "" ? [""] : [];
-	lines.splice(index, 0, ...lead, ...section);
-}
-fs.writeFileSync("CHANGELOG.md", `${lines.join("\n").replace(/\n+$/, "")}\n`);
-NODE
+	"${CHANGELOG[@]}" --write
 fi
 
 node scripts/sync-vsix-version.mjs --check

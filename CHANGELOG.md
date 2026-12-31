@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-These changes describe the current source tree.
-The versioned sections below record earlier releases.
+Install the [VS Code extension pack](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack)
+or download the CLI archive and `SHA256SUMS` from the assets below.
+See the [CLI setup guide](https://blog.zerodtree.com/comonad/guide/cli.html) or [中文指南](https://blog.zerodtree.com/comonad/zh/guide/cli.html).
 
 ### Added
 

@@ -4,23 +4,30 @@ Use `run` for one prompt, `chat` for an interactive session or [ACP](../architec
 The CLI shares the agent, tools and journal implementation with VS Code.
 The two applications keep separate histories and plugin copies.
 
-## Install a local build
+## Install the CLI {#install-a-local-build}
 
 Use Node.js 22.16 or later in the 22.x line, or Node.js 24 or newer, with `node:sqlite` enabled for session writes.
-To [build from source](/development#package-and-verify), use Node.js 24 and pnpm 11.9.0 in the repository root.
-Run `pnpm install --frozen-lockfile` followed by `pnpm release:local`.
+Starting with v1.4.0, [GitHub Releases](https://github.com/zeroDtree/comonad/releases/latest) includes a CLI archive.
+Download the file named `comonad-cli-<version>.tgz` and `SHA256SUMS` from the same release into an empty directory.
 
-On macOS or Linux, install the archive into a user-owned prefix.
-If you already have the tarball, replace the path below.
-npm retrieves two tokenizer dependencies.
+On macOS or Linux, run the following commands in that directory.
+The first command checks the archive against the release checksum. npm then installs the CLI and its two tokenizer dependencies.
 
 ```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-*.tgz
+grep '  comonad-cli-' SHA256SUMS | shasum -a 256 -c - &&
+  npm install --global --prefix "$HOME/.local" --ignore-scripts ./comonad-cli-*.tgz
 export PATH="$HOME/.local/bin:$PATH"
 comonad --version
 comonad --help
 comonad-ssh --help
 ```
+
+On Linux you can replace `shasum -a 256 -c -` with `sha256sum --check -`.
+If verification fails, download both files again and check that they belong to the same release.
+
+To [build from source](/development#package-and-verify), use Node.js 24 and pnpm 11.9.0 in the repository root.
+Run `pnpm install --frozen-lockfile` followed by `pnpm release:local`.
+Then run the installation commands above in `dist/release/`.
 
 Open a small project and run `comonad config show`.
 Check `workspace`, `trusted` and `settings` before making changes.

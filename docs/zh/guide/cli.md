@@ -4,23 +4,29 @@
 CLI 与 VS Code 共用 Agent、工具和文件变更记录的实现。
 两个应用各自保存会话和插件副本。
 
-## 安装本地构建
+## 安装 CLI {#安装本地构建}
 
 CLI 支持 Node.js 22.16 及以上的 22.x 版本或 Node.js 24 及以上版本，写入会话需要 `node:sqlite`。
-如需[从源码构建](/zh/development#打包与验证)，请在仓库根目录使用 Node.js 24 和 pnpm 11.9.0。
-依次执行 `pnpm install --frozen-lockfile` 和 `pnpm release:local`。
+从 v1.4.0 起，[GitHub Releases](https://github.com/zeroDtree/comonad/releases/latest) 提供 CLI 安装包。
+下载同一版本的 `comonad-cli-<版本号>.tgz` 和 `SHA256SUMS`，放入空目录。
 
-在 macOS 或 Linux 上，把安装包放到当前用户的安装目录下。
-如果已经有安装包，替换下面命令里的路径即可。
-npm 会下载两个分词器依赖。
+在 macOS 或 Linux 上，进入该目录运行以下命令。
+校验通过后，npm 会安装 CLI 并下载两个分词器依赖。
 
 ```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-*.tgz
+grep '  comonad-cli-' SHA256SUMS | shasum -a 256 -c - &&
+  npm install --global --prefix "$HOME/.local" --ignore-scripts ./comonad-cli-*.tgz
 export PATH="$HOME/.local/bin:$PATH"
 comonad --version
 comonad --help
 comonad-ssh --help
 ```
+
+Linux 上可将 `shasum -a 256 -c -` 换成 `sha256sum --check -`。
+如校验失败，请重新下载两个文件，并确认它们来自同一版本。
+
+如需[从源码构建](/zh/development#打包与验证)，请在仓库根目录使用 Node.js 24 和 pnpm 11.9.0。
+依次执行 `pnpm install --frozen-lockfile` 和 `pnpm release:local`，再进入 `dist/release/` 运行上面的安装命令。
 
 进入一个小型项目，执行 `comonad config show`。
 修改前先确认 `workspace`、`trusted` 和 `settings`。

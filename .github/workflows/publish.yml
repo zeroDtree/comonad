@@ -1,13 +1,89 @@
-name: Build and verify local archives
+name: Publish Comonad
 
 on:
+  push:
+    tags: ['v*']
+  # Manual runs exercise the entire build and upgrade matrix without publishing.
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   package:
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
     uses: ./.github/workflows/ci.yml
     with:
       archives: true
+
+  marketplace:
+    needs: package
+    if: github.repository == 'zeroDtree/comonad' && github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the release commit is on main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$GITHUB_REF_NAME^{commit}")"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install the locked Marketplace client
+        run: pnpm --filter comonad-monorepo install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comonad-archives
+          path: dist/release
+      - name: Publish the tested extensions and then the pack
+        run: |
+          node scripts/check-release.mjs "$GITHUB_REF_NAME"
+          version="${GITHUB_REF_NAME#v}"
+          pnpm exec vsce publish --oidc --skip-duplicate --packagePath \
+            "dist/release/comonad-$version.vsix" \
+            "dist/release/comonad-local-$version.vsix" \
+            dist/release/comonad-extension-pack.vsix
+
+  github-release:
+    needs: marketplace
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comonad-archives
+          path: dist/release
+      - name: Verify the same archives and prepare the release notes
+        run: |
+          node scripts/check-release.mjs "$GITHUB_REF_NAME"
+          node scripts/changelog.mjs extract "${GITHUB_REF_NAME#v}" \
+            --base-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/" > "$RUNNER_TEMP/release.md"
+      - name: Attach the VSIX files, CLI and checksums to the existing tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release.md" dist/release/*

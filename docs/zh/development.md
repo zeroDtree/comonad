@@ -151,11 +151,32 @@ POSIX 的终端测试依赖 Python 3。
 
 ## <span id="发布">准备版本</span>
 
-在干净的本地 `main` 分支上执行 `pnpm version:bump patch --dry-run` 可预览变更。
-正式命令会同步双扩展、扩展包、CLI、根包、安装示例和更新日志。
-默认创建本地提交，可用 `--no-commit` 跳过提交。
-手动构建工作流会执行验证并上传构建产物。
-安装包的签名、打标签和发布由仓库所有者另行处理。
+在 `CHANGELOG.md` 开头的 `Unreleased` 里写好面向用户的变更说明，提交后在干净的 `main` 分支上预览。本例升级次版本。
+
+```sh
+pnpm version:bump minor --dry-run
+pnpm version:bump minor
+git show --stat HEAD
+git push origin main
+```
+
+脚本同步五份清单和安装示例，将 `Unreleased` 转成本版记录并创建本地提交。该节为空时会使用提交标题。
+用 `--notes` 单独指定本版说明可保留待发布内容，`--no-commit` 方便提交前检查。
+推送 `release: x.y.z` 提交后，CI 还会验证会话回退和新旧扩展混装。
+也可以手动运行 [Publish Comonad](https://github.com/zeroDtree/comonad/actions/workflows/publish.yml) 演练。手动运行只会上传供下载的 `comonad-archives`。
+
+**下面的标签推送会公开发布。** 确认上述提交通过 CI 且版本无误后，在该提交执行以下命令。
+
+```sh
+tag="v$(node -p "require('./package.json').version")"
+git tag -a "$tag" -m "$tag"
+git push origin "refs/tags/$tag"
+```
+
+工作流再次构建并测试，核对标签、安装包、校验值和版本说明。
+它通过 Marketplace 可信发布依次上传两个扩展和扩展包，再把同一批 VSIX、CLI 压缩包和 `SHA256SUMS` 附到 GitHub Release。
+发布策略绑定 `zeroDtree/comonad`、`publish.yml` 和 `marketplace` 环境。
+上传中断时，在原运行中重试失败的任务，复用同一批安装包。Marketplace 客户端会跳过已上传的同版本扩展。
 
 ## <span id="文档">文档站</span>
 

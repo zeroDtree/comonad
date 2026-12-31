@@ -35,26 +35,23 @@ When a rule is available, preview it before remembering it for this chat.
 Use **Review** above the composer to inspect file-tool changes and **Keep** or **Undo** to resolve them.
 Check shell edits separately with your version control system.
 
-## Run the CLI from this checkout
+## Install the CLI
 
-The CLI, ACP adapter and newer editor features described here come from this source tree.
-A Marketplace installation can differ.
-The VSIX files for v1.3.1 and earlier on [GitHub Releases](https://github.com/zeroDtree/comonad/releases) predate the CLI.
-Use Node.js 24 and pnpm 11.9.0 to build from the repository root.
+Use Node.js 24 on macOS or Linux. Download `comonad-cli-1.3.1.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/zeroDtree/comonad/releases/latest) into an empty directory.
+Run these commands there to verify the archive and install it under your home directory.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm release:local
-```
-
-On macOS or Linux, install the CLI under your home directory.
-
-```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-1.3.1.tgz
+pkg=comonad-cli-1.3.1.tgz
+grep -F "  $pkg" SHA256SUMS | shasum -a 256 -c - &&
+  npm install --global --prefix "$HOME/.local" --ignore-scripts "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"
-comonad --help
+comonad --version
 ```
 
+To build from source, run `pnpm install --frozen-lockfile` and `pnpm release:local` at the repository root with pnpm 11.9.0.
+Then run the installation commands above in `dist/release/`.
+
+Change to your project directory.
 For an existing OpenAI Chat Completions server, replace the URL and model below.
 Supply the key through `LOCAL_MODEL_KEY`.
 Choose an unused provider ID. The first command replaces a matching user entry and selects its model.
@@ -73,7 +70,7 @@ New workspaces start untrusted and `run` defaults to read-only access.
 <details>
 <summary>Install the matching VS Code build</summary>
 
-Use both files from the same build.
+From the repository root, install both VSIX files from the same local build.
 Save drafts and finish running turns before reloading the window.
 
 ```sh

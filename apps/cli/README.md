@@ -4,19 +4,24 @@ Run a prompt in a script, chat in a terminal or connect an editor over ACP v1.
 The CLI shares its agent and file tools with Comonad for VS Code.
 Terminal and ACP sessions use the same history, separate from VS Code.
 
-## Install the local package
+## Install the CLI
 
 Use Node.js 22.16 or later in the 22.x line, or Node.js 24 or newer, with `node:sqlite` enabled.
-To build from a checkout, run `pnpm install --frozen-lockfile` and `pnpm release:local` with Node.js 24 and pnpm 11.9.0.
-On macOS or Linux, install the resulting archive into a user-owned prefix.
+Download `comonad-cli-1.3.1.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/zeroDtree/comonad/releases/latest) into an empty directory.
+On macOS or Linux, run the following commands in that directory.
 
 ```sh
-npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-1.3.1.tgz
+pkg=comonad-cli-1.3.1.tgz
+grep -F "  $pkg" SHA256SUMS | shasum -a 256 -c - &&
+  npm install --global --prefix "$HOME/.local" --ignore-scripts "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"
 comonad --version
 comonad --help
 comonad-ssh --help
 ```
+
+To build from source, run `pnpm install --frozen-lockfile` and `pnpm release:local` at the repository root with Node.js 24 and pnpm 11.9.0.
+Then run the installation commands above in `dist/release/`.
 
 ## Run a first turn
 

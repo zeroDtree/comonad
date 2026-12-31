@@ -18,6 +18,10 @@ jobs:
     name: Check, test and install
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      # Rehearse upgrades on the version commit before the maintainer tags it.
+      CHECK_UPGRADES: >-
+        ${{ inputs.archives || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: ')) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,6 +74,15 @@ jobs:
           (cd dist/release && sha256sum --check SHA256SUMS)
           git diff --exit-code
 
+      - name: Check release contents and tag
+        if: env.CHECK_UPGRADES == 'true'
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            node scripts/check-release.mjs "$GITHUB_REF_NAME"
+          else
+            node scripts/check-release.mjs
+          fi
+
       - name: Test installed CLI, standard ACP client and OpenSSH
         run: pnpm test:installed-cli --ssh
 
@@ -77,7 +90,7 @@ jobs:
         run: xvfb-run -a pnpm test:installed-vsix
 
       - name: Check out the isolated M0 baseline
-        if: inputs.archives
+        if: env.CHECK_UPGRADES == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -85,7 +98,7 @@ jobs:
           path: .migration/work/m0
 
       - name: Check session rollback and mixed-version upgrades
-        if: inputs.archives
+        if: env.CHECK_UPGRADES == 'true'
         run: |
           (
             cd .migration/work/m0
@@ -109,6 +122,7 @@ jobs:
         with:
           name: comonad-archives
           path: dist/release
+          overwrite: true
           if-no-files-found: error
 
   docs:
