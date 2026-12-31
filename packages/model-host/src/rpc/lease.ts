@@ -21,7 +21,7 @@ export class Lease {
 	private readonly requests = new Map<string, AbortController>();
 	private readonly cancelled = new Map<string, number>();
 	readonly streams = new Map<string, ModelStream>();
-	private readonly dispatched = new Set<string>();
+	private readonly dispatched = new Map<string, number>();
 	lastSeen = Date.now();
 	inFlight = 0;
 	buffered = 0;
@@ -32,15 +32,22 @@ export class Lease {
 		return this.streams.size + this.requests.size;
 	}
 
-	/** Never dispatch the same inference envelope twice, even after a lost response. */
+	/** Retain replay protection through the maximum request lifetime, even after a lost response. */
 	reserve(requestId: string): void {
+		const now = Date.now();
+		for (const [id, time] of this.dispatched) {
+			if (now - time <= limits.maxRequestMs) {
+				break;
+			}
+			this.dispatched.delete(id);
+		}
 		if (this.dispatched.has(requestId)) {
 			throw new RpcFault('invalid_request', 'duplicate model request');
 		}
 		if (this.dispatched.size >= 4096) {
-			throw new RpcFault('request_limit', 'model request limit reached, reopen the connection');
+			throw new RpcFault('request_limit', 'model request rate limit reached');
 		}
-		this.dispatched.add(requestId);
+		this.dispatched.set(requestId, now);
 	}
 
 	open(): { bufferId: string } {
@@ -123,6 +130,7 @@ export class Lease {
 			throw error;
 		} finally {
 			stream.polling = false;
+			stream.lastSeen = Date.now();
 		}
 	}
 
@@ -157,13 +165,16 @@ export class Lease {
 			Math.min(timeoutMs ?? limits.maxRequestMs, limits.maxRequestMs));
 		timeout.unref();
 		// Even if a transport ignores cancellation, never leave its caller waiting on a closed socket.
+		let abort: () => void;
 		const aborted = new Promise<never>((_, reject) => {
-			signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+			abort = () => reject(signal.reason);
+			signal.addEventListener('abort', abort, { once: true });
 		});
 		try {
 			return await Promise.race([task(signal), aborted]);
 		} finally {
 			clearTimeout(timeout);
+			signal.removeEventListener('abort', abort!);
 			this.requests.delete(id);
 		}
 	}

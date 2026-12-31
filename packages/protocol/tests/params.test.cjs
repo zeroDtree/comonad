@@ -29,7 +29,7 @@ test('v3 accepts legacy empty params, explicit inline messages and chunk referen
 });
 
 test('malformed operation ids, poll limits and upload indexes fail before execution', () => {
-	for (const id of [null, undefined, [], 1, 'a\nb', 'x'.repeat(257), '']) {
+	for (const id of [null, undefined, [], 1, 'a\nb', 'x'.repeat(257), '', '   ']) {
 		assert.equal(valid('model.cancel', { streamId: id }), false);
 		assert.equal(valid('model.start', { ...start, context: { ...context, requestId: id } }), false);
 	}
@@ -46,7 +46,9 @@ test('malformed operation ids, poll limits and upload indexes fail before execut
 });
 
 test('remote input cannot inject transport options, arbitrary URLs or invalid model data', () => {
+	assert.equal(isRpcRequest({ protocol: 3, method: 'model.start', connectionId: 'c', requestId: 'r', params: start, headers: {} }), false);
 	for (const invalid of [
+		{ model: 'a\nb' },
 		{ baseURL: 'https://example.test' },
 		{ options: { headers: { Authorization: 'private' } } },
 		{ context: { ...context, signal: {} } },

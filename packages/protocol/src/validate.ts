@@ -21,11 +21,16 @@ export function isRpcMethod(value: unknown): value is RpcMethod {
 }
 
 export function isRpcId(value: unknown): value is string {
-	return typeof value === 'string' && value.length > 0 && value.length <= 256 && !/\p{C}/u.test(value);
+	return typeof value === 'string' && value.length <= 256 && !!value.trim() && !/\p{C}/u.test(value);
 }
 
 export function isRpcRequest(value: unknown): value is RpcRequest {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
+		return false;
+	}
+	const fields = ['protocol', 'method', 'params', 'requestId', 'connectionId'];
+	if (Object.keys(value).some((field) => !fields.includes(field)) ||
+		(Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)) {
 		return false;
 	}
 	const candidate = value as Partial<RpcRequest>;

@@ -106,7 +106,11 @@ export class RpcServer implements RpcChannel {
 			const call = requestOf(value);
 			request = call;
 			const id = call.connectionId;
-			const lease = this.connections.get(id);
+			let lease = this.connections.get(id);
+			if (lease && this.expired(lease)) {
+				this.close(id);
+				lease = undefined;
+			}
 			if (this.closed || peer?.closed || (peer?.id && peer.id !== id) || (lease && lease.peer !== peer)) {
 				throw new RpcFault('connection_closed', 'connection is not open');
 			}
@@ -115,8 +119,7 @@ export class RpcServer implements RpcChannel {
 			}
 			// Only a refusal before dispatch may be returned as connection_closed: a client
 			// may re-hello and safely retry it. A later disconnect aborts the request instead.
-			if (!lease || this.expired(lease)) {
-				this.close(id);
+			if (!lease) {
 				throw new RpcFault('connection_closed', 'connection is not open');
 			}
 			lease.inFlight++;
@@ -135,7 +138,7 @@ export class RpcServer implements RpcChannel {
 	}
 
 	private hello(id: string, lease?: Lease, peer?: Peer): HelloResult {
-		if (lease && !this.expired(lease)) {
+		if (lease) {
 			lease.lastSeen = Date.now();
 		} else {
 			this.cleanup();
@@ -222,7 +225,7 @@ export class RpcServer implements RpcChannel {
 				system: params.system,
 				prompt: params.prompt,
 				options: params.options,
-				timeoutMs: params.timeoutMs,
+				timeoutMs: Math.min(params.timeoutMs ?? limits.maxRequestMs, limits.maxRequestMs),
 				rejectReasoningOnly: params.rejectReasoningOnly,
 				ctx: { ...params.context, signal },
 				onUsage: (record: UsageRecord) => usage.push(record),

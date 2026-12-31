@@ -340,3 +340,39 @@ test('malformed requests, logs and provider errors never expose sensitive data',
 	];
 	assert.ok(!JSON.stringify({ responses, logs }).includes(secret));
 });
+
+test('an expired lease can be reopened on another socket before the next timer tick', async (t) => {
+	let now = 0;
+	t.mock.method(Date, 'now', () => now);
+	const server = serverFor(t, { chat: held }, { connectionTtlMs: 1_000 });
+	const old = await connect(server, 'a');
+	const stream = await ok(old.rpc('model.start', start));
+	now = 1100;
+	const current = await connect(server, 'a');
+	await failure(current.rpc('model.next', stream), 'invalid_request');
+	await failure(old.rpc('bridge.ping'), 'connection_closed');
+	old.channel.dispose();
+	await ok(current.rpc('bridge.ping'));
+});
+
+test('batch byte limits also cover JSON framing at the exact boundary', async (t) => {
+	const first = { type: 'text', text: '' };
+	const size = Buffer.byteLength(JSON.stringify(first));
+	const text = 'x'.repeat(limits.maxBatchBytes - size);
+	const server = serverFor(t, { async chat({ onEvent }) {
+		onEvent({ type: 'text', text });
+		return success;
+	} });
+	const { rpc } = await connect(server, 'a');
+	const stream = await ok(rpc('model.start', start));
+	let actual = '';
+	for (;;) {
+		const batch = await ok(rpc('model.next', stream));
+		assert.ok(Buffer.byteLength(JSON.stringify(batch.events)) <= limits.maxBatchBytes);
+		actual += batch.events.map((event) => event.text).join('');
+		if (batch.done) {
+			break;
+		}
+	}
+	assert.equal(actual, text);
+});

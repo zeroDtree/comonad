@@ -58,7 +58,7 @@ export class ModelStream {
 			this.stop(new RpcFault('stream_limit_exceeded', 'stream exceeds the payload limit'));
 			return;
 		}
-		if (bytes > limits.maxBatchBytes && (event.type === 'text' || event.type === 'reasoning')) {
+		if (bytes + 2 > limits.maxBatchBytes && (event.type === 'text' || event.type === 'reasoning')) {
 			// A single provider delta can span batches. Split only additive text, preserving Unicode.
 			const slice = Math.floor(limits.maxBatchBytes / 8);
 			for (let i = 0; i < event.text.length && !this.error;) {
@@ -71,7 +71,7 @@ export class ModelStream {
 			}
 			return;
 		}
-		if (bytes > limits.maxBatchBytes || this.queue.length >= limits.maxQueueEvents || this.queuedBytes + bytes > limits.maxQueueBytes) {
+		if (bytes + 2 > limits.maxBatchBytes || this.queue.length >= limits.maxQueueEvents || this.queuedBytes + bytes > limits.maxQueueBytes) {
 			this.stop(new RpcFault('stream_limit_exceeded', 'stream queue limit reached'));
 			return;
 		}
@@ -102,19 +102,20 @@ export class ModelStream {
 		const maxBytes = Math.min(params.maxBytes ?? limits.maxBatchBytes, limits.maxBatchBytes);
 		const maxEvents = Math.min(params.maxEvents ?? limits.maxBatchEvents, limits.maxBatchEvents);
 		const events: RuntimeStreamEvent[] = [];
-		let bytes = 0;
+		let bytes = 2; // JSON array delimiters.
 		while (this.queue.length && events.length < maxEvents) {
 			const entry = this.queue[0];
+			const size = entry.bytes + (events.length ? 1 : 0);
 			// A client's smaller preferred batch must never strand an indivisible event.
-			if (events.length && bytes + entry.bytes > maxBytes) {
+			if (events.length && bytes + size > maxBytes) {
 				break;
 			}
 			this.queue.shift();
 			this.queuedBytes -= entry.bytes;
-			bytes += entry.bytes;
+			bytes += size;
 			events.push(entry.event);
 		}
-		const done = !!this.result && !this.queue.length && this.resultBytes + bytes <= limits.maxBodyBytes;
+		const done = !!this.result && !this.queue.length && (!events.length || this.resultBytes + bytes <= limits.maxBodyBytes);
 		return { events, done, ...(done ? { result: this.result } : {}) };
 	}
 

@@ -99,7 +99,7 @@ function tool(value: unknown): boolean {
 }
 
 function model(value: Fields): boolean {
-	return typeof value.model === 'string' && !!value.model.trim() && value.model.length <= 1024
+	return typeof value.model === 'string' && value.model.length <= 1024 && !!value.model.trim() && !/\p{C}/u.test(value.model)
 		&& context(value.context) && sampler(value.options);
 }
 
