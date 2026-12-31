@@ -102,17 +102,11 @@ async function exercise(client) {
 		const chunks = methods.filter(method => method === 'model.chunk').length;
 		assert.ok(chunks >= 3);
 		const controller = new AbortController();
-		let legacyCancelNotice = false;
 		await assert.rejects(stream('cancel', event => {
 			if (event.type === 'text') {
 				controller.abort();
 			}
-		}, controller.signal), error => {
-			// The old v3 client describes an already-discarded stream as a host restart.
-			// Still require a real model.cancel, a closed HTTP socket and no second POST.
-			legacyCancelNotice = !client.transport && /stream was lost/i.test(error.message);
-			return legacyCancelNotice || /abort|cancel|stopped/i.test(error.message);
-		});
+		}, controller.signal), /abort|cancel|stopped/i);
 		assert.ok(controller.signal.aborted);
 		// Force loss of the actual v3 lease and let the installed client negotiate another one.
 		const close = await vscode.commands.executeCommand('comonad.local.rpc', {
@@ -140,7 +134,7 @@ async function exercise(client) {
 		await assert.rejects(client.complete({ ...call('timeout'), timeoutMs: 750 }), interrupted(/timed out|exceeded|timeout/i));
 		assert.equal(await client.reconnect(), true);
 		assert.equal(await client.completeQuiet({ ...call('quiet'), maxTokens: 20, thinkingMaxTokens: 32 }), 'matrix-reply');
-		return { protocol: 3, chunks, hellos: helloCount(), cancelled: true, legacyCancelNotice, dropped, timedOut: true };
+		return { protocol: 3, chunks, hellos: helloCount(), cancelled: true, dropped, timedOut: true };
 	} finally {
 		endpoint.invoke = invoke;
 	}
