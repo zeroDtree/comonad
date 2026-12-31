@@ -238,7 +238,7 @@ suite('Decision trace in a turn', () => {
 			kernel.ctx.tools.register(probe());
 			useFakeModel(kernel, { name: 'test', chat: answer([call('probe_read')]) });
 			kernel.ctx.on('tools/pre-execute', (exec, next) => (exec.name === 'probe_read' ? { kind: 'deny', reason: 'plugin says no' } : next()));
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const event = kernel.ctx.decisions.recent(10).find((entry) => entry.tool_name === 'probe_read');
 			assert.ok(event);
 			assert.strictEqual(event.event, 'denied');
@@ -264,7 +264,7 @@ suite('Decision trace in a turn', () => {
 				asked += 1;
 				return next();
 			});
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(asked, 0, 'the approval response policy never reached a surface');
 			const event = kernel.ctx.decisions.recent(10).find((entry) => entry.tool_name === 'probe_read');
 			assert.ok(event);
@@ -285,7 +285,7 @@ suite('Decision trace in a turn', () => {
 			kernel.ctx.tools.register(probe());
 			useFakeModel(kernel, { name: 'test', chat: answer([call('probe_read')]) });
 			kernel.ctx.on('approval/request', (request, next) => (request.surface === 'test' ? 'deny' : next()));
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const event = kernel.ctx.decisions.recent(10).find((entry) => entry.tool_name === 'probe_read');
 			assert.ok(event);
 			assert.strictEqual(event.event, 'denied');
@@ -314,7 +314,7 @@ suite('Decision trace in a turn', () => {
 				asked += 1;
 				return next();
 			});
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(asked, 0);
 			const event = kernel.ctx.decisions.recent(10).find((entry) => entry.tool_name === 'probe_read');
 			assert.ok(event);
@@ -333,7 +333,7 @@ suite('Decision trace in a turn', () => {
 		try {
 			kernel.ctx.tools.register(probe());
 			useFakeModel(kernel, { name: 'test', chat: answer([call('probe_read')]) });
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const event = kernel.ctx.decisions.recent(10).find((entry) => entry.tool_name === 'probe_read');
 			assert.ok(event);
 			assert.strictEqual(event.event, 'dispatch_started');
@@ -355,7 +355,7 @@ suite('Decision trace in a turn', () => {
 			kernel.ctx.tools.register(probe('probe_keep'));
 			kernel.ctx.tools.register(probe('probe_deny'));
 			useFakeModel(kernel, { name: 'test', chat: answer([call('probe_keep'), call('probe_deny')]) });
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const events = kernel.ctx.decisions.recent(10).filter((entry) => entry.tool_name === 'probe_keep' || entry.tool_name === 'probe_deny');
 			assert.strictEqual(events.length, 2);
 			for (const event of events) {

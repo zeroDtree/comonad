@@ -2432,7 +2432,7 @@ export function chatPanel(ctx: Context): void {
 			}
 			if (started) {
 				// A turn can end with the panel on another chat: settle the one that was edited.
-				const edited = ctx.sessions.get(session.id) ?? ctx.sessions.active();
+				const edited = ctx.sessions.get(session.id);
 				publishTurns(edited);
 				post({ type: 'turn-end', sessionId: session.id, stopped: run.stopped, ...settledTurn(edited) });
 				if (settled) {
@@ -2826,7 +2826,7 @@ export function chatPanel(ctx: Context): void {
 						run.stopped = true;
 						ok = true;
 					}
-					if (ctx.agent.stop(target ?? undefined)) {
+					if (target && ctx.sessions.get(target) && ctx.agent.stop(target)) {
 						ok = true;
 					}
 					// The ack carries the host's truth for the chat currently on screen; another
@@ -3409,7 +3409,7 @@ export function chatPanel(ctx: Context): void {
 
 	const openPastedText = async (message: Record<string, unknown>, source: vscode.Webview): Promise<void> => {
 		const id = typeof message.sessionId === 'string' ? message.sessionId : '';
-		const session = (id ? ctx.sessions.get(id) : undefined) ?? ctx.sessions.active();
+		const session = id ? ctx.sessions.get(id) : ctx.sessions.active();
 		const turn = typeof message.turn === 'number' ? message.turn : NaN;
 		const index = typeof message.index === 'number' ? message.index : NaN;
 		if (!session || !Number.isInteger(turn) || !Number.isInteger(index)) {

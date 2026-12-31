@@ -441,7 +441,7 @@ suite('Explicit references', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: log, references: [], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: log, references: [], surface: 'test' });
 			assert.strictEqual(result.text, 'ok');
 			const transcript = kernel.ctx.sessions.require(result.sessionId).transcript;
 			const prompt = transcript.find((message) => message.role === 'user');
@@ -587,7 +587,7 @@ suite('Explicit references', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: '', references: [{ kind: 'file', path: 'note.txt' }], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: '', references: [{ kind: 'file', path: 'note.txt' }], surface: 'test' });
 			assert.strictEqual(result.text, 'ok');
 			const session = kernel.ctx.sessions.require(result.sessionId);
 			assert.strictEqual(session.title, 'Reference prompt', 'an empty prompt with a pick still gets a title');
@@ -626,6 +626,7 @@ suite('Explicit references', () => {
 				},
 			});
 			const result = await kernel.ctx.agent.runTurn({
+				sessionId: kernel.sessionId,
 				text: 'look',
 				references: [{ kind: 'file', path: 'note.txt', range: { start: 2, end: 3 } }],
 				surface: 'test',
@@ -658,7 +659,7 @@ suite('Explicit references', () => {
 				},
 			});
 			const request: ReferenceRequest = { kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } };
-			const first = await kernel.ctx.agent.runTurn({ text: 'read it', references: [request], surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'read it', references: [request], surface: 'test' });
 			const session = kernel.ctx.sessions.require(first.sessionId);
 			const promptAt = turnsOf(session.transcript)[0]!.promptAt!;
 			const before = session.transcript[promptAt]!.attachments![0]!;
@@ -695,7 +696,7 @@ suite('Explicit references', () => {
 				},
 			});
 			const request: ReferenceRequest = { kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } };
-			const first = await kernel.ctx.agent.runTurn({ text: 'read it', references: [request], surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'read it', references: [request], surface: 'test' });
 			const session = kernel.ctx.sessions.require(first.sessionId);
 			const promptAt = turnsOf(session.transcript)[0]!.promptAt!;
 			// The webview sends no set for a list it could not rebuild; the empty box must still run,
@@ -772,7 +773,7 @@ suite('Explicit references', () => {
 			const text = 'look at @note.txt';
 			const at = text.indexOf('@note.txt');
 			const span = { start: at, end: at + '@note.txt'.length, request };
-			const result = await kernel.ctx.agent.runTurn({ text, references: [request], referenceSpans: [span], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text, references: [request], referenceSpans: [span], surface: 'test' });
 			// require() reads the session back from disk, so this is the sanitized round trip.
 			const stored = kernel.ctx.sessions.require(result.sessionId);
 			const prompt = stored.transcript.find((message) => message.role === 'user');
@@ -803,7 +804,7 @@ suite('Explicit references', () => {
 				},
 				resolve: async () => [],
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'read it', references: [{ kind: 'file', path: 'note.txt' }], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'read it', references: [{ kind: 'file', path: 'note.txt' }], surface: 'test' });
 			assert.match(result.text, /Blocked by hook/);
 			assert.strictEqual(claimed, false, 'a pick is read only after the hook allowed the turn');
 		} finally {
@@ -829,7 +830,7 @@ suite('Explicit references', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'read it', references: [{ kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } }], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'read it', references: [{ kind: 'file', path: 'note.txt', range: { start: 1, end: 1 } }], surface: 'test' });
 			assert.strictEqual(result.text, 'ok', 'a broken resolver is logged, not thrown at the user');
 			const prompt = kernel.ctx.sessions.require(result.sessionId).transcript.find((message) => message.role === 'user');
 			assert.ok(prompt?.attachments?.some((part) => part.kind === 'text' && part.form === 'error'), 'the failed pick is reported, not silently dropped');

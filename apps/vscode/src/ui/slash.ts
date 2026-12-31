@@ -113,13 +113,19 @@ export function slashCommands(ctx: Context): void {
 	});
 
 	register('fork', 'Fork this session', (_args, surface) => {
-		const forked = ctx.sessions.fork();
+		const source = ctx.sessions.active();
+		if (!source) {
+			surface.markdown('No active session.');
+			return { done: true };
+		}
+		const forked = ctx.sessions.fork(source.id);
 		surface.markdown(`Forked into **${forked.title}** — the conversation continues in a new session.`);
 		return { done: true };
 	});
 
 	register('context', 'Show the token budget breakdown', (_args, surface) => {
-		surface.markdown(ctx.agent.contextReport());
+		const session = ctx.sessions.active();
+		surface.markdown(session ? ctx.agent.contextReport(session.id) : 'No active session.');
 		return { done: true };
 	});
 

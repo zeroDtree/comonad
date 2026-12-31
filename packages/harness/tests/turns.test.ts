@@ -95,7 +95,7 @@ suite('Cordis kernel', () => {
 				});
 			});
 			kernel.ctx.on('agent/tool-start', () => order.push('tool-start'));
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.deepStrictEqual(
 				order,
 				['estimate', 'usage', 'tool-start', 'usage'],
@@ -151,7 +151,7 @@ suite('Cordis kernel', () => {
 			});
 			const estimates: number[] = [];
 			kernel.ctx.on('agent/estimate', (_ref, snapshot) => estimates.push(snapshot.estimateTokens));
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const session = kernel.ctx.sessions.require(result.sessionId);
 			assert.strictEqual(estimates.length, 1);
 			assert.strictEqual(
@@ -201,7 +201,7 @@ suite('Cordis kernel', () => {
 			kernel.ctx.on('agent/usage', () => {
 				measured += 1;
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const session = kernel.ctx.sessions.require(result.sessionId);
 			assert.strictEqual(estimates.length, 2, 'each round trip repaints its own estimate');
 			assert.ok(estimates[1]! > estimates[0]!, 'the tool result grew the request');
@@ -241,7 +241,7 @@ suite('Cordis kernel', () => {
 					return { message: { role: 'assistant', content: reply.content, toolCalls: reply.toolCalls }, toolCalls: reply.toolCalls ?? [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'hi' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'hi' });
 			assert.strictEqual(result.text, 'hello');
 			assert.deepStrictEqual(offered, kernel.ctx.tools.declared().map((tool) => tool.name), 'Chat carries the full declaration');
 			assert.strictEqual(executed, 0, 'but its gate rejects every tool');
@@ -790,7 +790,7 @@ suite('Cordis kernel', () => {
 			measured.lastInputModel = measured.policy.model;
 			kernel.ctx.sessions.save(measured);
 
-			const report = kernel.ctx.agent.contextReport();
+			const report = kernel.ctx.agent.contextReport(kernel.sessionId);
 			assert.ok(report.includes('automatic compaction: summarize at 242144 tokens'), report);
 			assert.ok(report.includes('keep 26214 tokens (10% of the window)'), report);
 			assert.ok(report.includes('current pressure:'), report);

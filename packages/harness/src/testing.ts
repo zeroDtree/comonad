@@ -42,6 +42,8 @@ export interface FakeHost extends Host {
 }
 
 export interface TestKernel {
+	/** Lazily select a chat in test fixtures that do not care about its identity. */
+	readonly sessionId: string;
 	ctx: Context;
 	root: string;
 	host: FakeHost;
@@ -73,7 +75,7 @@ export interface FakeModel {
  * Registers a scripted model on the kernel through the same protocol seam real vendors use,
  * so a test's fake exercises the whole runtime path (retry guards, notices, usage) around it.
  */
-export function useFakeModel(kernel: TestKernel, fake: FakeModel): Disposable {
+export function useFakeModel(kernel: Pick<TestKernel, 'ctx'>, fake: FakeModel): Disposable {
 	// The fake replaces every shipped wire outright — the old adapter seam's semantics —
 	// so every configured instance routes to the script, vendors and their facts included.
 	const definition = makeFakeProtocol({
@@ -261,6 +263,9 @@ export async function createTestKernel(
 		ctx,
 		root,
 		host,
+		get sessionId() {
+			return ctx.sessions.ensureActive(ctx.agent.policyFor()).id;
+		},
 		async dispose() {
 			await harness.dispose();
 			rmSync(root, { recursive: true, force: true });

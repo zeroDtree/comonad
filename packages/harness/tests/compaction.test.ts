@@ -418,7 +418,7 @@ suite('Cordis kernel', () => {
 			kernel.ctx.on('agent/tool-start', () => events.push('tool-start'));
 			kernel.ctx.on('agent/tool-result', () => events.push('tool-result'));
 			kernel.ctx.on('agent/turn-end', () => events.push('turn-end'));
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(result.text, 'done: probe:42');
 			assert.deepStrictEqual(events, ['token', 'tool-start', 'tool-result', 'token', 'turn-end']);
 			const session = kernel.ctx.sessions.require(result.sessionId);
@@ -447,7 +447,7 @@ suite('Cordis kernel', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage };
 				},
 			});
-			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'one', surface: 'test' });
 			const session = () => kernel.ctx.sessions.require(first.sessionId);
 			assert.strictEqual(session().usage.cachedTokens, 60);
 			assert.strictEqual(session().usage.inputTokens, 100);
@@ -508,14 +508,14 @@ suite('Cordis kernel', () => {
 				toolStarts += 1;
 			});
 
-			const rejected = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const rejected = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(requests.length, 1);
 			assert.strictEqual(toolStarts, 0);
 			assert.strictEqual(rejected.text, 'rejected ok');
 			assert.strictEqual(kernel.ctx.sessions.require(rejected.sessionId).cursor, null);
 
 			decision = 'allow';
-			const allowed = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const allowed = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(requests.length, 2);
 			assert.strictEqual(toolStarts, 1);
 			assert.strictEqual(allowed.text, 'executed ok');
@@ -561,7 +561,7 @@ suite('Cordis kernel', () => {
 				return ['native'];
 			};
 
-			const panel = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const panel = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(panel.text, 'done');
 			assert.strictEqual(seen.length, 1);
 			assert.deepStrictEqual(seen[0]?.options, ['a', 'b']);
@@ -570,7 +570,7 @@ suite('Cordis kernel', () => {
 			assert.strictEqual(toolResults[0], 'b');
 			assert.strictEqual(native, 0);
 
-			const other = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'other' });
+			const other = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'other' });
 			assert.strictEqual(other.text, 'done');
 			assert.strictEqual(seen.length, 1, 'a different surface delegates');
 			assert.strictEqual(toolResults[1], 'native');
@@ -606,9 +606,9 @@ suite('Cordis kernel', () => {
 					value.signal.addEventListener('abort', () => resolve([]), { once: true });
 				});
 			});
-			const turn = kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const turn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			await seen;
-			kernel.ctx.agent.stop();
+			kernel.ctx.agent.stop(kernel.sessionId);
 			const result = await turn;
 			assert.ok(request);
 			assert.strictEqual(request.signal.aborted, true);
@@ -662,7 +662,7 @@ suite('Cordis kernel', () => {
 					answer = resolve;
 				});
 			});
-			const turn = kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const turn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			await question;
 			const parked = kernel.ctx.sessions.active();
 			assert.ok(parked, 'a session is active');
@@ -728,7 +728,7 @@ suite('Cordis kernel', () => {
 				requests.push(request);
 				return 'deny';
 			});
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(requests.length, 0, 'the unenforceable call never reaches a surface');
 			assert.match(rejected, /Rejected: .*needs an OS sandbox/);
 		} finally {
@@ -835,7 +835,7 @@ suite('Cordis kernel', () => {
 				requests.push(request);
 				return 'allow';
 			});
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(requests.length, 0, 'the request never reaches a surface');
 			assert.strictEqual(ran, 0, 'the denied call did not run');
 			assert.match(rejected, /Rejected: manual approval/);
@@ -887,7 +887,7 @@ flowchart TD
 					},
 				]),
 			);
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(ran, 0, 'the tool never ran');
 			assert.match(seen, /not authorized by the tool policy/);
 		} finally {

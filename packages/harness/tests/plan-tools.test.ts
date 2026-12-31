@@ -454,7 +454,7 @@ suite('Plan tools', () => {
 					};
 				},
 			});
-			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'one', surface: 'test' });
 			await kernel.ctx.agent.runTurn({ text: 'two', sessionId: first.sessionId, surface: 'test' });
 			await kernel.ctx.agent.runTurn({ text: 'three', sessionId: first.sessionId, surface: 'test' });
 			const session = kernel.ctx.sessions.require(first.sessionId);
@@ -487,7 +487,7 @@ suite('Plan tools', () => {
 					return { message: { role: 'assistant', content: `reply: ${last?.content ?? ''}` }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'one', surface: 'test' });
 			const before = kernel.ctx.sessions.require(first.sessionId).transcript.map((message) => message.content);
 
 			let prepared = false;
@@ -548,7 +548,7 @@ suite('Plan tools', () => {
 				},
 			});
 			await kernel.ctx.plugin(fsTools);
-			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'one', surface: 'test' });
 			await kernel.ctx.agent.runTurn({ text: 'two', sessionId: first.sessionId, surface: 'test' });
 			const workspace = kernel.host.workspace();
 			assert.strictEqual(readFileSync(join(workspace, 'note.txt'), 'utf8'), 'two\n');

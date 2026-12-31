@@ -15,6 +15,7 @@ import {
 	STOPPED_BY_USER,
 	boundedOutcome,
 	decisiveEvidence,
+	hasActiveWork,
 	isActiveRun,
 	isActiveTask,
 	isTerminalRun,
@@ -52,7 +53,8 @@ import {
 } from '../lib/task-graph';
 import { clampResumeBudget, type BudgetInput } from '../lib/budget';
 import type { AgentSpawnOutcome, Capability, SessionPolicy } from '../lib/types';
-import type { Session } from './sessions';
+import { inWorkspace, type Session } from './sessions';
+import { SessionOwnershipError } from './session-ownership';
 import type { ChildParent } from './agent';
 
 /**
@@ -104,8 +106,19 @@ const DEFAULT_WAIT_MS = 60_000;
 const MAX_NOTIFICATION_TURNS = 16;
 const NOTIFICATION_DELAY_MS = 500;
 
+/** Durable run IDs come from a session file. Never let one root cancel another root's work. */
+function runKey(root: string, id: string): string {
+	return JSON.stringify([root, id]);
+}
+
+/** Evidence criteria belong to the worker. Only review and command checks need a verifier. */
+function missingVerification(node: TaskNode) {
+	const covered = new Set(node.verification?.checks.map((check) => check.id));
+	return node.acceptance.filter((criterion) => criterion.check !== 'evidence' && !covered.has(criterion.id));
+}
+
 export class Runs extends Service {
-	static inject = ['agent', 'orchestrator', 'sessions', 'settings', 'catalog', 'tools', 'mailbox', 'audit', 'log'];
+	static inject = ['host', 'agent', 'orchestrator', 'sessions', 'settings', 'catalog', 'tools', 'mailbox', 'audit', 'log'];
 
 	/**
 	 * How long a settled notice waits before it may take the chat: a user prompt gets the first
@@ -115,24 +128,25 @@ export class Runs extends Service {
 	notificationDelayMs = NOTIFICATION_DELAY_MS;
 
 	private readonly bootId = randomUUID();
-	private readonly active = new Set<string>();
+	private readonly active = new Map<string, { root: string; controller: AbortController }>();
 	private readonly queues = new Map<string, string[]>();
-	private readonly controllers = new Map<string, AbortController>();
 	private readonly waiters = new Map<string, Set<() => void>>();
 	private readonly commandLocks = new KeyedMutex();
 	private readonly notifying = new Set<string>();
 	private readonly notificationTimers = new Map<string, NodeJS.Timeout>();
 	private readonly turnSnapshots = new Map<string, { ids: Set<string>; trigger?: string }>();
-	/** One mutable session object per root while a run settles across a turn boundary. */
-	private readonly sessionCache = new Map<string, Session>();
+	private readonly recovering = new Map<string, Promise<void>>();
+	private readonly recovered = new Set<string>();
+	private readonly deleted = new Set<string>();
 	private rootCursor = 0;
 	private disposed = false;
-	private recovering = false;
 
 	constructor(ctx: Context) {
 		super(ctx, 'runs');
+		let startup: NodeJS.Timeout | undefined;
 		ctx.effect(() => () => {
 			this.disposed = true;
+			clearTimeout(startup);
 			this.shutdown();
 		});
 		ctx.on('agent/turn-end', (ref, detail) => {
@@ -150,7 +164,6 @@ export class Runs extends Service {
 			this.scheduleNotification(ref.sessionId);
 		});
 		ctx.on('agent/turn-start', (ref) => {
-			this.sessionCache.delete(ref.sessionId);
 			const trigger = this.ctx.agent.runningTrigger(ref.sessionId);
 			if (trigger !== 'notification') {
 				this.clearNotificationsPause(ref.sessionId);
@@ -160,21 +173,20 @@ export class Runs extends Service {
 			const ids = new Set((session?.inbox ?? []).filter((item) => !item.readAt).map((item) => item.id));
 			this.turnSnapshots.set(ref.sessionId, { ids, ...(trigger ? { trigger } : {}) });
 		});
-		ctx.on('sessions/deleted', (id) => {
-			this.sessionCache.delete(id);
-			void this.cancelRoot(id, 'the chat was deleted');
-		});
-		if (!ctx.get('host')?.recoverSessions) {
-			return;
+		ctx.on('sessions/deleted', (id) => this.forget(id));
+		// Only an explicitly opted-in host may recover on startup. A CLI invocation selects
+		// a single root via recover(), and a read-only command never wakes background work.
+		if ('recoverSessions' in ctx.host && ctx.host.recoverSessions === true) {
+			startup = setTimeout(() => {
+				void this.recoverAll().catch((error) => this.reportError('startup', error));
+			}, 0);
 		}
-		// Recovery reads persisted sessions; defer it until every service is mounted.
-		setTimeout(() => {
-			if (!this.disposed) {
-				void this.recoverAll().catch((error) => {
-					this.ctx.log.message(`orchestration recovery: ${error instanceof Error ? error.message : String(error)}`);
-				});
-			}
-		}, 0);
+	}
+
+	private reportError(stage: string, error: unknown): void {
+		if (!this.disposed) {
+			this.ctx.log.message(`orchestration ${stage}: ${error instanceof Error ? error.message : String(error)}`);
+		}
 	}
 
 	/** A persistent graph accessor for work that outlives the turn that started it. */
@@ -201,6 +213,7 @@ export class Runs extends Service {
 		options: DelegateOptions = {},
 	): Promise<{ batchId: string; handles: RunHandle[]; note: string }> {
 		const root = access.sessionId;
+		this.ctx.sessions.claim(root);
 		const graph = access.get();
 		if (!graph) {
 			throw new Error('no task graph exists; call task_graph first');
@@ -282,6 +295,7 @@ export class Runs extends Service {
 		options: { budget?: BudgetInput } = {},
 	): Promise<{ handles: RunHandle[]; note: string; notes?: string[] }> {
 		const root = access.sessionId;
+		this.ctx.sessions.claim(root);
 		const notes: string[] = [];
 		const graph = access.get();
 		if (!graph) {
@@ -410,7 +424,7 @@ export class Runs extends Service {
 				resolve(this.waitResult(rootSessionId, check(), startedAt, timedOut));
 			};
 			const wake = (): void => {
-				if (check().met) {
+				if (this.disposed || this.deleted.has(rootSessionId) || check().met) {
 					finish(false);
 				}
 			};
@@ -432,7 +446,7 @@ export class Runs extends Service {
 	/** Cancel selected nodes, or every active run in the chat. No automatic sibling abort exists. */
 	async cancel(rootSessionId: string, ids: string[] | undefined, reason: string): Promise<RunHandle[]> {
 		const access = this.access(rootSessionId);
-		const session = this.session(rootSessionId);
+		const session = this.ctx.sessions.claim(rootSessionId);
 		if (!session?.taskGraph) {
 			return [];
 		}
@@ -452,10 +466,7 @@ export class Runs extends Service {
 					run.status = 'cancelled';
 					run.cancelReason = reason;
 					run.finishedAt = Date.now();
-					this.controllers.get(run.id)?.abort(new Error(reason));
-					this.controllers.delete(run.id);
-					this.active.delete(run.id);
-					this.dequeue(rootSessionId, run.id);
+					this.abortRun(rootSessionId, run.id, reason);
 				}
 				if (node.status !== 'accepted' && node.status !== 'rejected') {
 					this.ctx.orchestrator.cancel(access, id, reason);
@@ -481,7 +492,7 @@ export class Runs extends Service {
 	 * arrived a moment late.
 	 */
 	async stop(rootSessionId: string, ids?: string[], reason = STOPPED_BY_USER): Promise<RunHandle[]> {
-		const session = this.session(rootSessionId);
+		const session = this.ctx.sessions.claim(rootSessionId);
 		if (!session?.taskGraph) {
 			return [];
 		}
@@ -517,10 +528,7 @@ export class Runs extends Service {
 					run.status = 'interrupted';
 					run.cancelReason = reason;
 					run.finishedAt = Date.now();
-					this.controllers.get(run.id)?.abort(new Error(reason));
-					this.controllers.delete(run.id);
-					this.active.delete(run.id);
-					this.dequeue(rootSessionId, run.id);
+					this.abortRun(rootSessionId, run.id, reason);
 				}
 				this.ctx.orchestrator.interrupt(access, id, phase, reason);
 			}
@@ -672,32 +680,49 @@ export class Runs extends Service {
 			if (!run) {
 				return;
 			}
-			this.active.add(run.id);
-			this.dequeue(run.rootSessionId, run.id);
-			void this.start(run).catch(async (error) => {
-				this.active.delete(run.id);
+			const key = runKey(run.rootSessionId, run.id);
+			if (this.active.has(key)) {
+				continue;
+			}
+			const controller = new AbortController();
+			this.active.set(key, { root: run.rootSessionId, controller });
+			void this.start(run, controller.signal).catch(async (error) => {
+				if (this.disposed || controller.signal.aborted) {
+					return;
+				}
+				if (error instanceof SessionOwnershipError) {
+					this.reportError('ownership', error);
+					return;
+				}
 				await this.settle(run, {
 					ok: false,
 					report: '',
 					writes: [],
 					error: error instanceof Error ? error.message : String(error),
 				});
+			}).catch((error) => this.reportError('settlement', error)).finally(() => {
+				this.active.delete(key);
+				void this.pump();
 			});
 		}
 	}
 
-	private async start(source: TaskRun): Promise<void> {
-		if (this.disposed) {
-			this.active.delete(source.id);
+	private async start(source: TaskRun, signal: AbortSignal): Promise<void> {
+		if (this.disposed || signal.aborted) {
 			return;
 		}
 		const access = this.access(source.rootSessionId);
-		const session = this.session(source.rootSessionId);
-		if (!session) {
-			this.active.delete(source.id);
+		const session = this.ctx.sessions.claim(source.rootSessionId);
+		if (this.recovered.has(session.id) && (!this.ctx.host.trusted() || !inWorkspace(session, this.ctx.host.workspace()))) {
+			// Trust can change while a recovered task is waiting for a concurrency slot.
+			this.queues.delete(session.id);
+			this.recovered.delete(session.id);
 			return;
 		}
-		const run = session.runs?.[source.id] ?? source;
+		const run = session.runs?.[source.id];
+		if (!run || run.id !== source.id || run.rootSessionId !== session.id) {
+			return;
+		}
 		const node = session.taskGraph?.nodes.find((candidate) => candidate.id === run.nodeId);
 		const valid =
 			run.kind === 'worker'
@@ -712,12 +737,9 @@ export class Runs extends Service {
 				run.finishedAt = Date.now();
 			}
 			this.save(session);
-			this.active.delete(run.id);
 			this.emit(run.rootSessionId);
 			return;
 		}
-		const controller = new AbortController();
-		this.controllers.set(run.id, controller);
 		run.status = 'running';
 		run.startedAt = Date.now();
 		run.lease = { owner: this.bootId, heartbeatAt: Date.now() };
@@ -726,30 +748,17 @@ export class Runs extends Service {
 		}
 		this.save(session);
 		this.emit(run.rootSessionId);
-		try {
-			if (run.kind === 'worker') {
-				await this.executeWorker(run);
-			} else if (run.kind === 'tester') {
-				// Test processes and build caches are shared; a root runs one tester at a time.
-				await this.commandLocks.run(run.rootSessionId, async () => this.executeVerifier(run));
-			} else {
-				await this.executeVerifier(run);
-			}
-		} catch (error) {
-			await this.settle(run, {
-				ok: false,
-				report: '',
-				writes: [],
-				error: error instanceof Error ? error.message : String(error),
-			});
-		} finally {
-			this.active.delete(run.id);
-			this.controllers.delete(run.id);
-			this.pump();
+		if (run.kind === 'worker') {
+			await this.executeWorker(run, signal);
+		} else if (run.kind === 'tester') {
+			// Test processes and build caches are shared; a root runs one tester at a time.
+			await this.commandLocks.run(run.rootSessionId, async () => this.executeVerifier(run, signal));
+		} else {
+			await this.executeVerifier(run, signal);
 		}
 	}
 
-	private async executeWorker(run: TaskRun): Promise<void> {
+	private async executeWorker(run: TaskRun, signal: AbortSignal): Promise<void> {
 		const session = this.session(run.rootSessionId);
 		const graph = session?.taskGraph;
 		const node = graph?.nodes.find((candidate) => candidate.id === run.nodeId);
@@ -762,6 +771,9 @@ export class Runs extends Service {
 		}
 		const rules = this.rules(run.rootSessionId);
 		const caps = effectiveCapabilities(role, node.capabilities);
+		if (roleRisk(caps) !== node.risk || ((node.network ?? role.network) && !session.policy.network)) {
+			throw new Error(`task ${node.id} no longer matches the current role or network policy`);
+		}
 		const refusal = rules.writeRefusal(node.id, caps) ?? rules.commandRefusal(node.id, node.acceptance);
 		if (refusal) {
 			throw new Error(refusal);
@@ -795,12 +807,16 @@ export class Runs extends Service {
 			...(run.callId ? { callId: run.callId } : {}),
 			onStart: (sessionId) => this.attach(run, sessionId, 'worker'),
 			checkReport: parseWorkerReport,
-			signal: this.controllers.get(run.id)?.signal ?? new AbortController().signal,
+			signal,
 		});
 		await this.settle(run, outcome);
 	}
 
-	private async executeVerifier(run: TaskRun): Promise<void> {
+	private async executeVerifier(run: TaskRun, signal: AbortSignal): Promise<void> {
+		if (signal.aborted || this.disposed) {
+			return;
+		}
+		this.ctx.sessions.assertWritable(run.rootSessionId);
 		const session = this.session(run.rootSessionId);
 		const graph = session?.taskGraph;
 		const node = graph?.nodes.find((candidate) => candidate.id === run.nodeId);
@@ -815,7 +831,6 @@ export class Runs extends Service {
 			run.criteria?.includes(criterion.id),
 		);
 		const parent = this.parent(session);
-		const signal = this.controllers.get(run.id)?.signal ?? new AbortController().signal;
 		const outcome = await this.ctx.agent.runChild(parent, {
 			prompt: buildVerifierPrompt({
 				taskId: node.id,
@@ -858,9 +873,10 @@ export class Runs extends Service {
 	}
 
 	private async settle(source: TaskRun, outcome: AgentSpawnOutcome): Promise<void> {
-		if (this.disposed) {
+		if (this.disposed || this.deleted.has(source.rootSessionId)) {
 			return;
 		}
+		this.ctx.sessions.assertWritable(source.rootSessionId);
 		const session = this.session(source.rootSessionId);
 		if (!session) {
 			return;
@@ -1080,9 +1096,7 @@ export class Runs extends Service {
 			this.ctx.orchestrator.finish(access, node.id);
 			return 'verification failed';
 		}
-		const covered = new Set((current.verification?.checks ?? []).map((check) => check.id));
-		const missing = current.acceptance.filter((criterion) => !covered.has(criterion.id));
-		if (missing.length === 0) {
+		if (!missingVerification(current).length) {
 			this.ctx.orchestrator.finish(access, node.id);
 			return 'accepted';
 		}
@@ -1098,8 +1112,7 @@ export class Runs extends Service {
 		if (!session || !graph || !node) {
 			return;
 		}
-		const covered = new Set((node.verification?.checks ?? []).map((check) => check.id));
-		const missing = node.acceptance.filter((criterion) => !covered.has(criterion.id));
+		const missing = missingVerification(node);
 		if (!missing.length) {
 			const access = this.access(rootSessionId);
 			await this.ctx.orchestrator.run(access, async () => this.ctx.orchestrator.finish(access, nodeId));
@@ -1118,6 +1131,9 @@ export class Runs extends Service {
 		}
 		if (command.length && !active.some((run) => run.kind === 'tester')) {
 			groups.push({ kind: 'tester', criteria: command });
+		}
+		if (!groups.length) {
+			return;
 		}
 		for (const group of groups) {
 			const run = this.makeRun(rootSessionId, node, group.kind, undefined);
@@ -1196,7 +1212,7 @@ export class Runs extends Service {
 		void this.ctx.orchestrator.run(access, async () => {
 			this.ctx.orchestrator.block(access, node.id, blocked);
 			this.notifyBlocked(rootSessionId, node, blocked);
-		});
+		}).catch((error) => this.reportError('blocked task', error));
 	}
 
 	private notifyBlocked(
@@ -1305,7 +1321,7 @@ export class Runs extends Service {
 
 	/** Debounce an idle wake so a user prompt gets the first chance to take the chat. */
 	private scheduleNotification(rootSessionId: string): void {
-		if (!this.ctx.settings.get().backgroundNotifications || this.disposed) {
+		if (this.disposed || this.deleted.has(rootSessionId) || !this.ctx.settings.get().backgroundNotifications) {
 			return;
 		}
 		const previous = this.notificationTimers.get(rootSessionId);
@@ -1314,13 +1330,13 @@ export class Runs extends Service {
 		}
 		const timer = setTimeout(() => {
 			this.notificationTimers.delete(rootSessionId);
-			void this.pumpNotifications(rootSessionId);
+			void this.pumpNotifications(rootSessionId).catch((error) => this.reportError('notification', error));
 		}, this.notificationDelayMs);
 		this.notificationTimers.set(rootSessionId, timer);
 	}
 
 	private async pumpNotifications(rootSessionId: string): Promise<void> {
-		if (this.disposed || this.recovering || this.notifying.has(rootSessionId)) {
+		if (this.disposed || this.recovering.has(rootSessionId) || this.notifying.has(rootSessionId)) {
 			return;
 		}
 		if (!this.ctx.settings.get().backgroundNotifications) {
@@ -1328,7 +1344,7 @@ export class Runs extends Service {
 		}
 		const session = this.session(rootSessionId);
 		const graph = session?.taskGraph;
-		if (!session || !graph) {
+		if (!session || !graph || !this.ctx.host.trusted() || !inWorkspace(session, this.ctx.host.workspace())) {
 			return;
 		}
 		if (this.ctx.agent.isRunning(rootSessionId) || session.cursor || session.orchestration?.notificationsPaused) {
@@ -1346,6 +1362,9 @@ export class Runs extends Service {
 		const last = session.orchestration?.lastNotificationAt ?? 0;
 		if (Date.now() - last < this.notificationDelayMs) {
 			this.scheduleNotification(rootSessionId);
+			return;
+		}
+		if (this.ctx.sessions.claim(rootSessionId) !== session) {
 			return;
 		}
 		this.notifying.add(rootSessionId);
@@ -1407,6 +1426,9 @@ export class Runs extends Service {
 				this.save(current);
 			}
 		} catch (error) {
+			if (this.disposed || this.deleted.has(rootSessionId) || error instanceof SessionOwnershipError) {
+				return;
+			}
 			const current = this.ctx.sessions.get(rootSessionId) ?? session;
 			const ids = new Set(unread.map((item) => item.id));
 			for (const item of current.inbox ?? []) {
@@ -1488,118 +1510,218 @@ export class Runs extends Service {
 
 	// ---------------------------------------------------------------- recovery
 
+	/** Activation is scoped to recoverable work in the currently trusted workspace. */
 	async recoverAll(): Promise<void> {
+		if (this.disposed || !this.ctx.host.trusted()) {
+			return;
+		}
+		for (const session of this.ctx.sessions.list()) {
+			if (this.disposed || !this.ctx.host.trusted()) {
+				return;
+			}
+			try {
+				const graph = session.taskGraph;
+				if (!graph || !inWorkspace(session, this.ctx.host.workspace())) {
+					continue;
+				}
+				const ready = graph.mode === 'auto' && readyNodes(graph).length > 0;
+				const unread = this.ctx.settings.get().backgroundNotifications && session.inbox?.some((item) => !item.readAt);
+				if (hasActiveWork(session) || ready || unread) {
+					await this.recover(session.id);
+				}
+			} catch (error) {
+				// Another window may own this root. One unavailable chat cannot block the rest.
+				this.reportError(`recovery of ${session.id}`, error);
+			}
+		}
+	}
+
+	/** Explicit resume never visits another chat. Concurrent requests share one replay. */
+	async recover(id: string): Promise<void> {
 		if (this.disposed) {
 			return;
 		}
-		this.recovering = true;
+		const pending = this.recovering.get(id);
+		if (pending) {
+			return pending;
+		}
+		const task = Promise.resolve().then(async () => {
+			if (this.disposed) {
+				return;
+			}
+			if (!this.ctx.host.trusted()) {
+				throw new Error('a trusted workspace is required to recover a session');
+			}
+			const session = this.ctx.sessions.require(id);
+			if (session.parentId || session.subagent || !inWorkspace(session, this.ctx.host.workspace())) {
+				throw new Error(`session ${id} is not a root in this workspace`);
+			}
+			for (const [key, run] of Object.entries(session.runs ?? {})) {
+				if (!run || !key || key !== run.id || run.rootSessionId !== id ||
+					!['worker', 'reviewer', 'tester'].includes(run.kind) ||
+					(!isActiveRun(run.status) && !isTerminalRun(run.status)) ||
+					(isActiveRun(run.status) && !session.taskGraph?.nodes.some((node) => node.id === run.nodeId))) {
+					throw new Error(`invalid task run in session ${id}`);
+				}
+			}
+			if (this.ctx.sessions.claim(id) !== session) {
+				throw new SessionOwnershipError(`session ${id} changed before recovery`);
+			}
+			// Activation may race a user's first turn. Never interrupt this process's live work.
+			if (this.recovered.has(id) || this.ctx.agent.liveSession(id) ||
+				[...this.active.values()].some((run) => run.root === id) || this.queues.get(id)?.length) {
+				return;
+			}
+			try {
+				await this.restore(session);
+			} catch (error) {
+				this.queues.delete(id);
+				throw error;
+			}
+			this.recovered.add(id);
+			if (this.session(id)?.inbox?.some((item) => !item.readAt)) {
+				this.scheduleNotification(id);
+			}
+		});
+		this.recovering.set(id, task);
 		try {
-		for (const session of this.ctx.sessions.list()) {
-			if (session.parentId) {
-				continue;
-			}
-			if (!session.runs) {
-				// A graph written before durable runs existed: mark its in-flight nodes interrupted.
-				if (session.taskGraph) {
-					this.ctx.orchestrator.recover(session);
-				}
-				continue;
-			}
-			let changed = false;
-			const reverify: string[] = [];
-			const replay: TaskRun[] = [];
-			for (const run of Object.values(session.runs)) {
-				if (run.status === 'settling' && run.outcome) {
-					replay.push(run);
-					continue;
-				}
-				if (run.status === 'queued') {
-					const node = session.taskGraph?.nodes.find((candidate) => candidate.id === run.nodeId);
-					if (node && node.status === 'pending') {
-						node.status = 'queued';
-						node.runId = run.id;
-						node.attempts = Math.max(node.attempts, run.attempt);
-						changed = true;
-					}
-					this.enqueue(session.id, run.id);
-					continue;
-				}
-				if (run.status === 'running' || run.status === 'settling') {
-					run.status = 'interrupted';
-					run.error = 'the extension host stopped before the run settled';
-					run.finishedAt = Date.now();
-					const node = session.taskGraph?.nodes.find((candidate) => candidate.id === run.nodeId);
-					if (node && run.kind !== 'worker' && node.status === 'verifying') {
-						// Verification is read-only/scratch work: restart it rather than making the whole
-						// worker result look interrupted.
-						reverify.push(node.id);
-					} else if (node && (node.status === 'queued' || node.status === 'running' || node.status === 'verifying')) {
-						node.status = 'interrupted';
-						node.interrupted = { phase: run.kind === 'worker' ? 'worker' : 'verification', at: Date.now() };
-						node.finishedAt = Date.now();
-					}
-					changed = true;
-					this.notifyRecovered(session, run);
-				}
-			}
-			if (changed) {
-				this.save(session);
-				this.emit(session.id);
-			}
-			for (const nodeId of reverify) {
-				await this.enqueueVerifiers(session.id, nodeId);
-			}
-			for (const run of replay) {
-				await this.settle(run, run.outcome as AgentSpawnOutcome);
-			}
-			if (this.session(session.id)?.taskGraph?.mode === 'auto') {
-				await this.enqueueReady(session.id);
-			}
-		}
+			await task;
 		} finally {
-			this.recovering = false;
+			this.recovering.delete(id);
 		}
-		for (const session of this.ctx.sessions.list()) {
-			if (session.inbox?.some((item) => !item.readAt)) {
-				this.scheduleNotification(session.id);
-			}
-		}
-		this.pump();
+		await this.pump();
 	}
 
-	private notifyRecovered(session: Session, run: TaskRun): void {
-		const node = session.taskGraph?.nodes.find((candidate) => candidate.id === run.nodeId);
-		if (!node) {
+	private async restore(session: Session): Promise<void> {
+		if (!session.runs) {
+			// A graph written before durable runs existed cannot safely re-execute in-flight work.
+			if (session.taskGraph) {
+				this.ctx.orchestrator.recover(session);
+			}
 			return;
 		}
-		session.inbox = [
-			...(session.inbox ?? []),
-			{
-				id: `${run.id}:interrupted`,
-				at: Date.now(),
-				...(run.batchId ? { batchId: run.batchId } : {}),
-				nodeId: node.id,
-				title: node.title,
-				role: node.role,
-				runId: run.id,
-				...(run.childSessionId ? { childSessionId: run.childSessionId } : {}),
-				kind: 'interrupted' as const,
-				summary: 'the extension host stopped before the task settled; resume or replan',
-				reason: 'the extension host stopped before the task settled',
-				resumable: Boolean(node.subagentSessionId),
-			},
-		].slice(-MAX_INBOX);
+		let changed = false;
+		const replay: TaskRun[] = [];
+		for (const run of Object.values(session.runs)) {
+			const node = session.taskGraph?.nodes.find((candidate) => candidate.id === run.nodeId);
+			if (run.status === 'settling' && run.outcome) {
+				if (node && this.alreadySettled(session, node, run, run.outcome)) {
+					changed = true;
+				} else {
+					replay.push(run);
+				}
+				continue;
+			}
+			if (run.status === 'queued') {
+				if (node && node.status === 'pending') {
+					node.status = 'queued';
+					node.runId = run.id;
+					node.attempts = Math.max(node.attempts, run.attempt);
+					changed = true;
+				}
+				this.enqueue(session.id, run.id);
+				continue;
+			}
+			if (run.status === 'running' || run.status === 'settling') {
+				run.status = 'interrupted';
+				run.error = 'the host stopped before the run settled';
+				run.finishedAt = Date.now();
+				const restartVerifier = run.kind !== 'worker' && node?.status === 'verifying' && node.result;
+				if (node && isActiveTask(node.status) && !restartVerifier) {
+					node.status = 'interrupted';
+					node.interrupted = { phase: run.kind === 'worker' ? 'worker' : 'verification', at: Date.now() };
+					node.finishedAt = Date.now();
+				}
+				changed = true;
+				if (node) {
+					this.recoveredNotice(session, notificationFor(node, run, 'interrupted',
+						'the host stopped before the task settled. Resume or replan.',
+						{ reason: run.error, resumable: Boolean(node.subagentSessionId) }));
+				}
+			}
+		}
+		if (changed) {
+			this.save(session);
+			this.emit(session.id);
+		}
+		for (const run of replay) {
+			await this.settle(run, run.outcome as AgentSpawnOutcome);
+		}
+		// The host may have exited after the worker result but before all verifiers were queued.
+		for (const node of session.taskGraph?.nodes ?? []) {
+			if (node.status === 'verifying' && node.result) {
+				await this.enqueueVerifiers(session.id, node.id);
+			}
+		}
+		if (this.session(session.id)?.taskGraph?.mode === 'auto') {
+			await this.enqueueReady(session.id);
+		}
+	}
+
+	/** A crash can follow the graph commit but precede the run's final status update. */
+	private alreadySettled(session: Session, node: TaskNode, run: TaskRun, outcome: PersistedOutcome): boolean {
+		const workerRecorded = run.kind === 'worker' && node.runId === run.id && node.result && node.result.at >= run.queuedAt;
+		const checks = node.verification?.checks ?? [];
+		const verifierRecorded = run.kind !== 'worker' && run.criteria?.length && node.verification && node.verification.at >= run.queuedAt &&
+			run.criteria.every((id) => checks.some((check) => check.id === id && check.by === run.kind &&
+				(!outcome.sessionId || check.sessionId === outcome.sessionId)));
+		// recordWorker and recordVerification each persist before finish. Reusing those records
+		// avoids appending the same verifier summary or auditing the same result twice.
+		const verified = verifierRecorded && (checks.some((check) => !check.met) || !missingVerification(node).length);
+		if ((workerRecorded && node.status === 'running') || (verified && node.status === 'verifying')) {
+			this.ctx.orchestrator.finish(this.access(session.id), node.id);
+		}
+		if (node.status === 'accepted' || node.status === 'rejected' || node.status === 'paused') {
+			const summary = node.result?.summary ?? node.rejection?.reason ?? outcome.report;
+			this.recoveredNotice(session, notificationFor(node, run, node.status, summary));
+		} else if (node.status !== 'verifying' || (!workerRecorded && !verifierRecorded)) {
+			return false;
+		}
+		run.status = outcome.paused ? 'paused' : outcome.ok ? 'completed' : 'failed';
+		run.finishedAt ??= node.finishedAt ?? Date.now();
+		return true;
+	}
+
+	private recoveredNotice(session: Session, item: RunNotification): void {
+		if (!session.inbox?.some((entry) => entry.id === item.id)) {
+			session.inbox = [...(session.inbox ?? []), item].slice(-MAX_INBOX);
+		}
+	}
+
+	/** Removal is final. Abort local work without persisting a cancellation to a deleted file. */
+	private forget(id: string): void {
+		this.deleted.add(id);
+		this.recovered.delete(id);
+		this.turnSnapshots.delete(id);
+		clearTimeout(this.notificationTimers.get(id));
+		this.notificationTimers.delete(id);
+		this.queues.delete(id);
+		for (const [key, run] of this.active) {
+			if (run.root === id) {
+				run.controller.abort(new Error('the chat was deleted'));
+				this.active.delete(key);
+			}
+		}
+		for (const wake of this.waiters.get(id) ?? []) {
+			wake();
+		}
+		this.waiters.delete(id);
 	}
 
 	private shutdown(): void {
-		for (const controller of this.controllers.values()) {
-			controller.abort(new Error('the extension host is shutting down'));
+		for (const { controller } of this.active.values()) {
+			controller.abort(new Error('the host is shutting down'));
 		}
 		for (const timer of this.notificationTimers.values()) {
 			clearTimeout(timer);
 		}
+		for (const waiters of this.waiters.values()) {
+			for (const wake of waiters) {
+				wake();
+			}
+		}
+		this.waiters.clear();
 		this.notificationTimers.clear();
-		this.controllers.clear();
 		this.active.clear();
 		this.queues.clear();
 	}
@@ -1614,7 +1736,10 @@ export class Runs extends Service {
 		this.queues.set(rootSessionId, queue);
 	}
 
-	private dequeue(rootSessionId: string, runId: string): void {
+	private abortRun(rootSessionId: string, runId: string, reason: string): void {
+		const key = runKey(rootSessionId, runId);
+		this.active.get(key)?.controller.abort(new Error(reason));
+		this.active.delete(key);
 		const queue = this.queues.get(rootSessionId);
 		if (!queue) {
 			return;
@@ -1637,22 +1762,23 @@ export class Runs extends Service {
 		for (let attempt = 0; attempt < roots.length; attempt += 1) {
 			this.rootCursor = (this.rootCursor + 1) % roots.length;
 			const root = roots[this.rootCursor]!;
-			const queue = this.queues.get(root) ?? [];
-			while (queue.length) {
-				const runId = queue[0]!;
-				const run = this.run(root, runId);
-				if (!run || run.status !== 'queued') {
-					queue.shift();
-					continue;
+			if (this.recovering.has(root)) {
+				continue;
+			}
+			const queue = this.queues.get(root)!;
+			const runs = this.session(root)?.runs;
+			for (let index = queue.length - 1; index >= 0; index -= 1) {
+				const id = queue[index]!;
+				const run = runs?.[id];
+				if (!run || run.id !== id || run.rootSessionId !== root || run.status !== 'queued') {
+					queue.splice(index, 1);
 				}
+			}
+			if (queue.length) {
 				// Verifiers unblock dependents, so they go first within one root.
-				const verifier = queue.find((id) => this.run(root, id)?.kind !== 'worker');
-				if (verifier) {
-					queue.splice(queue.indexOf(verifier), 1);
-					return this.run(root, verifier);
-				}
-				queue.shift();
-				return run;
+				const verifier = queue.findIndex((id) => runs?.[id]?.kind !== 'worker');
+				const [id] = queue.splice(Math.max(0, verifier), 1);
+				return runs?.[id!];
 			}
 		}
 		return undefined;
@@ -1762,7 +1888,7 @@ export class Runs extends Service {
 	 * that fresh object and save it.
 	 */
 	private save(session: Session): void {
-		if (this.disposed) {
+		if (this.disposed || this.deleted.has(session.id)) {
 			return;
 		}
 		let target = session;
@@ -1775,7 +1901,6 @@ export class Runs extends Service {
 				current.inbox = mergeInbox(current.inbox, session.inbox);
 				current.orchestration = { ...current.orchestration, ...session.orchestration };
 				current.taskGraph = session.taskGraph;
-				this.sessionCache.set(session.id, current);
 				target = current;
 			}
 		}
@@ -1783,20 +1908,12 @@ export class Runs extends Service {
 	}
 
 	private session(rootSessionId: string): Session | undefined {
-		const live = this.ctx.agent.liveSession(rootSessionId);
-		if (live) {
-			this.sessionCache.set(rootSessionId, live);
-			return live;
+		if (this.disposed || this.deleted.has(rootSessionId)) {
+			return undefined;
 		}
-		const cached = this.sessionCache.get(rootSessionId);
-		if (cached) {
-			return cached;
-		}
-		const loaded = this.ctx.sessions.get(rootSessionId);
-		if (loaded) {
-			this.sessionCache.set(rootSessionId, loaded);
-		}
-		return loaded;
+		// Sessions caches by physical file revision. A second cache would hide another client's
+		// last commit between a read-only board display and an explicit resume.
+		return this.ctx.agent.liveSession(rootSessionId) ?? this.ctx.sessions.get(rootSessionId);
 	}
 
 	private run(rootSessionId: string, runId: string): TaskRun | undefined {

@@ -334,7 +334,7 @@ suite('Per-file checkpoints', () => {
 				},
 			});
 			await kernel.ctx.plugin(fsTools);
-			await kernel.ctx.agent.runTurn({ text: 'write it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'write it', surface: 'test' });
 			assert.strictEqual(readFileSync(join(workspace, 'note.txt'), 'utf8'), 'written\n', 'the write itself is unaffected');
 			assert.deepStrictEqual(kernel.ctx.sessions.require(kernel.ctx.sessions.active()?.id ?? '').marks, [], 'and nothing is journaled');
 		} finally {
@@ -392,14 +392,14 @@ suite('Per-file checkpoints', () => {
 				},
 			});
 			await kernel.ctx.plugin(fsTools);
-			await kernel.ctx.agent.runTurn({ text: 'write it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'write it', surface: 'test' });
 			assert.strictEqual(readFileSync(join(workspace, 'guarded.txt'), 'utf8'), 'original\n', 'the refused write never ran');
 			assert.ok(/under policy/.test(told), `the model reads the reason: ${told}`);
 
-			await kernel.ctx.agent.runTurn({ text: 'read it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'read it', surface: 'test' });
 			assert.ok(/^reshaped: \d+ chars$/.test(told), `post-execute replaced what the model sees: ${told}`);
 
-			await kernel.ctx.agent.runTurn({ text: 'echo it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'echo it', surface: 'test' });
 			assert.ok(/echoed/.test(told), `a harness-shaped tool answers as JSON text: ${told}`);
 
 			assert.deepStrictEqual(wrapped, ['read_file', 'echo'], 'the wrapper saw exactly the calls that were dispatched');
@@ -432,8 +432,8 @@ suite('Per-file checkpoints', () => {
 				},
 			});
 			await kernel.ctx.plugin(fsTools);
-			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
-			await kernel.ctx.agent.runTurn({ text: 'two', surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'one', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'two', surface: 'test' });
 
 			const id = first.sessionId;
 			const session = kernel.ctx.sessions.require(id);

@@ -190,7 +190,7 @@ export interface TurnInput {
 	 * structured picks (a replay, a continue, an older session).
 	 */
 	referenceSpans?: ReferenceSpan[];
-	sessionId?: string;
+	sessionId: string;
 	policy?: Partial<SessionPolicy>;
 	/** Identifies the calling surface; events and approvals are routed by it. */
 	surface?: string;
@@ -629,19 +629,19 @@ export class Agent extends Service {
 	}
 
 	async runTurn(input: TurnInput): Promise<TurnResult> {
+		const session = this.ctx.sessions.claim(input.sessionId);
 		// The prompt is stored trimmed, and the pills move with the text they point into.
 		const submitted = trimWithSpans(input.text, input.referenceSpans);
 		let text = submitted.text;
 		let spans: ReferenceSpan[] = submitted.spans;
 		const trigger: GenerationTrigger = input.trigger ?? 'normal';
 		if (input.rewriteAt !== undefined && trigger !== 'normal') {
-			return { sessionId: input.sessionId ?? '', text: 'Error: only a new prompt can be edited.', promptKept: false };
+			return { sessionId: session.id, text: 'Error: only a new prompt can be edited.', promptKept: false };
 		}
 		const replay = trigger === 'swipe' || trigger === 'regenerate';
-		const target = replay ? (input.sessionId ?? this.ctx.sessions.active()?.id ?? '') : '';
 		// A swipe cuts the stored transcript as it starts: refuse it before the cut, not after.
-		if (target && this.turns.has(target)) {
-			return { sessionId: target, text: 'Error: a turn is already running in this chat.', promptKept: false };
+		if (this.turns.has(session.id)) {
+			return { sessionId: session.id, text: 'Error: a turn is already running in this chat.', promptKept: false };
 		}
 		// A swipe or a regenerate re-runs the prompt that is already there: the reply it produced is
 		// dropped here, and the variants it had are handed to `finish` so none of them is lost. What
@@ -651,10 +651,10 @@ export class Agent extends Service {
 		let restore: Message[] | undefined;
 		let restoreNotes: TurnNote[] | undefined;
 		if (replay) {
-			swipes = target ? this.ctx.sessions.swipeCarry(target) : undefined;
-			const replayed = target ? this.ctx.sessions.replayLast(target) : { text: '', replaced: [], notes: [] };
+			swipes = this.ctx.sessions.swipeCarry(session.id);
+			const replayed = this.ctx.sessions.replayLast(session.id);
 			if (!replayed.text && !replayed.attachments?.length && !replayed.referenceSpans?.length) {
-				return { sessionId: target, text: 'There is nothing to generate again yet.' };
+				return { sessionId: session.id, text: 'There is nothing to generate again yet.' };
 			}
 			// The stored prompt comes back exactly as it was written, its pills where they were.
 			const again = trimWithSpans(replayed.text, replayed.referenceSpans);
@@ -665,7 +665,6 @@ export class Agent extends Service {
 			restore = replayed.replaced;
 			restoreNotes = replayed.notes;
 		}
-		const session = input.sessionId ? (this.ctx.sessions.get(input.sessionId) ?? this.ctx.sessions.ensureActive(this.policyFor())) : this.ctx.sessions.ensureActive(this.policyFor());
 		// A replay cuts the last exchange before the turn begins. If the turn is refused, put that
 		// exchange back instead of leaving the chat without the prompt or the reply it replaced.
 		const restoreReplay = (): void => {
@@ -1255,7 +1254,7 @@ export class Agent extends Service {
 
 	/** Continues the suspended tool call of a session (after approval). */
 	async resume(sessionId: string, options: { surface?: string; signal?: AbortSignal } = {}): Promise<TurnResult> {
-		const session = this.ctx.sessions.require(sessionId);
+		const session = this.ctx.sessions.claim(sessionId);
 		const cursor = session.cursor;
 		if (!cursor || !Array.isArray(cursor.payload)) {
 			if (cursor) {
@@ -1333,7 +1332,7 @@ export class Agent extends Service {
 	 * a reader asking for this wants is the conversation folded now, not a tail that happens to fit.
 	 */
 	async compact(sessionId: string, instructions?: string, rebuild = false): Promise<string> {
-		const session = this.ctx.sessions.require(sessionId);
+		const session = this.ctx.sessions.claim(sessionId);
 		const before = session.modelContext?.covers ?? 0;
 		const context = await this.compactContext(
 			session,
@@ -2068,10 +2067,9 @@ export class Agent extends Service {
 			.join('\n');
 	}
 
-	stop(sessionId?: string): boolean {
-		const id = sessionId ?? this.ctx.sessions.active()?.id ?? '';
-		// A command with no target stops the one running turn even if the panel moved to another chat.
-		const turn = this.turns.get(id) ?? (sessionId === undefined && this.turns.size === 1 ? [...this.turns.values()][0] : undefined);
+	stop(sessionId: string): boolean {
+		this.ctx.sessions.require(sessionId);
+		const turn = this.turns.get(sessionId);
 		if (!turn) {
 			return false;
 		}
@@ -2144,20 +2142,8 @@ export class Agent extends Service {
 	 * before `fitRequest()` — automatic compaction and tool-output trimming may still shorten the
 	 * real request — and it never writes a session.
 	 */
-	async promptPreview(sessionId?: string): Promise<PromptPreview> {
-		const session = sessionId ? this.ctx.sessions.get(sessionId) : this.ctx.sessions.active();
-		if (!session) {
-			return {
-				sessionId: '',
-				title: '',
-				model: '',
-				contextForm: 'rendered',
-				messages: [],
-				tools: [],
-				tokens: 0,
-			};
-		}
-		this.ctx.sessions.verifyModelContext(session);
+	async promptPreview(sessionId: string): Promise<PromptPreview> {
+		const session = this.ctx.sessions.preview(sessionId);
 		const policy = { ...session.policy, ...this.policyFor(session) };
 		const config = this.ctx.settings.get(session);
 		const blocks = await this.promptBlocks({ ...session, policy });
@@ -2185,14 +2171,10 @@ export class Agent extends Service {
 	}
 
 	/** Token-budget breakdown for /context. */
-	contextReport(): string {
-		const session = this.ctx.sessions.active();
-		if (!session) {
-			return 'No active session.';
-		}
+	contextReport(sessionId: string): string {
+		const session = this.ctx.sessions.preview(sessionId);
 		const config = this.ctx.settings.get(session);
 		const form = config.contextForm;
-		this.ctx.sessions.verifyModelContext(session);
 		const runtimeEnabled = config.prompts.find((entry) => entry.id === COMONAD_BLOCK.runtime)?.enabled !== false;
 		const modelHistory = buildModelHistory(session.transcript, session.modelContext, form, runtimeEnabled ? session.runtime : []);
 		const sum = (role: Message['role']) =>

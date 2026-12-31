@@ -327,7 +327,7 @@ suite('Images', () => {
 			});
 			const seen: ImagePart[][] = [];
 			kernel.ctx.on('agent/tool-result', (_ref, _call, _output, images) => seen.push(images ?? []));
-			const result = await kernel.ctx.agent.runTurn({ text: 'look', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'look', surface: 'test' });
 			assert.strictEqual(result.text, 'saw it');
 			const session = kernel.ctx.sessions.require(result.sessionId);
 			const tool = session.transcript.find((message) => message.role === 'tool');
@@ -362,7 +362,7 @@ suite('Images', () => {
 					return { message: { role: 'assistant', content: 'text only' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: '', attachments: [image], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: '', attachments: [image], surface: 'test' });
 			assert.strictEqual(result.text, 'text only');
 			assert.strictEqual(calls, 2, 'one refusal, one text retry');
 			const carrying = first.filter((message) => message.attachments?.some((part) => part.kind === 'image'));
@@ -400,7 +400,7 @@ suite('Images', () => {
 					throw new TypeError('terminated');
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: '', attachments: [image], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: '', attachments: [image], surface: 'test' });
 			assert.match(result.text, /terminated/);
 			assert.strictEqual(calls, 1);
 		} finally {
@@ -426,7 +426,7 @@ suite('Images', () => {
 					return { message: { role: 'assistant', content: 'text only' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: '', attachments: [image], surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: '', attachments: [image], surface: 'test' });
 			assert.strictEqual(result.text, 'text only');
 			assert.strictEqual(calls, 3, 'the picture was tried twice, then the text was sent');
 			assert.deepStrictEqual(sawImages, [true, true, false]);

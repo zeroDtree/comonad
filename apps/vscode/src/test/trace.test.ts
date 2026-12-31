@@ -32,7 +32,7 @@ suite('Decision trace in a turn', () => {
 		try {
 			kernel.ctx.tools.register(probe());
 			useFakeModel(kernel, { name: 'test', chat: answer([call('probe_read')]) });
-			await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			const event = kernel.ctx.decisions.recent(10).find((entry) => entry.tool_name === 'probe_read');
 			assert.ok(event);
 			assert.strictEqual(event.event, 'dispatch_started');

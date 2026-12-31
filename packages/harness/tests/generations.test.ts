@@ -94,7 +94,7 @@ suite('Generations and prompt layout', () => {
 					return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'use a tool', sessionId: 'core-tools-off' });
+			const result = await kernel.ctx.agent.runTurn({ text: 'use a tool', sessionId: kernel.sessionId });
 			assert.strictEqual(result.text, 'done');
 			assert.deepStrictEqual(requests[0]!.tools, [], 'the core Tools block being off sends no tools');
 			assert.strictEqual(ran, 0, 'and a call made anyway never runs');
@@ -151,7 +151,7 @@ suite('Generations and prompt layout', () => {
 					return { message: { role: 'assistant', content: 'done' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'use a tool', sessionId: 'tool-layout' });
+			const result = await kernel.ctx.agent.runTurn({ text: 'use a tool', sessionId: kernel.sessionId });
 			assert.strictEqual(result.text, 'done');
 			assert.strictEqual(attempts, 2, 'the rejection went back to the model once');
 			assert.deepStrictEqual(requests[0]!.tools[0], 'z_probe', 'the offered list follows the configured order');
@@ -177,7 +177,7 @@ suite('Generations and prompt layout', () => {
 					return { message: { role: 'assistant', content: 'ok' }, toolCalls: [], usage: { input: 1, output: 1 } };
 				},
 			});
-			const first = await kernel.ctx.agent.runTurn({ text: 'one', surface: 'test' });
+			const first = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'one', surface: 'test' });
 			await kernel.ctx.agent.runTurn({ text: 'two', surface: 'test', sessionId: first.sessionId });
 			assert.strictEqual(seen[0]![0]!.content, seen[1]![0]!.content, 'the stable system prompt did not move');
 			const runtimeOf = (messages: Message[]) =>

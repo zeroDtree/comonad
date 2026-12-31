@@ -388,7 +388,7 @@ suite('Comonad domain', () => {
 					},
 				]),
 			);
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(executed, 2);
 			assert.strictEqual(requests, 1, 'the stop prevents the next model round');
 			assert.strictEqual(result.stopped, true);
@@ -436,7 +436,7 @@ suite('Comonad domain', () => {
 					},
 				]),
 			);
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(executed, 1, 'the first turn may still use its tools');
 			assert.strictEqual(requests, 1, 'the second model round is not sent');
 			assert.strictEqual(result.budget?.stopped, 'turns');
@@ -479,7 +479,7 @@ suite('Comonad domain', () => {
 					},
 				]),
 			);
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(requests, 1);
 			assert.strictEqual(executed, 0, 'no tool runs after the token budget is spent');
 			assert.strictEqual(result.budget?.stopped, 'tokens');
@@ -509,7 +509,7 @@ suite('Comonad domain', () => {
 					};
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			assert.strictEqual(result.budget?.stopped, 'milliseconds');
 			assert.strictEqual(result.stopped, true);
 		} finally {

@@ -302,7 +302,7 @@ suite('Cordis kernel', () => {
 			kernel.ctx.sessions.save(session);
 
 			await kernel.ctx.agent.runTurn({ text: 'hi', sessionId: 'nowin' });
-			const report = kernel.ctx.agent.contextReport();
+			const report = kernel.ctx.agent.contextReport(kernel.sessionId);
 			assert.ok(report.includes(String(DEFAULT_CONTEXT_WINDOW)), 'the report names the window in use');
 			assert.ok(report.includes('a fallback'), 'and does not pass a guess off as the model’s own number');
 			assert.ok(report.includes('Set `contextWindow` on its provider'), 'and says how to correct it');

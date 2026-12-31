@@ -111,7 +111,12 @@ export function sessionsView(ctx: Context): void {
 		await vscode.commands.executeCommand('comonad.openChat');
 	});
 	registerCommand(ctx, 'comonad.forkSession', () => {
-		const session = ctx.sessions.fork();
+		const source = ctx.sessions.active();
+		if (!source) {
+			void vscode.window.showInformationMessage('Comonad: no session to fork.');
+			return;
+		}
+		const session = ctx.sessions.fork(source.id);
 		void vscode.window.showInformationMessage(`Comonad: forked into "${session.title}".`);
 	});
 	registerCommand(ctx, 'comonad.renameSession', async (id) => {

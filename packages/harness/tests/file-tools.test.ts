@@ -735,8 +735,10 @@ suite('Comonad domain', () => {
 			stored.title = 'Edited';
 			writeFileSync(file, JSON.stringify(stored));
 			assert.strictEqual(kernel.ctx.sessions.get('cache-save')?.title, 'Edited', 'a hand edit still wins');
-			session.title = 'Soon';
-			kernel.ctx.sessions.saveSoon(session);
+			assert.throws(() => kernel.ctx.sessions.saveSoon(session), /stale session/);
+			const current = kernel.ctx.sessions.require('cache-save');
+			current.title = 'Soon';
+			kernel.ctx.sessions.saveSoon(current);
 			kernel.ctx.sessions.flush();
 			assert.strictEqual(JSON.parse(readFileSync(file, 'utf8')).title, 'Soon');
 		} finally {

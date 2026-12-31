@@ -318,9 +318,9 @@ suite('Comonad domain', () => {
 				},
 			});
 			const workspace = kernel.host.workspace();
-			await kernel.ctx.agent.runTurn({ text: 'make it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make it', surface: 'test' });
 			assert.ok(existsSync(join(workspace, 'made.txt')), 'the first turn wrote the file');
-			await kernel.ctx.agent.runTurn({ text: 'clean it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'clean it', surface: 'test' });
 			assert.strictEqual(ran, 1, 'the owned rm reached the tool without an approval');
 		} finally {
 			await kernel.dispose();
@@ -357,7 +357,7 @@ suite('Comonad domain', () => {
 					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
 				},
 			});
-			await kernel.ctx.agent.runTurn({ text: 'probe and clean', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'probe and clean', surface: 'test' });
 			assert.strictEqual(ran, 1, 'the same-command create+delete reached the tool');
 		} finally {
 			await kernel.dispose();
@@ -393,7 +393,7 @@ suite('Comonad domain', () => {
 			const workspace = kernel.host.workspace();
 			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
 			await kernel.ctx.checkpoints.record(workspace, session.id, 0, 'legacy.txt', null, '0000000000000000000000000000000000000000');
-			await kernel.ctx.agent.runTurn({ text: 'remove it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'remove it', surface: 'test' });
 			assert.strictEqual(ran, 1, 'the journal restored the created path');
 		} finally {
 			await kernel.dispose();
@@ -458,7 +458,7 @@ suite('Comonad domain', () => {
 					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
 				},
 			});
-			await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'clean probe', surface: 'test' });
 			assert.strictEqual(reviews, 1, 'the reviewer was asked once');
 			assert.strictEqual(approvals, 0, 'the reviewer answered without a surface');
 			assert.strictEqual(ran, 1, 'the approved command ran');
@@ -508,7 +508,7 @@ suite('Comonad domain', () => {
 					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
 				},
 			});
-			await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'clean probe', surface: 'test' });
 			assert.strictEqual(ran, 0, 'a declined command does not run');
 			assert.match(asked ?? '', /independent review declined/);
 			assert.match(asked ?? '', /cannot verify/);
@@ -553,7 +553,7 @@ suite('Comonad domain', () => {
 					return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
 				},
 			});
-			await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'clean probe', surface: 'test' });
 			assert.strictEqual(ran, 0);
 			assert.match(asked ?? '', /independent review unavailable/);
 			assert.match(asked ?? '', /review exploded/);
@@ -604,7 +604,7 @@ suite('Comonad domain', () => {
 						return { message: { role: 'assistant', content: '', toolCalls: [toolCall] }, toolCalls: [toolCall], usage: { input: 1, output: 1 } };
 					},
 				});
-				await kernel.ctx.agent.runTurn({ text: 'clean probe', surface: 'test' });
+				await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'clean probe', surface: 'test' });
 				assert.strictEqual(ran, runExpected, `${dangerousCommands}/${approvalResponse}: run count`);
 				assert.strictEqual(approvals, 0, `${dangerousCommands}/${approvalResponse}: no surface`);
 				assert.strictEqual(reviews, dangerousCommands === 'llm_review' ? 1 : 0, `${dangerousCommands}/${approvalResponse}: review count`);

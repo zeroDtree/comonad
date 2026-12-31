@@ -729,7 +729,7 @@ suite('Cordis kernel', () => {
 				},
 			});
 			await kernel.ctx.plugin(fsTools);
-			const turn = await kernel.ctx.agent.runTurn({ text: 'write it', surface: 'test' });
+			const turn = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'write it', surface: 'test' });
 			assert.strictEqual(readFileSync(join(kernel.host.workspace(), 'sealed.txt'), 'utf8'), 'original\n', 'the policy plugin refused the write');
 			assert.ok(
 				/sealed by the policy plugin/.test(told),
@@ -738,7 +738,7 @@ suite('Cordis kernel', () => {
 				)}`,
 			);
 
-			await kernel.ctx.agent.runTurn({ text: 'echo it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'echo it', surface: 'test' });
 			assert.ok(/echoed/.test(told), `a tool from a harness definition answers as JSON text: ${told}`);
 			assert.deepStrictEqual(
 				(kernel.ctx.get('book') as { seen: string[] }).seen,

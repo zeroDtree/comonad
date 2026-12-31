@@ -177,7 +177,7 @@ suite('Orchestrator task loop', () => {
 			const estimates: string[] = [];
 			kernel.ctx.on('agent/estimate', (ref) => estimates.push(ref.sessionId));
 
-			await kernel.ctx.agent.runTurn({ text: 'make made.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make made.txt', surface: 'test' });
 
 			assert.strictEqual(readFileSync(join(workspace, 'made.txt'), 'utf8'), 'made\n');
 			const parent = kernel.ctx.sessions.active()!;
@@ -303,7 +303,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'make a.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make a.txt', surface: 'test' });
 
 			const parent = kernel.ctx.sessions.active()!;
 			const node = parent.taskGraph!.nodes[0]!;
@@ -381,7 +381,7 @@ suite('Orchestrator task loop', () => {
 				},
 			});
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'map it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'map it', surface: 'test' });
 			assert.match(childSystem, /Native run budget: 40 turns, 50 tools\./, 'the child copies the root limits');
 			assert.doesNotMatch(childSystem, /Native run budget: 1 turns, 1 tools\./, 'the child default is ignored');
 			assert.doesNotMatch(childSystem, /Native run budget: 6 turns, 25 tools\./, 'the role default is ignored under inherit');
@@ -430,7 +430,7 @@ suite('Orchestrator task loop', () => {
 				},
 			});
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'map it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'map it', surface: 'test' });
 			const session = kernel.ctx.sessions.active()!;
 			const node = session.taskGraph!.nodes[0]!;
 			assert.strictEqual(node.status, 'accepted', 'a longer report must not be read as invalid output');
@@ -518,7 +518,7 @@ suite('Orchestrator task loop', () => {
 			await kernel.ctx.plugin(messageTools);
 			await kernel.ctx.plugin(orchestrateTools);
 
-			await kernel.ctx.agent.runTurn({ text: 'make both files', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make both files', surface: 'test' });
 
 			assert.strictEqual(readFileSync(join(workspace, 'a.txt'), 'utf8'), 'a\n');
 			assert.strictEqual(readFileSync(join(workspace, 'b.txt'), 'utf8'), 'b\n');
@@ -620,7 +620,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'auto run', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'auto run', surface: 'test' });
 			assert.strictEqual(readFileSync(join(workspace, 'auto.txt'), 'utf8'), 'auto\n');
 			assert.strictEqual(kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!.status, 'accepted');
 		} finally {
@@ -675,7 +675,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'dependent auto', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'dependent auto', surface: 'test' });
 			assert.deepStrictEqual(order, ['a', 'b']);
 			assert.deepStrictEqual(
 				kernel.ctx.sessions.active()!.taskGraph!.nodes.map((node) => node.status),
@@ -744,7 +744,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			const turn = kernel.ctx.agent.runTurn({ text: 'detach run', surface: 'test' });
+			const turn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'detach run', surface: 'test' });
 			await turn;
 			assert.ok(childStarted, 'the child was started');
 			assert.strictEqual(existsSync(join(workspace, 'detach.txt')), false, 'the turn returned before the child wrote');
@@ -807,7 +807,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'queue them', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'queue them', surface: 'test' });
 			const statuses = kernel.ctx.sessions.active()!.taskGraph!.nodes.map((node) => node.status).sort();
 			assert.deepStrictEqual(statuses, ['queued', 'running']);
 			release();
@@ -875,7 +875,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'cancel one', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'cancel one', surface: 'test' });
 			const statusOf = (id: string): string | undefined =>
 				kernel.ctx.sessions.active()!.taskGraph?.nodes.find((node) => node.id === id)?.status;
 			assert.strictEqual(statusOf('a'), 'cancelled');
@@ -957,7 +957,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'stop one', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'stop one', surface: 'test' });
 
 			await aStarted;
 			const rootId = kernel.ctx.sessions.active()!.id;
@@ -1072,7 +1072,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'stop all', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'stop all', surface: 'test' });
 
 			await startedBoth;
 			const rootId = kernel.ctx.sessions.active()!.id;
@@ -1148,7 +1148,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'pause it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'pause it', surface: 'test' });
 			const rootId = kernel.ctx.sessions.active()!.id;
 
 			const paused = Date.now() + 3000;
@@ -1189,7 +1189,7 @@ suite('Orchestrator task loop', () => {
 				}),
 			);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'stop it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'stop it', surface: 'test' });
 			await aStarted;
 			const rootId = kernel.ctx.sessions.active()!.id;
 			await kernel.ctx.runs.stop(rootId, ['a']);
@@ -1230,7 +1230,7 @@ suite('Orchestrator task loop', () => {
 		try {
 			useFakeModel(kernel, stopFixture({ started: () => startedA(), wake: () => (wakes += 1) }));
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'stop quietly', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'stop quietly', surface: 'test' });
 			await aStarted;
 			const rootId = kernel.ctx.sessions.active()!.id;
 			await kernel.ctx.runs.stop(rootId, ['a']);
@@ -1310,7 +1310,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'notify me', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'notify me', surface: 'test' });
 			release();
 			const synthetic = (): boolean =>
 				kernel.ctx.sessions.active()!.transcript.some((message) => message.role === 'user' && message.synthetic === true);
@@ -1407,8 +1407,8 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'dispatch', surface: 'test' });
-			const userTurn = kernel.ctx.agent.runTurn({ text: 'chat now', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'dispatch', surface: 'test' });
+			const userTurn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'chat now', surface: 'test' });
 			await userRunning;
 			releaseChild();
 			// The settled notice may not take the chat while the user turn owns it. Wait for the run to
@@ -1485,7 +1485,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'quiet', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'quiet', surface: 'test' });
 			release();
 			await waitFor('the run to settle', () => kernel.ctx.sessions.active()!.taskGraph?.nodes[0]?.status === 'accepted');
 			await quiet(kernel);
@@ -1567,9 +1567,9 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
-			await kernel.ctx.agent.runTurn({ text: 'dispatch', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'dispatch', surface: 'test' });
 			const controller = new AbortController();
-			const held = kernel.ctx.agent.runTurn({ text: 'hold', surface: 'test', signal: controller.signal });
+			const held = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'hold', surface: 'test', signal: controller.signal });
 			await holdingStarted;
 			releaseChild();
 			// The settled notice must not take the chat while the held turn owns it.
@@ -1665,7 +1665,7 @@ suite('Orchestrator task loop', () => {
 			const timeout = new Promise<never>((_resolve, reject) => {
 				timer = setTimeout(() => reject(new Error('alpha was not recorded while beta still ran')), 1_500);
 			});
-			const turn = kernel.ctx.agent.runTurn({ text: 'read both', surface: 'test' });
+			const turn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'read both', surface: 'test' });
 			try {
 				await Promise.race([seen, timeout]);
 			} finally {
@@ -1934,6 +1934,7 @@ suite('Orchestrator task loop', () => {
 			await kernel.ctx.plugin(orchestrateTools);
 			await kernel.ctx.plugin(planTools);
 			await kernel.ctx.agent.runTurn({
+				sessionId: kernel.sessionId,
 				text: 'plan it',
 				surface: 'test',
 				policy: { workMode: 'plan', approval: 'whitelist_accept', network: false },
@@ -2005,7 +2006,7 @@ suite('Orchestrator task loop', () => {
 			await kernel.ctx.plugin(fsTools);
 			await kernel.ctx.plugin(orchestrateTools);
 			await kernel.ctx.plugin(planTools);
-			await kernel.ctx.agent.runTurn({ text: 'plan it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'plan it', surface: 'test' });
 
 			const parent = kernel.ctx.sessions.active()!;
 			const node = parent.taskGraph!.nodes[0]!;
@@ -2068,7 +2069,7 @@ suite('Orchestrator task loop', () => {
 			});
 			await kernel.ctx.plugin(orchestrateTools);
 			await kernel.ctx.plugin(planTools);
-			await kernel.ctx.agent.runTurn({ text: 'plan it', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'plan it', surface: 'test' });
 
 			const session = kernel.ctx.sessions.active()!;
 			const planPath = join(workspace, '.comonad', 'plans', session.id, 'plan.md');
@@ -2251,7 +2252,7 @@ suite('Verifier acceptance mapping', () => {
 			call: { id: 'run-check', name: 'run_shell_test', arguments: JSON.stringify({ command: 'true', description: 'run the check' }) },
 		});
 		try {
-			await kernel.ctx.agent.runTurn({ text: 'make made.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make made.txt', surface: 'test' });
 			const node = kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!;
 			assert.strictEqual(node.status, 'accepted');
 			assert.strictEqual(node.verification?.checks[0]?.id, 'check');
@@ -2271,7 +2272,7 @@ suite('Verifier acceptance mapping', () => {
 			evidence: [{ kind: 'command', command: 'true', exitCode: 0 }],
 		});
 		try {
-			await kernel.ctx.agent.runTurn({ text: 'make made.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make made.txt', surface: 'test' });
 			const node = kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!;
 			assert.strictEqual(node.status, 'rejected');
 			assert.strictEqual(node.rejection?.code, 'verification_unavailable');
@@ -2294,7 +2295,7 @@ suite('Verifier acceptance mapping', () => {
 			call: { id: 'run-check', name: 'run_shell_test', arguments: JSON.stringify({ command: 'true', description: 'run the check' }) },
 		});
 		try {
-			await kernel.ctx.agent.runTurn({ text: 'make made.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make made.txt', surface: 'test' });
 			const node = kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!;
 			assert.strictEqual(node.status, 'accepted');
 			assert.strictEqual(node.verification?.checks[0]?.evidence?.length, 16);
@@ -2314,7 +2315,7 @@ suite('Verifier acceptance mapping', () => {
 			},
 		});
 		try {
-			await kernel.ctx.agent.runTurn({ text: 'make made.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make made.txt', surface: 'test' });
 			const node = kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!;
 			assert.strictEqual(node.status, 'accepted');
 			assert.strictEqual(node.attempts, 1, 'the repair does not spend an attempt');
@@ -2331,7 +2332,7 @@ suite('Verifier acceptance mapping', () => {
 			call: { id: 'run-check', name: 'run_shell_test', arguments: JSON.stringify({ command: 'true', description: 'run the check' }) },
 		});
 		try {
-			await kernel.ctx.agent.runTurn({ text: 'make made.txt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'make made.txt', surface: 'test' });
 			const node = kernel.ctx.sessions.active()!.taskGraph!.nodes[0]!;
 			assert.strictEqual(node.status, 'accepted');
 			const evidence = node.verification?.checks[0]?.evidence ?? [];
@@ -2376,7 +2377,7 @@ suite('Context compaction', () => {
 					return reply('answered');
 				},
 			});
-			const result = await kernel.ctx.agent.runTurn({ text: 'new prompt', surface: 'test' });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'new prompt', surface: 'test' });
 			assert.strictEqual(result.text, 'answered');
 			assert.strictEqual(sawPrompt, true, 'the prompt is on disk before the summarizer starts');
 			assert.strictEqual(summaryRequest?.reasoningEffort, 'none');

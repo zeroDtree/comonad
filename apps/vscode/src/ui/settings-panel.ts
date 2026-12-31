@@ -1107,7 +1107,9 @@ export function settingsPanel(ctx: Context): void {
 					break;
 				}
 				case 'inspectPrompts': {
-					void panel.webview.postMessage({ type: 'inspectPrompts', preview: await ctx.agent.promptPreview() });
+					const session = ctx.sessions.active();
+					const preview = session ? await ctx.agent.promptPreview(session.id) : { sessionId: '', messages: [], tools: [], tokens: 0 };
+					void panel.webview.postMessage({ type: 'inspectPrompts', preview });
 					break;
 				}
 				case 'savePrompts': {

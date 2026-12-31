@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { abortable } from '../src/lib/cancel';
@@ -102,7 +102,7 @@ suite('Cancellation', () => {
 			});
 			const controller = new AbortController();
 			controller.abort();
-			const result = await kernel.ctx.agent.runTurn({ text: 'go', surface: 'test', signal: controller.signal });
+			const result = await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test', signal: controller.signal });
 			assert.strictEqual(result.stopped, true);
 			assert.strictEqual(chats, 0, 'the model was never asked');
 		} finally {
@@ -126,6 +126,7 @@ suite('Cancellation', () => {
 				entered = resolvePromise;
 			});
 			const turn = kernel.ctx.agent.runTurn({
+				sessionId: kernel.sessionId,
 				text: 'go',
 				surface: 'test',
 				resolveAttachments: async () => {
@@ -135,7 +136,7 @@ suite('Cancellation', () => {
 				},
 			});
 			await building;
-			assert.strictEqual(kernel.ctx.agent.stop(), true, 'the turn is owned before prompt building finishes');
+			assert.strictEqual(kernel.ctx.agent.stop(kernel.sessionId), true, 'the turn is owned before prompt building finishes');
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
 			assert.strictEqual(chats, 0, 'the model was never asked');
@@ -166,7 +167,7 @@ suite('Cancellation', () => {
 				sessionId: 'swipe-stop',
 				surface: 'test',
 			});
-			assert.strictEqual(kernel.ctx.agent.stop(), true, 'the turn is owned as soon as runTurn starts');
+			assert.strictEqual(kernel.ctx.agent.stop(kernel.sessionId), true, 'the turn is owned as soon as runTurn starts');
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
 			const after = kernel.ctx.sessions.require('swipe-stop').transcript;
@@ -197,7 +198,7 @@ suite('Cancellation', () => {
 				sessionId: 'swipe-notes',
 				surface: 'test',
 			});
-			assert.strictEqual(kernel.ctx.agent.stop(), true, 'the turn is owned as soon as runTurn starts');
+			assert.strictEqual(kernel.ctx.agent.stop(kernel.sessionId), true, 'the turn is owned as soon as runTurn starts');
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
 			const after = kernel.ctx.sessions.require('swipe-notes');
@@ -221,7 +222,7 @@ suite('Cancellation', () => {
 			kernel.ctx.on('agent/turn-start', (_ref, text) => {
 				seen.push(text);
 			});
-			await kernel.ctx.agent.runTurn({ text: 'the prompt', surface: 'test' });
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'the prompt', surface: 'test' });
 			assert.deepStrictEqual(seen, ['the prompt'], 'a subscriber gets the prompt, not the previous reply');
 		} finally {
 			await kernel.dispose();
@@ -303,9 +304,9 @@ suite('Cancellation', () => {
 					};
 				},
 			});
-			const turn = kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const turn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			await running;
-			assert.strictEqual(kernel.ctx.agent.stop(), true);
+			assert.strictEqual(kernel.ctx.agent.stop(kernel.sessionId), true);
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
 			const session = kernel.ctx.sessions.active();
@@ -343,9 +344,9 @@ suite('Cancellation', () => {
 			});
 			// A surface that never answers: only the turn's signal can settle this request.
 			kernel.ctx.on('approval/request', () => new Promise(() => undefined));
-			const turn = kernel.ctx.agent.runTurn({ text: 'go', surface: 'test' });
+			const turn = kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'go', surface: 'test' });
 			await waitFor('the turn to suspend on the approval', () => Boolean(kernel.ctx.sessions.active()?.cursor));
-			assert.strictEqual(kernel.ctx.agent.stop(), true);
+			assert.strictEqual(kernel.ctx.agent.stop(kernel.sessionId), true);
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
 			const session = kernel.ctx.sessions.active();
@@ -393,7 +394,7 @@ suite('Cancellation', () => {
 			kernel.ctx.on('approval/request', () => new Promise(() => undefined));
 			const turn = kernel.ctx.agent.runTurn({ text: 'two', sessionId: 'reused-id', surface: 'test' });
 			await waitFor('the resumed turn to suspend', () => Boolean(kernel.ctx.sessions.require('reused-id').cursor));
-			assert.strictEqual(kernel.ctx.agent.stop(), true);
+			assert.strictEqual(kernel.ctx.agent.stop(kernel.sessionId), true);
 			const result = await within(turn);
 			assert.strictEqual(result.stopped, true);
 			const transcript = kernel.ctx.sessions.require('reused-id').transcript;
@@ -841,6 +842,7 @@ suite('Turn settlement', () => {
 			// A second kernel is the window reload: same session file, empty Agent memo.
 			reloaded = await createTestKernel();
 			assert.deepStrictEqual(reloaded.ctx.sessions.list(), [], 'the reloaded host starts with no chat of its own');
+			mkdirSync(reloaded.host.storage.sessions, { recursive: true });
 			copyFileSync(
 				join(kernel.host.storage.sessions, `${session.id}.json`),
 				join(reloaded.host.storage.sessions, `${session.id}.json`),

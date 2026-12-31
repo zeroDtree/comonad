@@ -78,10 +78,15 @@ export async function undoHunkAction(ctx: Context, scope: JournalScope, path: st
 	}
 	const workspaceEdit = new vscode.WorkspaceEdit();
 	workspaceEdit.replace(uri, new vscode.Range(document.positionAt(edit.start), document.positionAt(edit.end)), edit.text);
+	// VS Code owns the asynchronous buffer edit. Check again before saving because another
+	// process may have taken over while the editor was applying it.
+	const sessions = ctx.get('sessions');
+	sessions?.assertWritable(scope.sessionId);
 	if (!(await vscode.workspace.applyEdit(workspaceEdit))) {
 		throw new Error('the editor refused the change');
 	}
 	const text = document.getText();
+	sessions?.assertWritable(scope.sessionId);
 	if (!(await document.save())) {
 		throw new Error('the file could not be saved');
 	}

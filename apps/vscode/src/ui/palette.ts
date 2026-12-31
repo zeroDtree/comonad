@@ -30,7 +30,8 @@ export function palette(ctx: Context): void {
 	registerCommand(ctx, 'comonad.showDecisionTrace', () => showDecisionTrace(ctx));
 
 	registerCommand(ctx, 'comonad.stop', () => {
-		if (!ctx.agent.stop()) {
+		const session = ctx.sessions.active();
+		if (!session || !ctx.agent.stop(session.id)) {
 			void vscode.window.showInformationMessage('Comonad: nothing is running.');
 		}
 	});

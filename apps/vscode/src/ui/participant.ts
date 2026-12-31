@@ -108,7 +108,7 @@ export function participant(ctx: Context): void {
 			try {
 				const result = await ctx.agent.runTurn({
 					text,
-					sessionId: ctx.sessions.active()?.id,
+					sessionId: ctx.sessions.ensureActive(ctx.agent.policyFor()).id,
 					attachments: notes.length ? notes : undefined,
 					policy: handled.policy,
 					surface,

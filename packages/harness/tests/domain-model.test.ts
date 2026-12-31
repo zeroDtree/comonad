@@ -367,9 +367,7 @@ suite('Comonad domain', () => {
 	test('the agent previews the assembled message sequence', async () => {
 		const kernel = await createTestKernel();
 		try {
-			const empty = await kernel.ctx.agent.promptPreview();
-			assert.deepStrictEqual(empty.messages, [], 'no active chat yields an empty message list');
-			assert.strictEqual(empty.sessionId, '');
+			await assert.rejects(kernel.ctx.agent.promptPreview('missing'), /unknown session/);
 
 			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor(), 'inspect-preview');
 			session.transcript = [

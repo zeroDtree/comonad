@@ -334,7 +334,7 @@ suite('Comonad domain', () => {
 		assert.match(panel, /case 'savePrompts'/, 'and writes the edited block layout back');
 		assert.match(panel, /case 'inspectPrompts'/, 'and the assembled-message preview');
 		assert.match(panel, /ctx\.agent\.promptBlocks/, 'with the agent’s own named blocks');
-		assert.match(panel, /ctx\.agent\.promptPreview\(\)/, 'and the assembled messages');
+		assert.match(panel, /ctx\.agent\.promptPreview\(session\.id\)/, 'and the assembled messages');
 
 		assert.ok(!/id="pr-title"/.test(panel) && !/id="pr-view"/.test(panel), 'no side-by-side preview column');
 

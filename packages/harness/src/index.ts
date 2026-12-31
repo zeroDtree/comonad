@@ -20,7 +20,7 @@ export {
 	type ToolSpec,
 	type WorkMode,
 } from './lib/types';
-export { type Deletion, inWorkspace, markForRestore, type Session, type SessionUsage } from './services/sessions';
+export { type Deletion, inWorkspace, listSessions, markForRestore, type Session, type SessionUsage } from './services/sessions';
 export type { SessionPolicy, TurnRef, ApprovalRequest, QuestionRequest } from './lib/types';
 export type { TurnInput, TurnResult } from './services/agent';
 export { createModelBridgePlugin, ModelBridgeClient, type ModelBridgeOptions } from './services/model-bridge-client';
