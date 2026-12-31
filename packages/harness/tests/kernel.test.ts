@@ -542,11 +542,12 @@ suite('Cordis kernel', () => {
 				2,
 				'a later turn does not move a card that is already placed',
 			);
-			const clamped = kernel.ctx.sessions.require('quiet-anchor');
-			clamped.quietReplies = [{ ...clamped.quietReplies![0]!, anchor: 99 }];
-			kernel.ctx.sessions.save(clamped);
+			// Simulate a real edit. Rewriting identical bytes can leave the entire file
+			// stamp unchanged when the filesystem clock has not ticked yet.
 			const quietFile = join(kernel.host.storage.sessions, 'quiet-anchor.json');
-			writeFileSync(quietFile, readFileSync(quietFile));
+			const edited = JSON.parse(readFileSync(quietFile, 'utf8'));
+			edited.quietReplies[0].anchor = 99;
+			writeFileSync(quietFile, JSON.stringify(edited, null, 2));
 			assert.strictEqual(
 				kernel.ctx.sessions.require('quiet-anchor').quietReplies?.[0]?.anchor,
 				4,

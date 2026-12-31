@@ -929,6 +929,10 @@ function gitInput(repo: Repo, args: string[], input: string | Buffer, index?: st
 		});
 		let stdout = '';
 		let stderr = '';
+		let inputError: Error | undefined;
+		// Git can exit before reading its pipe. The stream reports EPIPE separately
+		// from the child exit, even on a successful command with no input.
+		child.stdin.on('error', error => { inputError = error; });
 		const timer = setTimeout(() => child.kill(), 15_000);
 		child.stdout.setEncoding('utf8');
 		child.stderr.setEncoding('utf8');
@@ -944,9 +948,13 @@ function gitInput(repo: Repo, args: string[], input: string | Buffer, index?: st
 		});
 		child.on('close', (code) => {
 			clearTimeout(timer);
-			resolvePromise({ code, stdout, stderr });
+			if (inputError && input.length) {
+				resolvePromise({ code: code || 1, stdout, stderr: stderr || inputError.message });
+			} else {
+				resolvePromise({ code, stdout, stderr });
+			}
 		});
-		child.stdin.end(input);
+		child.stdin.end(input.length ? input : undefined);
 	});
 }
 

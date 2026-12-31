@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { constrainPolicy, sandboxModeForHost } from '../contracts/access';
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/attachments';
@@ -511,8 +511,8 @@ export function listSessions(dir: string, workspace?: string): Session[] {
 		(workspace === undefined || inWorkspace(session, workspace)));
 }
 
-function fileStamp(stat: Stats): string {
-	return `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+function fileStamp(stat: BigIntStats): string {
+	return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
 }
 
 /** Session JSON is unversioned. Its nested task graphs already carry a schema number. */
@@ -578,7 +578,7 @@ export class SessionStore {
 		// between read and stat. A pre-claim snapshot may never overwrite that replacement.
 		const fd = openSync(this.file(id), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 		try {
-			const stat = fstatSync(fd);
+			const stat = fstatSync(fd, { bigint: true });
 			if (!stat.isFile()) {
 				throw new Error(`session ${id} is not a regular file`);
 			}
@@ -786,7 +786,7 @@ export class SessionStore {
 			}
 			throw error;
 		}
-		this.revisions.set(session, { id: session.id, parentId: session.parentId, stamp: fileStamp(statSync(file)) });
+		this.revisions.set(session, { id: session.id, parentId: session.parentId, stamp: fileStamp(statSync(file, { bigint: true })) });
 	}
 
 	/** Resolve descendants from the durable store under the same fence as the removal. */
@@ -823,12 +823,12 @@ export class SessionStore {
 
 	/** A cheap identity for a stored document; a changed file must bypass a warm cache. */
 	stamp(id: string): string | undefined {
-		const stat = statSync(this.file(id), { throwIfNoEntry: false });
+		const stat = statSync(this.file(id), { bigint: true, throwIfNoEntry: false });
 		return stat && fileStamp(stat);
 	}
 
 	directoryStamp(): string | undefined {
-		const stat = statSync(this.dir, { throwIfNoEntry: false });
+		const stat = statSync(this.dir, { bigint: true, throwIfNoEntry: false });
 		return stat && fileStamp(stat);
 	}
 
