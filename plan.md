@@ -1,6 +1,6 @@
 # Comonad Harness 迁移计划
 
-**状态**　待实施。首轮范围为 M0–M3，交付可独立运行的 Harness、兼容现有用户的 VS Code 双扩展和最小可用 CLI。M4–M6 由首轮验收结果决定何时启动。
+**状态**　M0–M6 已在本地实施。可独立运行的 Harness、VS Code 双扩展、CLI、SSH 模型桥与 ACP 适配器已交付。下文保留实施顺序和验收标准，逐项结果、验证范围、已知限制与发布交接见[迁移验收报告](docs/internal/migration-report.md)。未推送、打标签或发布。
 
 **本次布局决策**　仓库顶层分为应用 `apps/`、共享库 `packages/` 和可独立安装的插件 `plugins/`。公式渲染与 PDF 解析分别迁到 `plugins/math/`、`plugins/pdf/`。源码目录使用短名，包名、插件 ID、VSIX 内路径和用户安装路径保持兼容。
 
@@ -32,11 +32,15 @@ comonad/
 │   │   └── packages/             # 打包时生成，Git 忽略
 │   ├── vscode-local/             # 原 packages/comonad-local
 │   └── cli/                      # @comonad/cli，命令 comonad
-│       └── src/                  # main.ts、commands/、host/、output/、acp/（M5）
+│       └── src/                  # main.ts、commands/、host/、output/、ssh/、acp/
 ├── packages/
 │   ├── harness/
 │   │   ├── src/
 │   │   │   ├── index.ts
+│   │   │   ├── host.ts
+│   │   │   ├── browser.ts
+│   │   │   ├── plugin-api.ts
+│   │   │   ├── testing.ts
 │   │   │   ├── create-harness.ts
 │   │   │   ├── events.ts
 │   │   │   ├── contracts/        # 宿主、模型桥接、执行及插件契约
@@ -128,6 +132,7 @@ flowchart TB
 | 入口或目录 | 职责 |
 |---|---|
 | `@comonad/harness` | `createHarness`、生命周期、会话与回合操作，保留 VS Code 所需的进程内适配接口 |
+| `@comonad/harness/host` | 宿主组装所需的配置、文件访问策略、沙箱能力及编辑器适配接口 |
 | `@comonad/harness/browser` | 仅显式导出 `line-diff`、`reference-format` 等纯函数，无 Node、Cordis 或 VS Code 依赖 |
 | `@comonad/harness/plugin-api` | 只公开插件需要的契约，如 `ReferenceResolver`、`DocumentAttachment`、可选的 `ChatAssetSpec`。聊天资源服务实现留在 VS Code |
 | `@comonad/harness/testing` | 假 Host、假模型与测试辅助函数，仅供测试使用 |
@@ -289,7 +294,7 @@ M4a 和 M5 都依赖 M3，可独立开展。M4b 依赖 M4a。客户端协议验�
 | M3 | 11 CLI 独立安装与端到端结果、12 权限及凭据隔离 |
 | M4–M6 | 13 双扩展兼容矩阵、14 SSH 验证、15 ACP 互操作、16 文档与发布交接 |
 
-首轮交付 01–12。未执行的验证标为待验证，不计为通过。
+首轮范围为 01–12，后续阶段覆盖 13–16。未执行的验证单列，不计为通过。
 
 ### 参考快照
 
