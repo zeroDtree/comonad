@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { serve } from './commands/serve';
+import { connectSshBridge } from './ssh';
+import { parseArgs } from 'node:util';
+import { listSessions } from '@comonad/harness';
+import { version } from '../package.json';
+import { configure, inputText, UsageError } from './commands/config';
+import { conversation } from './commands/turn';
+import { NodeHost, type NodeOptions } from './host/node';
+import { plain } from './output/terminal';
+import { EXIT } from './output/turn';
+
+const HELP = `Comonad ${version}
+
+  comonad run [--json] [--session ID] PROMPT      Read stdin when PROMPT is absent
+  comonad chat [--session ID]                     Interactive terminal
+  comonad session list [--json]                   Read this workspace's history
+  comonad session resume ID [PROMPT] [--json]     Open a specific conversation
+  comonad model list [--json]                     List configured models offline
+  comonad model serve --bootstrap-fd FD [--port N]   Serve one SSH connection
+  comonad config [show|trust|untrust]
+  comonad config provider ID URL --model NAME [--key-env NAME]
+  comonad config model ID                         Select a model
+  comonad config set-key ID                       Read one secret from a pipe
+  comonad config delete-key ID
+
+  --cwd DIR            Workspace (defaults to the current directory)
+  --model ID           Provider, provider:model or local/provider:model
+  --trust              Trust this workspace for one invocation
+  --bridge-stdin       Read a single-use SSH bootstrap from a pipe (run only)
+  --bridge-port N      Override the loopback port on the receiving side
+  --fallback-model ID  Explicit runtime fallback for a known unsent bridge call
+  --allow-write        Permit workspace edits subject to policy
+  --allow-shell        Permit sandboxed commands subject to policy
+  --allow-network      Permit network tools subject to policy
+  --allow-hooks        Run configured hooks in a trusted workspace
+  --allow-mcp          Connect configured MCP servers in a trusted workspace
+  --allow-plugins      Load trusted project JavaScript in this process
+
+Run is read-only by default. An unanswered approval is denied.
+JSON Lines v1 uses one end event with exit code 0 (ok), 1 (error), 3 (denied),
+4 (paused), or 130 (cancelled). Invalid command lines exit with 2.
+`;
+
+function parse() {
+	try {
+		return parseArgs({
+			allowPositionals: true,
+			options: {
+				help: { type: 'boolean', short: 'h' },
+				version: { type: 'boolean', short: 'v' },
+				json: { type: 'boolean' },
+				cwd: { type: 'string' },
+				model: { type: 'string' },
+				session: { type: 'string' },
+				'key-env': { type: 'string' },
+				trust: { type: 'boolean' },
+				port: { type: 'string' },
+				'bootstrap-fd': { type: 'string' },
+				'bridge-stdin': { type: 'boolean' },
+				'bridge-port': { type: 'string' },
+				'fallback-model': { type: 'string' },
+				'allow-write': { type: 'boolean' },
+				'allow-shell': { type: 'boolean' },
+				'allow-network': { type: 'boolean' },
+				'allow-mcp': { type: 'boolean' },
+				'allow-hooks': { type: 'boolean' },
+				'allow-plugins': { type: 'boolean' },
+			},
+		});
+	} catch {
+		// Parser exceptions can echo an entire argument, including a mistakenly pasted secret.
+		throw new UsageError('Invalid options. See comonad --help.');
+	}
+}
+
+async function main(controller: AbortController): Promise<number> {
+	const { positionals: [command, ...args], values } = parse();
+	if (values.version || values.help || !command || command === 'help') {
+		process.stdout.write(values.version ? version + '\n' : HELP);
+		return EXIT.ok;
+	}
+	const [action, id] = args;
+	if (command === 'model' && action === 'serve' && args.length === 1) {
+		return serve(Number(values.port ?? 0), Number(values['bootstrap-fd']), controller.signal);
+	}
+	const bridge = values['bridge-stdin'];
+	if ((bridge && (command !== 'run' || process.stdin.isTTY || !args.join(' ').trim())) ||
+		(!bridge && (values['bridge-port'] !== undefined || values['fallback-model'] !== undefined))) {
+		throw new UsageError('A bridge requires comonad run --bridge-stdin with a prompt and piped credentials.');
+	}
+	const resume = command === 'session' && action === 'resume';
+	const tty = !bridge && !!process.stdin.isTTY && !!process.stderr.isTTY && !values.json;
+	const chat = command === 'chat' || (resume && args.length === 2 && tty);
+	if (chat && !tty) {
+		throw new UsageError('Chat requires a terminal. Use comonad run for pipes and JSON output.');
+	}
+	const options: NodeOptions = {
+		workspace: values.cwd ?? process.cwd(),
+		trust: values.trust,
+		fallbackModel: values['fallback-model'],
+		model: command === 'config' ? undefined : values.model,
+		write: values['allow-write'],
+		shell: values['allow-shell'],
+		network: values['allow-network'],
+		mcp: values['allow-mcp'],
+		hooks: values['allow-hooks'],
+		plugins: values['allow-plugins'],
+		interactive: tty && (chat || resume || command === 'run'),
+		notify: text => process.stderr.write(plain(text) + '\n'),
+	};
+	const host = new NodeHost(options);
+	const json = (value: unknown) => process.stdout.write(host.redactor.json(value) + '\n');
+	const print = (value: string) => process.stdout.write(plain(host.redactor.text(value)) + '\n');
+	if (command === 'config') {
+		json(await configure(host, args, values.model, values['key-env']));
+	} else if (command === 'model' && action === 'list' && args.length === 1) {
+		const list = host.entries().map(({ id, model, origin }) => ({ id: id + ':' + model, origin }));
+		if (values.json) { json(list); }
+		else { list.forEach(item => print(item.id + '\t' + item.origin)); }
+	} else if (command === 'session' && action === 'list' && args.length === 1) {
+		const list = listSessions(host.storage.sessions, host.workspace())
+			.sort((a, b) => b.updatedAt - a.updatedAt)
+			.map(({ id, title, updatedAt, cursor }) => ({ id, title, updatedAt, suspended: !!cursor }));
+		if (values.json) { json(list); }
+		else { list.forEach(item => print(item.id + '\t' + item.title)); }
+	} else if (command === 'run' || command === 'chat' || resume) {
+		if ((resume && (!id || values.session !== undefined)) || values.session === '') {
+			throw new UsageError('Specify one session ID.');
+		}
+		let text = (resume ? args.slice(2) : args).join(' ').trim();
+		if (!text && command === 'run') {
+			text = await inputText();
+		}
+		if (!text && command === 'run') {
+			throw new UsageError('Expected a non-empty prompt.');
+		}
+		return conversation(host, {
+			id: resume ? id : values.session, text, chat, resume, json: !!values.json,
+			bridge: bridge ? () => connectSshBridge({
+				port: values['bridge-port'] === undefined ? undefined : Number(values['bridge-port']),
+				signal: controller.signal,
+				clientVersion: version,
+			}) : undefined,
+		}, controller);
+	} else {
+		throw new UsageError('Unknown command. See comonad --help.');
+	}
+	return EXIT.ok;
+}
+
+// Reserve stdout for the command's protocol. Library diagnostics go to stderr.
+console.log = console.info = console.debug = console.error;
+const controller = new AbortController();
+const cancel = () => controller.abort();
+process.on('SIGINT', cancel);
+process.on('SIGTERM', cancel);
+main(controller).then(code => {
+	process.exitCode = code;
+}, error => {
+	process.stderr.write(plain(error instanceof Error ? error.message : String(error)) + '\n');
+	process.exitCode = error instanceof UsageError ? EXIT.usage : controller.signal.aborted ? EXIT.cancelled : EXIT.error;
+}).finally(() => {
+	process.off('SIGINT', cancel);
+	process.off('SIGTERM', cancel);
+});

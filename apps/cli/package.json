@@ -1,0 +1,32 @@
+{
+	"name": "@comonad/cli",
+	"version": "1.3.1",
+	"description": "Comonad terminal and Agent Client Protocol host",
+	"license": "AGPL-3.0-only",
+	"private": true,
+	"engines": { "node": ">=22.15.0" },
+	"bin": { "comonad": "./dist/comonad.cjs" },
+	"files": ["dist", "LICENSE", "README.md"],
+	"scripts": {
+		"build": "node build.mjs",
+		"check-types": "tsc --noEmit",
+		"lint": "eslint src tests",
+		"test": "node build.mjs && node ../../scripts/test-node.mjs",
+		"prepack": "node build.mjs"
+	},
+	"dependencies": {
+		"@agnai/web-tokenizers": "^0.1.6-pre3",
+		"gpt-tokenizer": "^4.0.0"
+	},
+	"devDependencies": {
+		"@agentclientprotocol/sdk": "2.16.1",
+		"@comonad/harness": "workspace:*",
+		"@comonad/model": "workspace:*",
+		"@comonad/model-host": "workspace:*",
+		"@comonad/protocol": "workspace:*",
+		"comonad-plugin-math": "workspace:*",
+		"comonad-plugin-pdf": "workspace:*",
+		"cordis": "4.0.0-rc.10",
+		"esbuild": "^0.28.1"
+	}
+}

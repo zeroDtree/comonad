@@ -24,6 +24,43 @@ importers:
         specifier: ^8.61.1
         version: 8.75.0(eslint@10.16.0(supports-color@8.1.1))(supports-color@8.1.1)(typescript@6.0.3)
 
+  apps/cli:
+    dependencies:
+      '@agnai/web-tokenizers':
+        specifier: ^0.1.6-pre3
+        version: 0.1.6-pre3
+      gpt-tokenizer:
+        specifier: ^4.0.0
+        version: 4.1.2
+    devDependencies:
+      '@agentclientprotocol/sdk':
+        specifier: 2.16.1
+        version: 2.16.1(zod@4.6.7)
+      '@comonad/harness':
+        specifier: workspace:*
+        version: link:../../packages/harness
+      '@comonad/model':
+        specifier: workspace:*
+        version: link:../../packages/comonad-model
+      '@comonad/model-host':
+        specifier: workspace:*
+        version: link:../../packages/model-host
+      '@comonad/protocol':
+        specifier: workspace:*
+        version: link:../../packages/protocol
+      comonad-plugin-math:
+        specifier: workspace:*
+        version: link:../../plugins/math
+      comonad-plugin-pdf:
+        specifier: workspace:*
+        version: link:../../plugins/pdf
+      cordis:
+        specifier: 4.0.0-rc.10
+        version: 4.0.0-rc.10
+      esbuild:
+        specifier: ^0.28.1
+        version: 0.28.2
+
   apps/vscode:
     dependencies:
       '@agnai/web-tokenizers':
@@ -249,6 +286,15 @@ importers:
         version: 6.0.3
 
 packages:
+
+  '@agentclientprotocol/sdk@2.16.1':
+    resolution: {integrity: sha512-3+rJtBJ5DIKW6pqMV1Ny1rLi3SNlnOrvOZleS5TzFHpj/kvzqhrqIjW6duuroxxy0Wluiykw6uOM487Qda78QA==}
+    peerDependencies:
+      '@modelcontextprotocol/server': ^2.4.0
+      zod: ^3.25.76 || ^4.0.0
+    peerDependenciesMeta:
+      '@modelcontextprotocol/server':
+        optional: true
 
   '@agnai/web-tokenizers@0.1.6-pre3':
     resolution: {integrity: sha512-oJ2JqB+YB76ksZxFjtmZyWxrKxuKF50faSFIfrxMppijOH5EZwb7znwg/w4/EDFF0TE3s5jfOSUyqCSqAKQS+Q==}
@@ -1951,7 +1997,14 @@ packages:
     resolution: {integrity: sha512-rVksvsnNCdJ/ohGc6xgPwyN8eheCxsiLM8mxuE/t/mOVqJewPuO1miLpTHQiRgTKCLexL4MeAFVagts7HmNZ2Q==}
     engines: {node: '>=10'}
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
 snapshots:
+
+  '@agentclientprotocol/sdk@2.16.1(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
 
   '@agnai/web-tokenizers@0.1.6-pre3': {}
 
@@ -3958,3 +4011,5 @@ snapshots:
       yargs-parser: 22.0.0
 
   yocto-queue@0.1.0: {}
+
+  zod@4.6.7: {}

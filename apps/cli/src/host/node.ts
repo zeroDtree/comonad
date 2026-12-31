@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import { realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+	createHarness, hostStorage, SecretRedactor,
+	type Capability, type Harness, type Host, type HostAccess, type HostTransport,
+} from '@comonad/harness';
+import {
+	mergeSettings, readSettings, sandboxKind, sanitizeProviderLayer, settingsFile, type SettingsData, type SettingsScope,
+} from '@comonad/harness/host';
+import { providerSecretKey, resolveProviderLayers, type KeyProvider, type ProviderEntry } from '@comonad/model';
+import { PrivateFiles } from './private-files';
+
+export interface NodeOptions {
+	workspace: string;
+	home?: string;
+	trust?: boolean;
+	interactive?: boolean;
+	write?: boolean;
+	shell?: boolean;
+	network?: boolean;
+	plugins?: boolean;
+	hooks?: boolean;
+	mcp?: boolean;
+	model?: string;
+	fallbackModel?: string;
+	notify?: (message: string) => void;
+}
+
+const READ_TOOLS = new Set([
+	'list_dir', 'read_file', 'grep_files', 'find_files', 'calculate', 'describe_numbers', 'percentile',
+	'convert_units', 'ask_user', 'todo_write', 'read_plan', 'list_plans',
+]);
+
+function accessFor(options: NodeOptions, trusted: boolean, library: string, workspace: string): HostAccess {
+	const write = trusted && (options.interactive || options.write);
+	const shell = trusted && options.shell;
+	const capabilities: Capability[] = ['ro', 'ro_plan'];
+	if (write) {
+		capabilities.push('rw', 'rw_plan');
+	}
+	if (shell) {
+		capabilities.push('shell_ro', 'shell_test');
+		if (write) {
+			capabilities.push('shell_rw');
+		}
+	}
+	return {
+		capabilities,
+		network: trusted && !!options.network,
+		denyReadPaths: [library, join(workspace, '.comonad'), '.env', '**/.env'],
+		mcp: trusted && !!options.mcp,
+		hooks: trusted && !!options.hooks,
+		projectPlugins: trusted && !!options.plugins,
+		allows(tool) {
+			if (READ_TOOLS.has(tool.name)) {
+				return true;
+			}
+			if (!trusted) {
+				return false;
+			}
+			if (tool.name === 'git_diff' || tool.name.endsWith('_shell') || tool.name.startsWith('shell_')) {
+				return !!shell;
+			}
+			if (tool.name === 'memory') {
+				return !!write;
+			}
+			return true;
+		},
+	};
+}
+
+function readLayer(file: string): SettingsData {
+	const { data, error } = readSettings(file);
+	if (error) {
+		throw new Error('Invalid settings file ' + file);
+	}
+	return data;
+}
+
+/** Creating this object is read-only. Even model and history queries need no plugin tree. */
+export class NodeHost implements Host {
+	readonly directory: string;
+	readonly library: string;
+	readonly userHome: string;
+	readonly storage;
+	readonly scratchRoot;
+	readonly pluginRoot;
+	readonly bundledPluginsPath = join(__dirname, 'plugins');
+	readonly defaultKeySource = 'env';
+	readonly redactor = new SecretRedactor();
+	readonly files: PrivateFiles;
+	readonly access: HostAccess;
+	readonly #trusted: boolean;
+	readonly #layers: { user: SettingsData; workspace: SettingsData };
+	readonly #config: SettingsData;
+	readonly #sandbox = sandboxKind();
+
+	constructor(readonly options: NodeOptions) {
+		this.directory = realpathSync(options.workspace);
+		if (!statSync(this.directory).isDirectory()) {
+			throw new Error('The workspace must be a directory.');
+		}
+		this.userHome = resolve(options.home || process.env.COMONAD_HOME?.trim() || homedir());
+		this.library = join(this.userHome, '.comonad');
+		this.storage = hostStorage(join(this.library, 'state'));
+		this.scratchRoot = this.storage.tmp;
+		this.pluginRoot = join(this.storage.root, 'extensions');
+		this.files = new PrivateFiles(this.library, this.redactor);
+		this.#trusted = options.trust ?? this.files.trusted(this.directory);
+		this.access = accessFor(options, this.#trusted, this.library, this.directory);
+		const user = readLayer(this.settingsPath('user'));
+		const workspace = this.#trusted ? readLayer(this.settingsPath('workspace')) : {};
+		this.#layers = { user, workspace };
+		this.#config = {
+			approval: 'whitelist_accept',
+			...mergeSettings(user, workspace),
+			workingDirectory: this.directory,
+			// A single CLI invocation must not start model turns in the background.
+			backgroundNotifications: false,
+			scratchCleanup: 'manual',
+			...(options.model ? { model: options.model } : {}),
+		};
+	}
+
+	home() { return this.userHome; }
+	workspace() { return this.directory; }
+	trusted() { return this.#trusted; }
+	remoteName() { return undefined; }
+	sandboxKind() { return this.#sandbox; }
+	config() { return { ...this.#config }; }
+	layers() { return this.#layers; }
+	settingsPath(scope: SettingsScope) { return settingsFile(this.userHome, this.directory, scope); }
+
+	// Settings are immutable for a running client. Only the explicit config command changes them.
+	async update(): Promise<never> { throw new Error('Use comonad config to edit settings.'); }
+	async updateMany(): Promise<never> { return this.update(); }
+	async secret(id: string) { return this.files.secret(id); }
+	async setSecret(id: string, value: string) { this.files.setSecret(id, value); }
+	async deleteSecret(id: string) { this.files.setSecret(id); }
+	env(name: string) {
+		const value = process.env[name];
+		this.redactor.add(value);
+		return value;
+	}
+
+	async ask(): Promise<string[]> { return []; }
+	notify(message: string): void { this.options.notify?.(this.redactor.text(message)); }
+
+	entries(userOnly = false): ProviderEntry[] {
+		const user = sanitizeProviderLayer(this.#layers.user.providers);
+		const project = sanitizeProviderLayer(userOnly ? undefined : this.#layers.workspace.providers);
+		if (user.errors.length || project.errors.length) {
+			throw new Error([...user.errors, ...project.errors].join('\n'));
+		}
+		return Object.values(resolveProviderLayers(user.providers, project.providers).providers);
+	}
+
+	/** The loopback model service only uses local user settings and the same credential rules. */
+	keys(): KeyProvider {
+		return {
+			defaultKeySource: this.defaultKeySource,
+			keyFor: base => this.secret(providerSecretKey(base)),
+			env: name => this.env(name),
+		};
+	}
+}
+
+export async function startHarness(host: NodeHost, modelTransport?: HostTransport): Promise<Harness> {
+	const app = await createHarness({
+		host, modelTransport,
+		modelBridge: host.options.fallbackModel ? { fallbackModel: host.options.fallbackModel } : undefined,
+	});
+	if (!app.ctx.get('agent') || !app.ctx.get('sessions') || !app.ctx.get('model')) {
+		await app.dispose();
+		throw new Error('A required CLI service is disabled. Check the CLI plugin configuration.');
+	}
+	return app;
+}

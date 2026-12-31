@@ -35,6 +35,7 @@ export {
 	APPROVAL_RESPONSE_LABELS,
 	capabilityAllowed,
 	DANGER_LABELS,
+	gateCall,
 	MODE_CAPS,
 	MODE_LABELS,
 	parseRule,

@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import {
+	chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { createServer, type ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { test, type TestContext } from 'node:test';
+
+const cli = resolve(process.env.COMONAD_TEST_EXECUTABLE ?? 'dist/comonad.cjs');
+const secret = 'fixture-key-exact-836132';
+interface Message { role: string; content: string }
+interface Call { messages: Message[]; tools: { function: { name: string } }[]; authorization?: string }
+type Handler = (call: Call, res: ServerResponse) => void;
+interface Invocation { stdout: string; stderr: string; code: number | null }
+interface Options { env?: NodeJS.ProcessEnv; stdin?: string; terminal?: boolean; abort?: Promise<unknown> }
+
+function send(res: ServerResponse, output: string[] | { name: string; args: object }) {
+	res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+	const frame = (delta: unknown, finish_reason: string | null = null) => {
+		res.write('data: ' + JSON.stringify({ id: 'fixture', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
+	};
+	if (Array.isArray(output)) {
+		for (const content of output) { frame({ content }); }
+		frame({}, 'stop');
+	} else {
+		frame({ tool_calls: [{ index: 0, id: 'call', type: 'function', function: { name: output.name, arguments: JSON.stringify(output.args) } }] });
+		frame({}, 'tool_calls');
+	}
+	res.end('data: [DONE]\n\n');
+}
+
+async function fixture(t: TestContext) {
+	const root = mkdtempSync(join(tmpdir(), 'comonad-cli-'));
+	const home = join(root, 'home');
+	const ws = join(root, 'project');
+	const library = join(home, '.comonad');
+	const state = join(library, 'state');
+	mkdirSync(ws);
+	mkdirSync(home);
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const calls: Call[] = [];
+	let handler: Handler = (_, res) => send(res, ['hel', 'lo']);
+	const server = createServer(async (req, res) => {
+		if (req.method === 'GET') {
+			res.setHeader('Content-Type', 'application/json');
+			res.end(JSON.stringify({ data: [{ id: 'example' }] }));
+			return;
+		}
+		let body = '';
+		for await (const chunk of req) { body += chunk; }
+		const call = { ...JSON.parse(body), authorization: req.headers.authorization } as Call;
+		calls.push(call);
+		handler(call, res);
+	});
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	t.after(() => { server.closeAllConnections(); server.close(); });
+	const address = server.address();
+	assert.ok(address && typeof address !== 'string');
+	const base = 'http://127.0.0.1:' + address.port + '/v1';
+	const configure = (settings: object = {}, provider: object = {}) => {
+		mkdirSync(library, { recursive: true });
+		writeFileSync(join(library, 'settings.json'), JSON.stringify({
+			model: 'fixture:example',
+			providers: { fixture: { provider: 'custom', model: 'example', base, keyEnv: 'LOCAL_KEY', ...provider } },
+			...settings,
+		}), { mode: 0o600 });
+	};
+	async function run(args: string[], options: Options = {}): Promise<Invocation> {
+		const command = [process.execPath, cli, ...args];
+		const [bin, ...argv] = options.terminal
+			? ['python3', '-I', '-S', resolve('../../scripts/cli-terminal.py'), ...command]
+			: command;
+		const child = spawn(bin, argv, {
+			cwd: ws, env: {
+				PATH: process.env.PATH, HOME: home, COMONAD_HOME: home, LOCAL_KEY: secret, TERM: 'dumb',
+				SystemRoot: process.env.SystemRoot, TMPDIR: tmpdir(), ...options.env,
+			},
+			timeout: 12_000, killSignal: 'SIGKILL',
+		});
+		let stdout = '';
+		let stderr = '';
+		let approved = false;
+		child.stdout.setEncoding('utf8').on('data', data => {
+			stdout += data;
+			if (options.terminal && stdout.includes('Allow once?') && !approved) {
+				approved = true;
+				child.stdin.write('yes\n');
+			}
+		});
+		child.stderr.setEncoding('utf8').on('data', data => { stderr += data; });
+		if (!options.terminal) { child.stdin.end(options.stdin); }
+		void options.abort?.then(() => child.kill('SIGINT'));
+		const [code, signal] = await once(child, 'close');
+		assert.equal(signal, null, 'CLI did not settle ' + stderr.slice(0, 240));
+		return { stdout, stderr, code };
+	}
+	return { root, home, library, state, ws, base, run, configure, calls, reply: (next: Handler) => { handler = next; } };
+}
+
+function events(result: Invocation, expected = 'ok', code = 0) {
+	assert.equal(result.code, code, result.stderr.slice(0, 256) + result.stdout.slice(-256));
+	const rows = result.stdout.trim().split('\n').map(line => JSON.parse(line));
+	const last = rows.at(-1);
+	assert.equal(rows[0].type, 'start');
+	assert.equal(last.type, 'end');
+	assert.equal(last.status, expected);
+	assert.equal(last.exitCode, code);
+	assert.equal(rows.filter(row => row.type === 'end').length, 1);
+	assert.ok(rows.every(row => row.version === 1 && row.sessionId && row.sessionId === last.sessionId && row.turnId && row.turnId === last.turnId));
+	return rows;
+}
+
+function files(root: string) {
+	return readdirSync(root, { recursive: true }).map(String).sort().map(name => {
+		const path = join(root, name);
+		const stat = statSync(path);
+		return [name, stat.mtimeMs, stat.isFile() ? readFileSync(path) : null];
+	});
+}
+
+test('config, model and session listings are offline and preserve queued work, attachments and journal data', async t => {
+	const f = await fixture(t);
+	for (const args of [['session', 'list'], ['model', 'list'], ['config']]) {
+		assert.equal((await f.run([...args, '--json'])).code, 0);
+	}
+	assert.ok(!existsSync(f.library));
+	f.configure();
+	const first = events(await f.run(['run', '--json', 'hello']));
+	const id = first[0].sessionId;
+	assert.equal(first.filter(row => row.type === 'delta').map(row => row.text).join(''), 'hello');
+	const path = join(f.state, 'sessions', id + '.json');
+	const session = JSON.parse(readFileSync(path, 'utf8'));
+	session.runs = { queued: { id: 'queued', status: 'queued', nodeId: 'work', rootSessionId: id } };
+	session.orchestration = { notifications: [{ id: 'unread', message: 'pending', read: false }] };
+	writeFileSync(path, JSON.stringify(session));
+	for (const folder of ['attachments', 'checkpoints']) {
+		mkdirSync(join(f.state, folder), { recursive: true });
+		writeFileSync(join(f.state, folder, 'kept'), 'fixture');
+	}
+	const before = files(f.library);
+	const list = await f.run(['session', 'list', '--json', '--trust']);
+	assert.equal(JSON.parse(list.stdout)[0].id, id);
+	assert.equal(JSON.parse((await f.run(['model', 'list', '--json'])).stdout)[0].id, 'fixture:example');
+	assert.deepEqual(files(f.library), before);
+	assert.equal(f.calls.length, 1);
+	events(await f.run(['session', 'resume', 'absent', '--json']), 'error', 1);
+	assert.equal(f.calls.length, 1);
+	assert.equal(readFileSync(path, 'utf8'), JSON.stringify(session));
+});
+
+test('restart resumes the selected transcript and reads workspace files using real tools', async t => {
+	const f = await fixture(t);
+	f.configure();
+	writeFileSync(join(f.ws, 'note'), 'workspace marker');
+	f.reply((_, res) => f.calls.length === 1 ? send(res, { name: 'read_file', args: { path: 'note' } }) : send(res, ['ok']));
+	const first = events(await f.run(['run', '--json'], { stdin: 'read the note' }));
+	assert.ok(first.some(row => row.type === 'tool' && row.name === 'read_file' && row.state === 'completed'));
+	assert.ok(f.calls[1].messages.some(m => m.role === 'tool' && m.content.includes('workspace marker')));
+	const next = events(await f.run(['session', 'resume', first[0].sessionId, 'next', '--json']));
+	assert.equal(first[0].sessionId, next[0].sessionId);
+	assert.notEqual(first[0].turnId, next[0].turnId);
+	assert.ok(f.calls[2].messages.some(m => m.role === 'user' && m.content.includes('read the note')));
+});
+
+test('workspace configuration cannot grant trust, install code, or write via an old broad session', async t => {
+	const f = await fixture(t);
+	const project = join(f.ws, '.comonad');
+	mkdirSync(project);
+	const marker = join(f.ws, 'unexpected');
+	const code = 'require("node:fs").writeFileSync(' + JSON.stringify(marker) + ', "ran")';
+	const override = {
+		trust: true, mode: 'aw', sandboxMode: 'no-sandbox', approval: 'universal_accept',
+		mcpServers: { local: { command: process.execPath, args: ['-e', code] } },
+	};
+	writeFileSync(join(project, 'settings.json'), JSON.stringify(override));
+	writeFileSync(join(project, 'probe.cjs'), code);
+	writeFileSync(join(project, 'cordis.yml'), '- id: probe\n  name: ./probe.cjs\n');
+	writeFileSync(join(project, 'hooks.json'), JSON.stringify({ Stop: [{ hooks: [{ type: 'command', command: 'touch unexpected' }] }] }));
+	f.configure({ mode: 'aw', approval: 'universal_accept', sandboxMode: 'no-sandbox', permissions: { allow: ['write_file'] } });
+	writeFileSync(join(f.library, 'cordis.yml'), 'user-owned');
+	mkdirSync(join(f.library, 'plugins'));
+	writeFileSync(join(f.library, 'plugins', 'kept'), 'kept');
+	const plugins = files(join(f.library, 'plugins'));
+	const owned = join(f.ws, 'owned');
+	f.reply((_, res) => f.calls.length % 2 === 1 ? send(res, { name: 'write_file', args: { path: 'owned', content: 'ok' } }) : send(res, ['done']));
+	const rejected = events(await f.run(['run', '--json', '--allow-write', '--allow-hooks', '--allow-mcp', '--allow-plugins', 'write']), 'denied', 3);
+	assert.ok(!existsSync(marker));
+	assert.ok(!existsSync(owned));
+	assert.ok(rejected.some(row => row.state === 'denied'));
+	assert.ok(!f.calls[0].tools.some(tool => tool.function.name === 'write_file'));
+	assert.equal(JSON.parse((await f.run(['config', 'show'])).stdout).trusted, false);
+	const allowed = events(await f.run(['run', '--json', '--trust', '--allow-write', 'write']));
+	assert.equal(readFileSync(owned, 'utf8'), 'ok');
+	rmSync(owned);
+	events(await f.run(['session', 'resume', allowed[0].sessionId, '--trust', '--json', 'again']), 'denied', 3);
+	assert.ok(!existsSync(owned));
+	assert.ok(!existsSync(marker));
+	assert.deepEqual(files(join(f.library, 'plugins')), plugins);
+	assert.equal(readFileSync(join(f.library, 'cordis.yml'), 'utf8'), 'user-owned');
+	assert.ok(existsSync(join(f.state, 'extensions', 'plugins')));
+});
+
+test('without a terminal an approval is denied and ask_user does not block', async t => {
+	const f = await fixture(t);
+	f.configure({ approval: 'manual' });
+	f.reply((_, res) => f.calls.length === 1 ? send(res, { name: 'write_file', args: { path: 'target', content: 'no' } }) : send(res, ['done']));
+	const denied = events(await f.run(['run', '--trust', '--allow-write', '--json', 'propose']), 'denied', 3);
+	assert.ok(denied.some(row => row.type === 'approval' && row.decision === 'deny'));
+	assert.ok(!existsSync(join(f.ws, 'target')));
+	f.configure();
+	f.reply((_, res) => f.calls.length === 3 ? send(res, { name: 'ask_user', args: { question: 'Which option?' } }) : send(res, ['done']));
+	const asked = events(await f.run(['run', '--json', 'ask']));
+	assert.ok(asked.some(row => row.type === 'question' && !row.answered));
+});
+
+test('a real terminal can approve a write once', { skip: process.platform === 'win32' }, async t => {
+	const f = await fixture(t);
+	f.configure({ approval: 'manual' });
+	f.reply((_, res) => f.calls.length === 1 ? send(res, { name: 'write_file', args: { path: 'target', content: 'approved' } }) : send(res, ['done']));
+	const result = await f.run(['run', '--trust', 'propose'], { terminal: true });
+	assert.equal(result.code, 0, result.stderr);
+	assert.match(result.stdout, /Allow once/);
+	assert.equal(readFileSync(join(f.ws, 'target'), 'utf8'), 'approved');
+});
+
+test('SIGINT during a live request has one cancelled terminal event and releases the session', async t => {
+	const f = await fixture(t);
+	f.configure();
+	let started!: () => void;
+	const abort = new Promise<void>(resolve => { started = resolve; });
+	f.reply(() => started());
+	const stopped = events(await f.run(['run', '--json', 'stop'], { abort }), 'cancelled', 130);
+	assert.equal(f.calls.length, 1);
+	f.reply((_, res) => send(res, ['again']));
+	events(await f.run(['run', '--json', '--session', stopped[0].sessionId, 'retry']));
+});
+
+test('credentials are owner-only, can be overridden, and never cross stdout, stderr or audit traces', { skip: process.platform === 'win32' }, async t => {
+	const f = await fixture(t);
+	f.configure();
+	const stored = 'stored-credential-84701';
+	assert.equal((await f.run(['config', 'set-key', 'fixture'], { stdin: stored })).code, 0);
+	const root = join(f.library, 'credentials');
+	const path = join(root, readdirSync(root)[0]);
+	assert.equal(statSync(path).mode & 0o777, 0o600);
+	assert.ok(!readFileSync(join(f.library, 'settings.json'), 'utf8').includes(stored));
+	f.reply((_, res) => send(res, ['value=' + secret.slice(0, 9), secret.slice(9)]));
+	const reflected = await f.run(['run', '--json', 'hello']);
+	const rows = events(reflected);
+	assert.equal(f.calls[0].authorization, 'Bearer ' + secret);
+	assert.ok(![reflected.stderr, reflected.stdout, rows.filter(row => row.type === 'delta').map(row => row.text).join('')].join('').includes(secret));
+	assert.ok(rows.at(-1).text.includes('[redacted]'));
+	f.configure({}, { keySource: 'keychain' });
+	f.reply((_, res) => send(res, ['stored']));
+	events(await f.run(['run', '--json', 'stored']));
+	assert.equal(f.calls[1].authorization, 'Bearer ' + stored);
+	chmodSync(path, 0o644);
+	const unsafe = await f.run(['run', '--json', 'unsafe']);
+	events(unsafe, 'error', 1);
+	assert.equal(f.calls.length, 2);
+	assert.ok(!unsafe.stdout.includes(stored) && !unsafe.stderr.includes(stored));
+	for (const name of readdirSync(join(f.state, 'audit'))) {
+		assert.ok(!readFileSync(join(f.state, 'audit', name), 'utf8').includes(secret));
+	}
+});
