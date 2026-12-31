@@ -316,7 +316,7 @@ export interface ToolSpec extends ToolDeclaration {
 	serial?: boolean;
 	/**
 	 * Runs outside the OS sandbox (a VS Code task, a plugin's own process). Such a tool can only
-	 * run under `danger-full-access`, because no other sandbox mode could be enforced for it.
+	 * run under `no-sandbox`, because no other sandbox mode could be enforced for it.
 	 */
 	unsandboxed?: boolean;
 	/**

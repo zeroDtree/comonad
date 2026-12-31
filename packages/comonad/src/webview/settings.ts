@@ -710,14 +710,14 @@ declare function acquireVsCodeApi(): {
 			return;
 		}
 		for (const optionNode of Array.from(node.options) as Array<{ value: string; disabled: boolean; title: string }>) {
-			const confined = optionNode.value !== 'danger-full-access';
+			const confined = optionNode.value !== 'no-sandbox';
 			optionNode.disabled = Boolean(locked && confined);
 			if (optionNode.disabled) {
 				optionNode.title = 'This host has no OS sandbox, so only No sandbox can be used.';
 			}
 		}
-		if (locked && node.value !== 'danger-full-access') {
-			node.value = 'danger-full-access';
+		if (locked && node.value !== 'no-sandbox') {
+			node.value = 'no-sandbox';
 		}
 	}
 

@@ -57,6 +57,7 @@ import {
 	asTextAttachment,
 } from '../lib/attachments';
 import {
+	asSandboxMode,
 	bwrapArguments,
 	buildSbpl,
 	DEFAULT_SANDBOX_MODE,
@@ -69,9 +70,12 @@ import {
 	parseLoginPath,
 	PathEscapeError,
 	resolveInside,
+	osSandboxApplies,
+	runCommand,
 	sandboxEnv,
 	sandboxKind,
 	sanitizedEnv,
+	shellArgv,
 	type SandboxOptions,
 } from '../lib/sandbox';
 import { parseFrontmatter } from '../lib/frontmatter';
@@ -315,7 +319,7 @@ suite('Comonad domain', () => {
 			sandboxMode: 'read-only' as const,
 		});
 		assert.strictEqual(presetPolicy('full').network, true);
-		assert.strictEqual(presetPolicy('full').sandboxMode, 'danger-full-access', 'full is the preset that drops the file sandbox');
+		assert.strictEqual(presetPolicy('full').sandboxMode, 'no-sandbox', 'full is the preset that drops the file sandbox');
 	});
 
 	test('manual approval confirms and universal reject rejects', () => {
@@ -374,7 +378,8 @@ suite('Comonad domain', () => {
 		assert.match(MODE_LABELS.plan, /^Plan — research, then write a plan; everything else read-only$/);
 		assert.ok(!MODE_LABELS.sw.includes('workspace'), 'the Edit label names the capability, not a range');
 		assert.ok(!MODE_LABELS.aw.includes('workspace'), 'the Execute label names the capability, not a range');
-		assert.strictEqual(SANDBOX_LABELS['danger-full-access'], 'No sandbox — read and write anywhere (careful)');
+		assert.strictEqual(SANDBOX_LABELS['no-sandbox'], 'No sandbox — read and write anywhere (careful)');
+		assert.strictEqual(asSandboxMode('danger-full-access'), DEFAULT_SANDBOX_MODE, 'the old settings value is unknown');
 		assert.ok(Object.values(SANDBOX_LABELS).every((label) => !label.startsWith('Full access')), 'the old sandbox label is gone');
 		for (const label of Object.values(MODE_LABELS)) {
 			assert.ok(label.includes(' — '), `the picker splits on an em dash: ${label}`);
@@ -850,7 +855,7 @@ suite('Comonad domain', () => {
 				);
 				await assert.rejects(guardPath(workspace, 'link/new.ts', confined), PathEscapeError);
 				assert.strictEqual(
-					await guardPath(workspace, 'link/new.ts', { ...confined, sandboxMode: 'danger-full-access' as const }),
+					await guardPath(workspace, 'link/new.ts', { ...confined, sandboxMode: 'no-sandbox' as const }),
 					join(workspace, 'link', 'new.ts'),
 				);
 				// A mode that refuses every write refuses it before any path is considered.
@@ -897,7 +902,7 @@ suite('Comonad domain', () => {
 		test('deny patterns and the .git guard hold on the real path', async () => {
 			const { root, outside, workspace } = tree();
 			try {
-				const open = { sandboxMode: 'danger-full-access' as const };
+				const open = { sandboxMode: 'no-sandbox' as const };
 				await assert.rejects(
 					guardPath(workspace, '.env', { access: 'read', denyReadPaths: ['.env'], ...open }),
 					PathEscapeError,
@@ -925,7 +930,7 @@ suite('Comonad domain', () => {
 		test('an absolute deny pattern also covers paths outside the workspace', async () => {
 			const { root, outside, workspace } = tree();
 			try {
-				const open = { sandboxMode: 'danger-full-access' as const };
+				const open = { sandboxMode: 'no-sandbox' as const };
 				await assert.rejects(
 					guardPath(workspace, join(outside, 'secret.txt'), { access: 'read', denyReadPaths: [outside], ...open }),
 					PathEscapeError,
@@ -945,7 +950,7 @@ suite('Comonad domain', () => {
 		});
 
 		test('the macOS profile applies each sandbox mode', () => {
-			const base: SandboxOptions = { sandboxMode: 'danger-full-access' as const, network: false, denyReadPaths: [], timeoutMs: 1_000 };
+			const base: SandboxOptions = { sandboxMode: 'no-sandbox' as const, network: false, denyReadPaths: [], timeoutMs: 1_000 };
 			const open = buildSbpl('/ws', base);
 			assert.ok(!open.includes('(deny file-write*)'));
 			assert.ok(!open.includes('(allow file-write* (subpath "/ws"))'));
@@ -1009,7 +1014,7 @@ suite('Comonad domain', () => {
 			assert.ok(workspaceRead.includes('--ro-bind /ws /ws'));
 			assert.ok(!workspaceRead.includes('--bind /ws /ws'));
 
-			const open = bwrapArguments('bwrap', ['ls'], '/ws', { ...base, sandboxMode: 'danger-full-access' as const }).join(' ');
+			const open = bwrapArguments('bwrap', ['ls'], '/ws', { ...base, sandboxMode: 'no-sandbox' as const }).join(' ');
 			assert.ok(open.includes('--bind / /'));
 			assert.ok(open.includes('--bind /ws /ws'), 'the workspace stays writable when the whole host is');
 			// Writes open: /tmp is a private, writable tmpfs.
@@ -1099,13 +1104,20 @@ suite('Comonad domain', () => {
 		assert.strictEqual(sandboxEnv(base, 'macos', '/login/bin', ws)?.TMPDIR, join(scratch, 'tmp'), 'macOS points TMPDIR at the session scratch');
 		assert.ok(existsSync(join(scratch, 'tmp')), 'the scratch tmp exists before the command starts');
 
-		const open: SandboxOptions = { ...base, sandboxMode: 'danger-full-access' as const };
-		assert.strictEqual(sandboxEnv(open, 'bwrap', '/login/bin', ws)?.TMPDIR, '/tmp', 'bwrap keeps its private /tmp when writes are open');
+		const open: SandboxOptions = { ...base, sandboxMode: 'no-sandbox' as const };
+		assert.strictEqual(sandboxEnv(open, 'bwrap', '/login/bin', ws)?.TMPDIR, '/tmp', 'network-off still wraps, so bwrap keeps its private /tmp');
 		assert.strictEqual(
 			sandboxEnv(open, 'macos', '/login/bin', ws)?.TMPDIR,
 			process.env.TMPDIR,
 			'macOS keeps the host temp directory when writes are open',
 		);
+		const unconfined: SandboxOptions = { ...open, network: true };
+		assert.strictEqual(osSandboxApplies(unconfined, 'macos'), false);
+		assert.strictEqual(osSandboxApplies({ ...unconfined, write: 'none' }, 'macos'), true, 'a read-only call still needs the OS sandbox');
+		assert.strictEqual(osSandboxApplies({ ...unconfined, write: 'scratch' }, 'macos'), true, 'a test shell still needs the OS sandbox');
+		assert.strictEqual(sandboxEnv(unconfined, 'macos', '/login/bin', ws)?.COMONAD_SANDBOX_ACTIVE, undefined);
+		assert.strictEqual(sandboxEnv(unconfined, 'bwrap', '/login/bin', ws)?.COMONAD_SANDBOX_ACTIVE, undefined);
+		assert.strictEqual(sandboxEnv(unconfined, 'bwrap', '/login/bin', ws)?.TMPDIR, process.env.TMPDIR, 'an unconfined bwrap host keeps the host temp directory');
 		assert.strictEqual(
 			sandboxEnv({ ...base, sandboxMode: 'read-only' as const }, 'macos', '/login/bin', ws)?.TMPDIR,
 			process.env.TMPDIR,
@@ -2049,7 +2061,7 @@ suite('Comonad domain', () => {
 		}
 		// This exercises provenance, not the sandbox: run it under the explicit full-access mode so a
 		// Linux host with no bwrap can still execute the command.
-		const kernel = await createTestKernel({ config: { sandboxMode: 'danger-full-access', network: true } });
+		const kernel = await createTestKernel({ config: { sandboxMode: 'no-sandbox', network: true } });
 		try {
 			await kernel.ctx.plugin(shellTools);
 			const spec = kernel.ctx.tools.get('run_shell');
@@ -2180,7 +2192,7 @@ suite('Comonad domain', () => {
 			return;
 		}
 		// As above: this checks the deadline, and full access keeps it runnable without an OS sandbox.
-		const kernel = await createTestKernel({ config: { sandboxMode: 'danger-full-access', network: true } });
+		const kernel = await createTestKernel({ config: { sandboxMode: 'no-sandbox', network: true } });
 		try {
 			await kernel.ctx.plugin(shellTools);
 			const spec = kernel.ctx.tools.get('run_shell');
@@ -2189,6 +2201,19 @@ suite('Comonad domain', () => {
 			const result = await spec.execute({ command: 'sleep 5', timeout: 1 }, directToolContext(kernel));
 			assert.match(String(result), /timed_out: true/, String(result));
 			assert.ok(Date.now() - started < 4000, 'the command was killed at the requested deadline, not the fallback');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('No sandbox refuses a writable shell when network is off', async () => {
+		const kernel = await createTestKernel({ config: { sandboxMode: 'no-sandbox', network: false, mode: 'aw', approval: 'universal_accept' } });
+		try {
+			await kernel.ctx.plugin(shellTools);
+			const spec = kernel.ctx.tools.get('run_shell');
+			assert.ok(spec);
+			const result = String(await spec.execute({ command: 'echo hi', description: 'Print hi' }, directToolContext(kernel)));
+			assert.match(result, /network access policy/);
 		} finally {
 			await kernel.dispose();
 		}
@@ -2341,7 +2366,7 @@ suite('Comonad domain', () => {
 		const refused = gateCalls([call('run_shell_unsandboxed', { command: 'ls' })], lookup, accepted, rules, gateEnv());
 		assert.strictEqual(refused.decision, 'reject');
 		assert.match(refused.reason, /No sandbox/);
-		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'danger-full-access' as const });
+		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'no-sandbox' as const });
 		assert.strictEqual(gateCalls([call('run_shell_unsandboxed', { command: 'ls' })], lookup, full, rules, gateEnv()).decision, 'allow');
 	});
 
@@ -2559,12 +2584,12 @@ suite('Comonad domain', () => {
 		assert.strictEqual(gateCalls([call('read_file', { path: 'a.ts' })], lookup, accepted, rules, gateEnv('none')).decision, 'allow');
 		// The explicit full-access mode is the one way to run a writable command on such a host; the
 		// network policy still has to be one the host can keep.
-		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'danger-full-access' as const, network: true });
+		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'no-sandbox' as const, network: true });
 		assert.strictEqual(gateCalls([call('run_shell', { command: 'ls' })], lookup, full, rules, gateEnv('none')).decision, 'allow');
 		const offline = gateCalls(
 			[call('run_shell', { command: 'ls' })],
 			lookup,
-			policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'danger-full-access' as const }),
+			policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'no-sandbox' as const }),
 			rules,
 			gateEnv('none'),
 		);
@@ -2578,6 +2603,15 @@ suite('Comonad domain', () => {
 		assert.strictEqual(testShellFull.decision, 'reject');
 		assert.match(testShellFull.reason, /keep the workspace read-only/);
 		assert.strictEqual(gateCalls([call('run_shell', { command: 'ls' })], lookup, accepted, rules, gateEnv('bwrap')).decision, 'allow');
+		const openOffline = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'no-sandbox' as const, network: false });
+		const openOfflineShell = gateCalls([call('run_shell', { command: 'ls' })], lookup, openOffline, rules, gateEnv('bwrap'));
+		assert.strictEqual(openOfflineShell.decision, 'reject', 'No sandbox cannot enforce network-off for a writable shell');
+		assert.match(openOfflineShell.reason, /network access policy/);
+		assert.strictEqual(
+			gateCalls([call('run_shell_readonly', { command: 'ls' })], lookup, openOffline, rules, gateEnv('bwrap')).decision,
+			'allow',
+			'a read-only shell still wraps, so network-off can be enforced',
+		);
 		// The capability check runs before the rules, so an ask rule cannot turn it into a prompt.
 		const asked = gateCalls([call('run_shell', { command: 'ls' })], lookup, accepted, parseRules({ ask: ['run_shell'] }), gateEnv('none'));
 		assert.strictEqual(asked.decision, 'reject');
@@ -2587,7 +2621,7 @@ suite('Comonad domain', () => {
 		const rules = parseRules({ allow: ['run_shell(ls:*)'] });
 		const accepted = policy({ approval: 'universal_accept', workMode: 'aw' });
 		assert.strictEqual(gateCalls([call('run_shell', { command: 'ls -la' })], lookup, accepted, rules, gateEnv('none')).decision, 'reject');
-		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'danger-full-access' as const, network: true });
+		const full = policy({ approval: 'universal_accept', workMode: 'aw', sandboxMode: 'no-sandbox' as const, network: true });
 		assert.strictEqual(gateCalls([call('run_shell', { command: 'ls -la' })], lookup, full, rules, gateEnv('none')).decision, 'allow');
 	});
 
@@ -2665,7 +2699,57 @@ suite('Comonad domain', () => {
 		assert.match(sandboxStatus('workspace-read', 'none'), /no OS sandbox available/);
 		assert.match(sandboxStatus('workspace-read', 'bwrap'), /Workspace read: workspace reads, no writes/);
 		assert.match(sandboxStatus('workspace-write', 'bwrap'), /all reads, workspace writes/);
-		assert.match(sandboxStatus('danger-full-access', 'bwrap'), /No sandbox: all reads, all writes/);
+		assert.match(sandboxStatus('no-sandbox', 'bwrap'), /unconfined · No sandbox: all reads, all writes/);
+		assert.doesNotMatch(sandboxStatus('no-sandbox', 'macos'), /sandbox-exec/);
+	});
+
+	test('No sandbox with network on runs unconfined; narrowed calls still wrap', async function () {
+		if (sandboxKind() === 'none' || process.env.COMONAD_BROKER_SOCKET) {
+			this.skip();
+		}
+		const root = mkdtempSync(join(tmpdir(), 'comonad-unconfined-'));
+		try {
+			const open: SandboxOptions = { sandboxMode: 'no-sandbox', network: true, denyReadPaths: [], timeoutMs: 10_000 };
+			const marker = await runCommand(shellArgv('printf %s "${COMONAD_SANDBOX_ACTIVE-}"'), root, open);
+			assert.strictEqual(marker.code, 0, marker.stderr);
+			assert.strictEqual(marker.stdout, '', 'an unconfined child is not marked sandboxed');
+
+			const confined = await runCommand(shellArgv('printf %s "${COMONAD_SANDBOX_ACTIVE-}"'), root, {
+				...open,
+				sandboxMode: 'workspace-write',
+			});
+			assert.strictEqual(confined.stdout, '1', 'workspace-write still wraps');
+
+			const readonly = await runCommand(shellArgv('printf %s "${COMONAD_SANDBOX_ACTIVE-}"'), root, { ...open, write: 'none' });
+			assert.strictEqual(readonly.stdout, '1', 'a read-only call in No sandbox still wraps');
+
+			const scratch = join(root, 'scratch');
+			mkdirSync(scratch);
+			const tested = await runCommand(shellArgv('printf %s "${COMONAD_SANDBOX_ACTIVE-}"'), root, {
+				...open,
+				write: 'scratch',
+				scratch,
+			});
+			assert.strictEqual(tested.stdout, '1', 'a test shell in No sandbox still wraps');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	test('No sandbox lets Apple Events leave the process', async function () {
+		if (process.platform !== 'darwin' || sandboxKind() !== 'macos') {
+			this.skip();
+		}
+		const result = await runCommand(
+			['/usr/bin/osascript', '-e', 'tell application "Finder" to get name'],
+			tmpdir(),
+			{ sandboxMode: 'no-sandbox', network: true, denyReadPaths: [], timeoutMs: 10_000 },
+		);
+		if (result.code !== 0 && /not authori[sz]ed|-1743|User canceled|Application isn't running/i.test(`${result.stderr}${result.stdout}`)) {
+			this.skip();
+		}
+		assert.doesNotMatch(`${result.stderr}${result.stdout}`, /-10004/);
+		assert.strictEqual(result.code, 0, result.stderr);
 	});
 
 	test('sensitive environment variables are filtered', () => {
@@ -3293,7 +3377,7 @@ suite('Comonad domain', () => {
 					approval: 'universal_accept',
 					approvalResponse: 'never',
 					network: true,
-					sandboxMode: 'danger-full-access',
+					sandboxMode: 'no-sandbox',
 				},
 				'workspace',
 			);
@@ -8707,11 +8791,11 @@ suite('Cordis kernel', () => {
 		});
 		try {
 			kernel.host.sandboxValue = 'none';
-			assert.strictEqual(kernel.ctx.settings.get().sandboxMode, 'danger-full-access');
+			assert.strictEqual(kernel.ctx.settings.get().sandboxMode, 'no-sandbox');
 			await assert.rejects(() => kernel.ctx.settings.update('sandboxMode', 'workspace-write'), /no OS sandbox/);
 			const session = kernel.ctx.sessions.ensureActive(kernel.ctx.agent.policyFor());
 			kernel.ctx.sessions.updateSettings(session, { sandboxMode: 'read-only' });
-			assert.strictEqual(kernel.ctx.settings.get(session).sandboxMode, 'danger-full-access');
+			assert.strictEqual(kernel.ctx.settings.get(session).sandboxMode, 'no-sandbox');
 			assert.notStrictEqual(session.settings?.sandboxMode, 'read-only');
 
 			await kernel.ctx.plugin(fsTools);
@@ -8724,7 +8808,7 @@ suite('Cordis kernel', () => {
 
 			const rules = { allow: [], ask: [], deny: [] };
 			const locked = kernel.ctx.agent.policyFor(session);
-			assert.strictEqual(locked.sandboxMode, 'danger-full-access');
+			assert.strictEqual(locked.sandboxMode, 'no-sandbox');
 			assert.strictEqual(
 				gateCalls([call('run_shell', { command: 'echo hi' })], lookup, locked, rules, gateEnv('none')).decision,
 				'reject',
@@ -10700,7 +10784,7 @@ suite('Explicit references', () => {
 					{ kind: 'text', form: 'file', source: { path: input.displayPath }, text: 'second half' },
 				],
 			});
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const scope = { workingDirectory: root, sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const request: ReferenceRequest = { kind: 'file', path: 'multi.txt', range: { start: 1, end: 2 } };
 			const result = await kernel.ctx.references.resolveAll([request], scope, new AbortController().signal);
 			assert.strictEqual(result.attachments.length, 2, 'one pick produced two parts');
@@ -10723,7 +10807,7 @@ suite('Explicit references', () => {
 	test('resolveAll without requests or without a workspace resolves nothing', async () => {
 		const kernel = await createTestKernel();
 		try {
-			const empty = { workingDirectory: '', sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const empty = { workingDirectory: '', sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const picked = await kernel.ctx.references.resolveAll([{ kind: 'file', path: 'src/a.ts' }], empty, new AbortController().signal);
 			assert.deepStrictEqual(picked.attachments, []);
 			assert.strictEqual(picked.errors, undefined);
@@ -10805,7 +10889,7 @@ suite('Explicit references', () => {
 			mkdirSync(join(root, 'content', '机器学习'), { recursive: true });
 			writeFileSync(join(root, 'src', 'a.ts'), 'a');
 			writeFileSync(join(root, 'content', '机器学习', '广义特征值.md'), 'x');
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const scope = { workingDirectory: root, sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const index = await cache.index(scope);
 			assert.deepStrictEqual(index.files.map((entry) => entry.path), ['content/机器学习/广义特征值.md', 'src/a.ts']);
 			assert.ok(index.folders.some((entry) => entry.path === 'content/机器学习'), 'the folder is derived once');
@@ -10866,7 +10950,7 @@ suite('Explicit references', () => {
 			writeFileSync(join(root, '.comonad', 'plans', 'x.md'), 'x');
 			const scope = (ignore: { excludeGitignored: boolean; excludeComonad: boolean }) => ({
 				workingDirectory: root,
-				sandboxMode: 'danger-full-access' as const,
+				sandboxMode: 'no-sandbox' as const,
 				denyReadPaths: [] as string[],
 				ignore,
 			});
@@ -10934,7 +11018,7 @@ suite('Explicit references', () => {
 			mkdirSync(join(root, 'src'));
 			writeFileSync(join(root, 'src', 'a.ts'), 'line one\nline two\nline three');
 			writeFileSync(join(root, 'src', 'b.ts'), 'b\n');
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const scope = { workingDirectory: root, sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const requests: ReferenceRequest[] = [
 				{ kind: 'file', path: 'src/a.ts', range: { start: 2, end: 99 } },
 				{ kind: 'folder', path: 'src' },
@@ -11009,7 +11093,7 @@ suite('Explicit references', () => {
 		const kernel = await createTestKernel();
 		const root = mkdtempSync(join(tmpdir(), 'comonad-abs-ref-'));
 		try {
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const scope = { workingDirectory: root, sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const absolute = join(root, 'ghost.ts');
 			const result = await kernel.ctx.references.resolveAll([{ kind: 'file', path: absolute }], scope, new AbortController().signal);
 			const error = result.attachments.find((part) => part.kind === 'text' && part.form === 'error');
@@ -11047,7 +11131,7 @@ suite('Explicit references', () => {
 		const root = mkdtempSync(join(tmpdir(), 'comonad-tool-read-'));
 		try {
 			writeFileSync(join(root, 'note.txt'), 'body line\n');
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const scope = { workingDirectory: root, sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const result = await kernel.ctx.references.resolvePath('note.txt', scope, new AbortController().signal);
 			const part = result.attachments[0];
 			assert.ok(part?.kind === 'text');
@@ -11064,7 +11148,7 @@ suite('Explicit references', () => {
 		const root = mkdtempSync(join(tmpdir(), 'comonad-image-ref-'));
 		try {
 			writeFileSync(join(root, 'pic.png'), pngOf(3, 2));
-			const scope = { workingDirectory: root, sandboxMode: 'danger-full-access' as const, denyReadPaths: [] };
+			const scope = { workingDirectory: root, sandboxMode: 'no-sandbox' as const, denyReadPaths: [] };
 			const request: ReferenceRequest = { kind: 'file', path: 'pic.png' };
 			const result = await kernel.ctx.references.resolveAll([request], scope, new AbortController().signal);
 			const image = result.attachments[0];
@@ -11695,7 +11779,7 @@ suite('Explicit references', () => {
 		assert.ok(panel.includes('id="environment"'), 'the chip is in the document');
 		assert.ok(panel.includes('sandbox: ctx.host.sandboxKind()'), 'the state carries the sandbox kind');
 		assert.ok(js.includes("state.sandbox === 'none'") && js.includes('remote · no OS sandbox'), 'the guest renders it');
-		assert.ok(js.includes("item.id !== 'danger-full-access'") && js.includes('only No sandbox can be used'), 'confined modes stay visible but locked');
+		assert.ok(js.includes("item.id !== 'no-sandbox'") && js.includes('only No sandbox can be used'), 'confined modes stay visible but locked');
 		assert.ok(css.includes('#environment') && css.includes('.pill-choice:disabled'), 'and it is styled');
 	});
 
@@ -12915,7 +12999,7 @@ suite('Images', () => {
 suite('PDF documents', () => {
 	const scopeOf = (kernel: Awaited<ReturnType<typeof createTestKernel>>) => ({
 		workingDirectory: kernel.host.workspace(),
-		sandboxMode: 'danger-full-access' as const,
+		sandboxMode: 'no-sandbox' as const,
 		denyReadPaths: [] as string[],
 	});
 

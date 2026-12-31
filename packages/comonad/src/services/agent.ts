@@ -781,7 +781,7 @@ export class Agent extends Service {
 					policy.capabilities = [...MODE_CAPS[input.policy.workMode]];
 				}
 				if (this.ctx.host.sandboxKind() === 'none') {
-					policy.sandboxMode = 'danger-full-access';
+					policy.sandboxMode = 'no-sandbox';
 				}
 				session.policy = policy;
 			}
@@ -4120,7 +4120,7 @@ export class Agent extends Service {
 		// The stable prefix ends here. Everything below is turn-scoped and travels as one model-only
 		// runtime message before the user prompt, so a change cannot invalidate the cached history.
 		const runtime: string[] = [
-			`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; dangerous commands: ${session.policy.dangerousCommands}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}.`,
+			`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; dangerous commands: ${session.policy.dangerousCommands}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}${session.policy.sandboxMode === 'no-sandbox' ? '; writable shells run unconfined when network is on' : ''}.`,
 			modeRuntimeGuidance(session.policy, rules, trigger),
 			`Today: ${new Date().toISOString().slice(0, 10)}.`,
 		];

@@ -32,7 +32,7 @@ flowchart TB
 | Tool approval policy | `approval` | `manual`、`whitelist_accept`、`blacklist_reject`、`universal_accept`、`universal_reject` |
 | 危险命令 | `dangerousCommands` | `ask`、`allow`、`llm_review` |
 | Approval response policy | `approvalResponse` | `ask`、`never` |
-| Sandbox mode | `sandboxMode` | `workspace-read`、`read-only`、`workspace-write`、`danger-full-access` |
+| Sandbox mode | `sandboxMode` | `workspace-read`、`read-only`、`workspace-write`、`no-sandbox` |
 
 在 Comonad 的 **Settings** 面板改这些键，或改 `~/.comonad/settings.json` 与
 `<workspace>/.comonad/settings.json`。Settings 面板和 `/status` 把 `network` 显示为 on 或 off；
@@ -110,23 +110,29 @@ fetch_url(domain:example.com)
 
 ## 6. 沙箱模式
 
-Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每次调用时解析它，由文件工具和 OS 沙箱
-（macOS 的 `sandbox-exec`、Linux 的 `bwrap`）强制执行。
+Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每次调用时解析它。文件工具直接执行该范围。
+受限模式，以及任何收窄写入、限制读取或关闭网络的调用，使用 OS 沙箱（macOS 的 `sandbox-exec`、
+Linux 的 `bwrap`）。
 
 | 模式 | 名称 | 读取 | 写入 |
 | --- | --- | --- | --- |
 | `workspace-read` | Workspace read | 工作区 + 系统运行时 | 无 |
 | `read-only` | Read only | 任意位置 | 无 |
 | `workspace-write` | Workspace write | 任意位置 | 仅工作区 |
-| `danger-full-access` | No sandbox | 任意位置 | 任意位置 |
+| `no-sandbox` | No sandbox | 任意位置 | 任意位置 |
 
 调用可以收窄模式，但不能放宽：只读 shell 不写任何东西，测试 shell 只写自己的 scratch 目录，`run_task`
-运行的是编辑器自己的进程，因此只在 No sandbox（`danger-full-access`）下可用。
+运行的是编辑器自己的进程，因此只在 No sandbox（`no-sandbox`）下可用。
+
+**No sandbox** 表示网络为 **on** 时可写 shell 不受约束地运行：不再套上 `sandbox-exec`/`bwrap`，
+子进程环境也不设置 `COMONAD_SANDBOX_ACTIVE`。文件工具仍执行 `denyReadPaths` 和 `.git` 写保护。
+只读 shell、测试 shell 和 `git_diff` 仍进入 OS 沙箱，因为这些调用承诺了更窄的写入范围。网络为
+**off** 时，可写 shell 会被拒绝：不受约束的进程无法强制执行该限制。
 
 ### 没有 OS 沙箱
 
 在 Windows，或没有 `sandbox-exec`/`bwrap` 的宿主机上，四种 Sandbox mode 仍会显示，但只能选择
-No sandbox（`danger-full-access`）。另外三种模式需要 OS 沙箱才能约束文件工具和 shell，因此这类
+No sandbox（`no-sandbox`）。另外三种模式需要 OS 沙箱才能约束文件工具和 shell，因此这类
 宿主机上已保存的 `workspace-write` 或 `read-only` 会按 No sandbox 生效。可写 shell 还需要
 Network access policy 为 **on**；网络为 **off** 时仍会拒绝，因为网络限制无法强制执行。只读
 shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没有沙箱时兑现。聊天底部和 `/status`
@@ -234,9 +240,9 @@ scratch —— 时，目标才算本会话所有。`*`/`?` glob 只要求固定�
 | Ask | `sw` | `manual` | off | `workspace-write` |
 | Auto | `aw` | `universal_accept` | off | `workspace-write` |
 | Read only | `ro` | `whitelist_accept` | off | `read-only` |
-| Unrestricted | `aw` | `universal_accept` | on | `danger-full-access` |
+| Unrestricted | `aw` | `universal_accept` | on | `no-sandbox` |
 
-`Unrestricted` 使用 No sandbox 模式（`danger-full-access`）。
+`Unrestricted` 使用 No sandbox 模式（`no-sandbox`）。
 
 ## 决策轨迹
 

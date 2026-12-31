@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { sandboxAllowsWrites } from './sandbox';
+import { sandboxAllowsWrites, sandboxWrites } from './sandbox';
 import type { GenerationTrigger } from './generations';
 import type { PlanRules } from './plan-rules';
 import type { SessionPolicy } from './types';
@@ -26,7 +26,7 @@ EDIT:
 
 EXECUTE:
 - All EDIT capabilities.
-- Run unrestricted shell commands and manage background shell processes inside the sandbox.
+- Run unrestricted shell commands and manage background shell processes.
 
 PLAN:
 - Read and inspect, and read or write plan files.
@@ -108,7 +108,9 @@ export function modeRuntimeGuidance(
 				break;
 			case 'aw':
 				lines.push(sandboxAllowsWrites(policy.sandboxMode)
-					? 'This session can edit files and run unrestricted shell commands within the sandbox.'
+					? sandboxWrites(policy.sandboxMode) === 'all'
+						? 'This session can edit files and run unrestricted shell commands unconfined.'
+						: 'This session can edit files and run unrestricted shell commands within the sandbox.'
 					: 'This session cannot write files: the current sandbox refuses every write; change the sandbox to edit files.');
 				break;
 		}

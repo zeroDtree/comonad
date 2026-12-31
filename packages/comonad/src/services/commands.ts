@@ -179,8 +179,10 @@ async function expandCommand(command: CustomCommand, args: string, workspace: st
 	for (const match of [...output.matchAll(shellPattern)]) {
 		const snippet = match[1]!;
 		let replacement = `(command failed: ${snippet})`;
-		if (workspace && sandboxKind() === 'none' && options.sandboxMode !== 'danger-full-access') {
-			replacement = '(command failed: no OS sandbox; only sandbox mode danger-full-access can run commands on this host)';
+		if (workspace && sandboxKind() === 'none' && options.sandboxMode !== 'no-sandbox') {
+			replacement = '(command failed: no OS sandbox; only sandbox mode no-sandbox can run commands on this host)';
+		} else if (workspace && !options.network && (sandboxKind() === 'none' || options.sandboxMode === 'no-sandbox')) {
+			replacement = '(command failed: an unconfined shell cannot enforce the network access policy)';
 		} else if (workspace) {
 			try {
 				const result = await runCommand(shellArgv(snippet), workspace, options);

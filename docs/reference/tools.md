@@ -78,7 +78,7 @@ hash and `via: "tool"`. `allowed-tools` in a skill is informational and never gr
 
 - `run_shell_readonly` runs with no write permission and needs an OS sandbox; `run_shell` follows the
   sandbox mode and can write inside the workspace under `workspace-write`, and anywhere under No
-  sandbox (`danger-full-access`).
+  sandbox (`no-sandbox`), which runs that shell unconfined when network is on.
 - `run_shell_test` keeps the rest of the workspace read-only and writes only to the agent's short
   private scratch tree, exposed as `COMONAD_SCRATCH` (with `TMPDIR`, `HOME` and `XDG_CACHE_HOME`
   pointing into it). Parallel test runs therefore do not share a build or temp tree. It needs an OS

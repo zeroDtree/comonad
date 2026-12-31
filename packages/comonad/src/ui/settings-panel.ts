@@ -2088,7 +2088,7 @@ ${tabButton('tools', 'Tools', 'Tools — registered tools, switches and definiti
     <div class="group">
       <div class="field">
         <label for="sandbox-mode">Sandbox mode</label>
-        <p class="hint">The OS-enforced read and write range for every approved call. It is applied by the file tools and by <code>sandbox-exec</code>/<code>bwrap</code>; a call may narrow it but never widen it. Without an OS sandbox, only No sandbox can be selected.</p>
+        <p class="hint">The read and write range for every approved call. File tools enforce it directly. Confined modes, and any call that narrows writes or turns network off, use <code>sandbox-exec</code>/<code>bwrap</code>. No sandbox runs a writable shell unconfined when network is on. A call may narrow the range but never widen it. Without an OS sandbox, only No sandbox can be selected.</p>
         <select id="sandbox-mode" class="control" data-key="sandboxMode"></select>
       </div>
       <div class="field">

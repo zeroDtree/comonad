@@ -33,11 +33,11 @@ const policy = (patch: Partial<SessionPolicy> = {}): SessionPolicy => ({
 
 suite('Subagent policy algebra', () => {
 	test('sandbox modes meet at the stricter read and write scope', () => {
-		assert.strictEqual(meetSandboxMode('danger-full-access', 'workspace-write'), 'workspace-write');
+		assert.strictEqual(meetSandboxMode('no-sandbox', 'workspace-write'), 'workspace-write');
 		assert.strictEqual(meetSandboxMode('workspace-write', 'read-only'), 'read-only');
 		assert.strictEqual(meetSandboxMode('workspace-write', 'workspace-read'), 'workspace-read');
 		assert.strictEqual(meetSandboxMode('read-only', 'workspace-read'), 'workspace-read');
-		assert.strictEqual(meetSandboxMode('danger-full-access', 'danger-full-access'), 'danger-full-access');
+		assert.strictEqual(meetSandboxMode('no-sandbox', 'no-sandbox'), 'no-sandbox');
 	});
 
 	test('capabilities intersect in the canonical order', () => {

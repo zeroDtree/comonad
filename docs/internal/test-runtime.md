@@ -45,7 +45,7 @@ so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one
 | Depth above `MAX_BROKER_DEPTH` | `BrokerDepthExceeded` |
 | Foreign or expired token | `BrokerTokenInvalid` |
 
-`danger-full-access` is never automatically granted to a nested request. Run full-access tests on
+`no-sandbox` is never automatically granted to a nested request. Run No sandbox tests on
 the host, or rewrite them against the scratch/workspace profile they actually need.
 
 ## Verification

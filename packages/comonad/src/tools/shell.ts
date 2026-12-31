@@ -134,14 +134,22 @@ async function run(
 ): Promise<string> {
 	// The same precondition the gate applies, repeated here so a direct caller cannot run a
 	// read-only shell — or any shell outside the No sandbox mode — with no OS sandbox at all.
-	if (sandboxKind() === 'none' && (write === 'none' || ctx.policy.sandboxMode !== 'danger-full-access' || !ctx.policy.network)) {
+	const unconfinedWrite = write !== 'none' && write !== 'scratch' && ctx.policy.sandboxMode === 'no-sandbox';
+	if (write === 'none' && sandboxKind() === 'none') {
+		return 'Error: a read-only shell needs an OS sandbox';
+	}
+	if (write === 'scratch' && sandboxKind() === 'none') {
+		return 'Error: run_shell_test needs an OS sandbox (sandbox-exec on macOS, bwrap on Linux); none is available';
+	}
+	if (sandboxKind() === 'none' && (ctx.policy.sandboxMode !== 'no-sandbox' || !ctx.policy.network)) {
 		return `Error: ${
-			write === 'none'
-				? 'a read-only shell needs an OS sandbox'
-				: ctx.policy.sandboxMode !== 'danger-full-access'
-					? `shell commands need an OS sandbox outside the ${sandboxName('danger-full-access')} mode`
-					: 'shell commands need an OS sandbox to enforce the network access policy'
+			ctx.policy.sandboxMode !== 'no-sandbox'
+				? `shell commands need an OS sandbox outside the ${sandboxName('no-sandbox')} mode`
+				: 'shell commands need an OS sandbox to enforce the network access policy'
 		}`;
+	}
+	if (unconfinedWrite && !ctx.policy.network) {
+		return 'Error: shell commands need an OS sandbox to enforce the network access policy';
 	}
 	const workspace = ctx.policy.workingDirectory;
 	// A test shell cannot create workspace files, so its redirections must not become provenance.
@@ -234,7 +242,12 @@ function shellOptions(
 
 /** Reports the OS sandbox in use and the file range the sandbox mode enforces. */
 export function sandboxStatus(mode: SandboxMode, kind: SandboxKind = sandboxKind()): string {
-	const engine = kind === 'none' ? 'no OS sandbox available' : `sandbox: ${kind === 'macos' ? 'sandbox-exec' : kind}`;
+	const engine =
+		mode === 'no-sandbox'
+			? 'unconfined'
+			: kind === 'none'
+				? 'no OS sandbox available'
+				: `sandbox: ${kind === 'macos' ? 'sandbox-exec' : kind}`;
 	const reads = sandboxConfinesReads(mode) ? 'workspace reads' : 'all reads';
 	const scope = sandboxWrites(mode);
 	const writes = scope === 'none' ? 'no writes' : scope === 'workspace' ? 'workspace writes' : 'all writes';
@@ -324,7 +337,7 @@ export const shellTools = toolset([
 	{
 		name: 'run_shell',
 		description:
-			'Run a shell command in the session sandbox; the sandbox mode sets the writable range. Use for builds, tests and formatters. Pass timeout (seconds) for a slow command; the maximum is 300. Use start_shell for servers and watchers that should keep running.',
+			'Run a shell command under the session sandbox mode; the mode sets the writable range. No sandbox runs it unconfined when network is on. Use for builds, tests and formatters. Pass timeout (seconds) for a slow command; the maximum is 300. Use start_shell for servers and watchers that should keep running.',
 		capability: 'shell_rw',
 		needsNetwork: false,
 		needsWorkspace: true,
@@ -350,10 +363,13 @@ export const shellTools = toolset([
 			if (brokerFromEnv() || sandboxNested()) {
 				return 'Error: NestedSandboxUnsupported: a background task cannot be created from inside a sandbox yet; run it on the host';
 			}
-			if (sandboxKind() === 'none' && (ctx.policy.sandboxMode !== 'danger-full-access' || !ctx.policy.network)) {
+			if (sandboxKind() === 'none' && (ctx.policy.sandboxMode !== 'no-sandbox' || !ctx.policy.network)) {
 				return `Error: background shell commands need an OS sandbox ${
-					ctx.policy.sandboxMode !== 'danger-full-access' ? `outside the ${sandboxName('danger-full-access')} mode` : 'to enforce the network access policy'
+					ctx.policy.sandboxMode !== 'no-sandbox' ? `outside the ${sandboxName('no-sandbox')} mode` : 'to enforce the network access policy'
 				}`;
+			}
+			if (ctx.policy.sandboxMode === 'no-sandbox' && !ctx.policy.network) {
+				return 'Error: background shell commands need an OS sandbox to enforce the network access policy';
 			}
 			const task = await ctx.tasks.start(command, ctx.policy.workingDirectory, shellOptions(ctx));
 			return `started task ${task.id}: ${command}`;

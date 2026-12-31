@@ -3101,7 +3101,7 @@ export function chatPanel(ctx: Context): void {
 					break;
 				case 'setSandboxMode':
 					if (typeof message.sandboxMode === 'string' && message.sandboxMode in SANDBOX_LABELS) {
-						if (ctx.host.sandboxKind() === 'none' && message.sandboxMode !== 'danger-full-access') {
+						if (ctx.host.sandboxKind() === 'none' && message.sandboxMode !== 'no-sandbox') {
 							post({ type: 'notice', text: 'This host has no OS sandbox, so only No sandbox can be selected.' }, source);
 							break;
 						}

@@ -50,7 +50,7 @@ export function meetSandboxMode(left: SandboxMode, right: SandboxMode): SandboxM
 		// stricter representable result.
 		return 'workspace-read';
 	}
-	return write === 'none' ? 'read-only' : write === 'workspace' ? 'workspace-write' : 'danger-full-access';
+	return write === 'none' ? 'read-only' : write === 'workspace' ? 'workspace-write' : 'no-sandbox';
 }
 
 export function emptyRules(): RuleSet {

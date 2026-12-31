@@ -286,7 +286,7 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		}
 		let mode: SandboxMode = cap.sandboxMode;
 		if (write === 'all') {
-			mode = 'danger-full-access';
+			mode = 'no-sandbox';
 		} else if (write === 'workspace') {
 			mode = 'workspace-write';
 		} else if (cap.read === 'all' && (req.mode === 'read-only' || req.mode === 'workspace-read')) {

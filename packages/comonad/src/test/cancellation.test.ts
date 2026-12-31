@@ -438,7 +438,7 @@ suite('Cancellation', () => {
 			return;
 		}
 		// This checks the abort path, not the sandbox; full access keeps it runnable without bwrap.
-		const kernel = await createTestKernel({ config: { sandboxMode: 'danger-full-access', network: true } });
+		const kernel = await createTestKernel({ config: { sandboxMode: 'no-sandbox', network: true } });
 		try {
 			await kernel.ctx.plugin(shellTools);
 			const spec = kernel.ctx.tools.get('run_shell');
@@ -450,7 +450,7 @@ suite('Cancellation', () => {
 			// command on a CI host with no bwrap, and it is about the abort, not the sandbox.
 			const running = spec.execute(
 				{ command: 'sleep 30' },
-				{ ...base, policy: { ...base.policy, sandboxMode: 'danger-full-access', network: true } },
+				{ ...base, policy: { ...base.policy, sandboxMode: 'no-sandbox', network: true } },
 			);
 			setTimeout(() => controller.abort(), 100);
 			const result = await within(running, 3_000);

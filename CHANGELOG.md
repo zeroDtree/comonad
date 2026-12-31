@@ -6,6 +6,7 @@ Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how 
 
 ## [1.3.1] — 2026-12-26
 
+- No sandbox no longer wraps commands in the OS sandbox; the settings value is `no-sandbox`
 - Enforce No sandbox mode on hosts without an OS sandbox
 
 ## [1.3.0] — 2026-12-24

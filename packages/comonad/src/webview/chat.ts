@@ -6275,7 +6275,7 @@ declare global {
 		fillPill(approvalPill, state.approvals, state.approval, 'Tool approval policy — what happens to a call no rule matched');
 		const sandboxLocked = state.sandbox === 'none';
 		const sandboxItems = (state.sandboxes || []).map((item?: any) =>
-			sandboxLocked && item.id !== 'danger-full-access'
+			sandboxLocked && item.id !== 'no-sandbox'
 				? {
 						...item,
 						disabled: true,

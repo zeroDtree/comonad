@@ -51,7 +51,7 @@ export type PostToolDecision = { kind: 'accept'; content?: ToolContent } | { kin
  * explicit No sandbox mode, or a tool whose contract needs a write the mode refuses.
  */
 export function unavailableInSandbox(tool: ToolSpec, policy: Pick<SessionPolicy, 'sandboxMode'>): boolean {
-	if ((tool.unsandboxed === true || tool.name.endsWith('_unsandboxed')) && policy.sandboxMode !== 'danger-full-access') {
+	if ((tool.unsandboxed === true || tool.name.endsWith('_unsandboxed')) && policy.sandboxMode !== 'no-sandbox') {
 		return true;
 	}
 	return !sandboxAllowsWrites(policy.sandboxMode) && (writesWorkspace(tool.capability) || tool.capability === 'shell_test');

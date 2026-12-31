@@ -128,7 +128,7 @@ suite('Sandbox broker', () => {
 				rootSessionId: 's',
 				workspace: root,
 				scratch,
-				sandboxMode: 'danger-full-access',
+				sandboxMode: 'no-sandbox',
 				write: 'scratch',
 				network: true,
 				denyReadPaths: [],
@@ -140,7 +140,7 @@ suite('Sandbox broker', () => {
 				cwd: repo,
 				workspace: repo,
 				scratch: join(repo, '.comonad'),
-				mode: 'danger-full-access',
+				mode: 'no-sandbox',
 			});
 			assert.strictEqual(result.ok, true, result.ok ? '' : result.message);
 			if (result.ok) {
@@ -174,7 +174,7 @@ suite('Sandbox broker', () => {
 				command: 'true',
 				cwd: root,
 				workspace: root,
-				mode: 'danger-full-access',
+				mode: 'no-sandbox',
 			});
 			assert.strictEqual(denied.ok, false);
 			if (!denied.ok) {

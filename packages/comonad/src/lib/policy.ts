@@ -67,7 +67,7 @@ export const SANDBOX_LABELS: Record<SandboxMode, string> = {
 	'workspace-read': 'Workspace read — read the workspace and system runtime, write nothing',
 	'read-only': 'Read only — read anywhere, write nothing',
 	'workspace-write': 'Workspace write — write inside the workspace, read anywhere',
-	'danger-full-access': 'No sandbox — read and write anywhere (careful)',
+	'no-sandbox': 'No sandbox — read and write anywhere (careful)',
 };
 
 /** The short display name of a sandbox mode: the label before the em dash. */
@@ -125,7 +125,7 @@ export function presetPolicy(preset: string): PresetPolicy {
 		case 'readonly':
 			return { workMode: 'ro', approval: 'whitelist_accept', approvalResponse: 'ask', network: false, sandboxMode: 'read-only' };
 		case 'full':
-			return { workMode: 'aw', approval: 'universal_accept', approvalResponse: 'ask', network: true, sandboxMode: 'danger-full-access' };
+			return { workMode: 'aw', approval: 'universal_accept', approvalResponse: 'ask', network: true, sandboxMode: 'no-sandbox' };
 		default:
 			return { workMode: 'sw', approval: 'manual', approvalResponse: 'ask', network: false, sandboxMode: 'workspace-write' };
 	}
@@ -460,14 +460,14 @@ export function gateCall(
 	}
 	// A shell capability is only honest when the sandbox can enforce it. Without an OS sandbox the
 	// only mode that can run a command is the explicit No sandbox mode; every other mode refuses.
-	if (isShellCapability(tool.capability) && env.sandbox === 'none' && policy.sandboxMode !== 'danger-full-access') {
+	if (isShellCapability(tool.capability) && env.sandbox === 'none' && policy.sandboxMode !== 'no-sandbox') {
 		return decide(
 			'reject',
 			'capability',
 			'capability',
 			'deny',
 			`sandbox:${policy.sandboxMode}`,
-			`${call.name} needs an OS sandbox; only the ${sandboxName('danger-full-access')} mode can run commands on this host`,
+			`${call.name} needs an OS sandbox; only the ${sandboxName('no-sandbox')} mode can run commands on this host`,
 		);
 	}
 	// A read-only shell promises an OS-enforced read-only view. The No sandbox mode may run a
@@ -504,16 +504,27 @@ export function gateCall(
 			`${call.name} needs a writable scratch tree; the ${sandboxName(policy.sandboxMode)} sandbox refuses every write`,
 		);
 	}
-	// With no OS sandbox, the network access policy would be unenforceable for an unconfined shell.
-	if (isShellCapability(tool.capability) && env.sandbox === 'none' && !policy.network) {
-		return decide(
-			'reject',
-			'capability',
-			'capability',
-			'deny',
-			'sandbox:none',
-			`${call.name} needs an OS sandbox to enforce the network access policy; turn network on or install a sandbox`,
-		);
+	// An unconfined shell cannot enforce network-off: neither a host without an OS sandbox, nor
+	// No sandbox, which runs a writable command without wrapping it. Unsandboxed tools never
+	// entered the OS sandbox, so this check does not apply to them.
+	if (
+		isShellCapability(tool.capability) &&
+		tool.unsandboxed !== true &&
+		!tool.name.endsWith('_unsandboxed') &&
+		!policy.network &&
+		(env.sandbox === 'none' || policy.sandboxMode === 'no-sandbox')
+	) {
+		const confinedCall = tool.capability === 'shell_ro' || tool.capability === 'shell_test';
+		if (env.sandbox === 'none' || !confinedCall) {
+			return decide(
+				'reject',
+				'capability',
+				'capability',
+				'deny',
+				env.sandbox === 'none' ? 'sandbox:none' : 'sandbox:no-sandbox',
+				`${call.name} needs an OS sandbox to enforce the network access policy; turn network on or install a sandbox`,
+			);
+		}
 	}
 	if (writesWorkspace(tool.capability) && !sandboxAllowsWrites(policy.sandboxMode)) {
 		return decide(
@@ -527,14 +538,14 @@ export function gateCall(
 	}
 	// A tool that runs outside the OS sandbox cannot satisfy any mode but the explicit No sandbox
 	// one; no rule or policy can make it sandboxed after the fact.
-	if ((tool.unsandboxed === true || tool.name.endsWith('_unsandboxed')) && policy.sandboxMode !== 'danger-full-access') {
+	if ((tool.unsandboxed === true || tool.name.endsWith('_unsandboxed')) && policy.sandboxMode !== 'no-sandbox') {
 		return decide(
 			'reject',
 			'capability',
 			'capability',
 			'deny',
 			'unsandboxed',
-			`${call.name} runs outside the OS sandbox; only the ${sandboxName('danger-full-access')} mode can run it`,
+			`${call.name} runs outside the OS sandbox; only the ${sandboxName('no-sandbox')} mode can run it`,
 		);
 	}
 	pass('capability', tool.capability, `mode ${policy.workMode} grants ${tool.capability}`);

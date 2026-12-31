@@ -33,7 +33,7 @@ flowchart TB
 | Tool approval policy | `approval` | `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept`, `universal_reject` |
 | Dangerous commands | `dangerousCommands` | `ask`, `allow`, `llm_review` |
 | Approval response policy | `approvalResponse` | `ask`, `never` |
-| Sandbox mode | `sandboxMode` | `workspace-read`, `read-only`, `workspace-write`, `danger-full-access` |
+| Sandbox mode | `sandboxMode` | `workspace-read`, `read-only`, `workspace-write`, `no-sandbox` |
 
 Change these keys in Comonad's **Settings** panel, or in `~/.comonad/settings.json` and
 `<workspace>/.comonad/settings.json`. The Settings panel and `/status` show `network` as on or off;
@@ -121,23 +121,30 @@ with `stop_shell`.
 ## 6. Sandbox mode
 
 The sandbox mode is the file range every approved call runs under. The executor resolves it per
-call, and the file tools plus the OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux) enforce it.
+call. File tools enforce it directly. Confined modes, and any call that narrows writes, confines
+reads, or turns network off, use the OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux).
 
 | Mode | Name | Reads | Writes |
 | --- | --- | --- | --- |
 | `workspace-read` | Workspace read | workspace + system runtime | none |
 | `read-only` | Read only | anywhere | none |
 | `workspace-write` | Workspace write | anywhere | workspace only |
-| `danger-full-access` | No sandbox | anywhere | anywhere |
+| `no-sandbox` | No sandbox | anywhere | anywhere |
 
 A call can narrow the mode but never widen it: the read-only shell writes nothing, the test shell
 writes only its scratch tree, and `run_task` runs the editor's own process, so it is available only
-under No sandbox (`danger-full-access`).
+under No sandbox (`no-sandbox`).
+
+**No sandbox** means a writable shell with network **on** runs unconfined: it is not wrapped in
+`sandbox-exec`/`bwrap`, and the child environment does not set `COMONAD_SANDBOX_ACTIVE`. File tools
+still apply `denyReadPaths` and the `.git` write guard. The read-only shell, the test shell, and
+`git_diff` still enter the OS sandbox, because those calls promise a narrower write range. With
+network **off**, a writable shell is refused: an unconfined process cannot enforce that limit.
 
 ### No OS sandbox
 
 On Windows, or a host without `sandbox-exec`/`bwrap`, the four sandbox modes stay visible, but only
-No sandbox (`danger-full-access`) can be selected. The other modes need an OS sandbox to confine
+No sandbox (`no-sandbox`) can be selected. The other modes need an OS sandbox to confine
 file tools and shells, so a saved `workspace-write` or `read-only` value is treated as No sandbox
 on that host. A writable shell can then run only when the network access policy is **on**; with
 network **off** it is refused, because the network limit could not be enforced. The read-only
@@ -268,9 +275,9 @@ is not a preset. Presets live in the mode and approval controls.
 | Ask | `sw` | `manual` | off | `workspace-write` |
 | Auto | `aw` | `universal_accept` | off | `workspace-write` |
 | Read only | `ro` | `whitelist_accept` | off | `read-only` |
-| Unrestricted | `aw` | `universal_accept` | on | `danger-full-access` |
+| Unrestricted | `aw` | `universal_accept` | on | `no-sandbox` |
 
-`Unrestricted` uses the No sandbox mode (`danger-full-access`).
+`Unrestricted` uses the No sandbox mode (`no-sandbox`).
 
 ## Decision trace
 

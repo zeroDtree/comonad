@@ -110,7 +110,7 @@ export async function pickSandboxMode(ctx: Context): Promise<void> {
 	const current = ctx.settings.get().sandboxMode;
 	const locked = ctx.host.sandboxKind() === 'none';
 	const items = (Object.entries(SANDBOX_LABELS) as [SandboxMode, string][]).map(([name, label]) => {
-		const unavailable = locked && name !== 'danger-full-access';
+		const unavailable = locked && name !== 'no-sandbox';
 		return {
 			label: `${name === current ? '$(check) ' : ''}${label.split(' — ')[0]}${unavailable ? ' (unavailable)' : ''}`,
 			detail: unavailable ? 'This host has no OS sandbox, so only No sandbox can be used.' : (label.split(' — ')[1] ?? ''),

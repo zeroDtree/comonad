@@ -10,21 +10,22 @@ import { abortable } from './cancel';
 
 /**
  * The sandbox mode: the file range every approved call runs under. The executor resolves it for
- * each call, and the OS sandbox enforces it.
+ * each call. File tools enforce it directly; the OS sandbox enforces it when the call still needs
+ * a wrapper.
  *
  * - `workspace-read`: the workspace (and the system runtime a command needs) is readable, nothing
  *   is writable, and other files outside the workspace are not readable.
  * - `read-only`: the disk is readable, nothing is writable.
  * - `workspace-write`: the workspace is writable, the rest of the disk is read-only.
- * - `danger-full-access`: no file restriction.
+ * - `no-sandbox`: no file restriction. A writable call with network on runs unconfined.
  */
-export type SandboxMode = 'workspace-read' | 'read-only' | 'workspace-write' | 'danger-full-access';
+export type SandboxMode = 'workspace-read' | 'read-only' | 'workspace-write' | 'no-sandbox';
 
 export const DEFAULT_SANDBOX_MODE: SandboxMode = 'workspace-write';
 
 /** The mode a settings file or a session names, or the default for a value the gate does not know. */
 export function asSandboxMode(value: unknown, fallback: SandboxMode = DEFAULT_SANDBOX_MODE): SandboxMode {
-	return value === 'workspace-read' || value === 'read-only' || value === 'workspace-write' || value === 'danger-full-access'
+	return value === 'workspace-read' || value === 'read-only' || value === 'workspace-write' || value === 'no-sandbox'
 		? value
 		: fallback;
 }
@@ -38,12 +39,12 @@ export const NO_OS_SANDBOX_MODE_LOCK =
  * honest choice is No sandbox, even if a settings file still names another mode.
  */
 export function sandboxModeForHost(mode: SandboxMode, kind: SandboxKind): SandboxMode {
-	return kind === 'none' ? 'danger-full-access' : mode;
+	return kind === 'none' ? 'no-sandbox' : mode;
 }
 
 /** Whether `mode` may be selected on this host. */
 export function sandboxModeSelectable(mode: SandboxMode, kind: SandboxKind): boolean {
-	return kind !== 'none' || mode === 'danger-full-access';
+	return kind !== 'none' || mode === 'no-sandbox';
 }
 
 /** Which reads the mode allows: the workspace alone, or the whole disk. */
@@ -310,7 +311,7 @@ export async function guardPath(workspace: string, input: string, options: Guard
 export type WriteScope = 'none' | 'scratch' | 'workspace' | 'all';
 
 export interface SandboxOptions {
-	/** The session's sandbox mode: the read and write range the OS sandbox enforces. */
+	/** The session's sandbox mode: the read and write range this call runs under. */
 	sandboxMode: SandboxMode;
 	/**
 	 * A narrower write promise this call makes on top of the mode: the read-only shell writes
@@ -351,6 +352,21 @@ export function writeScopeFor(options: Pick<SandboxOptions, 'sandboxMode' | 'wri
 		return 'none';
 	}
 	return options.write === 'scratch' ? 'scratch' : mode;
+}
+
+/**
+ * Whether this call still needs the OS sandbox. A fully open write range with network on is
+ * unconfined: wrapping it would only mark the process sandboxed. Narrowed writes, confined reads
+ * and network-off still need the wrapper, even when the session mode is No sandbox.
+ */
+export function osSandboxApplies(
+	options: Pick<SandboxOptions, 'sandboxMode' | 'write' | 'network'>,
+	kind: SandboxKind = sandboxKind(),
+): boolean {
+	if (kind === 'none') {
+		return false;
+	}
+	return writeScopeFor(options) !== 'all' || sandboxConfinesReads(options.sandboxMode) || !options.network;
 }
 
 export interface RunResult {
@@ -603,7 +619,7 @@ export function sandboxEnv(
 	loginPath: string | undefined = loginPathNow(),
 	cwd?: string,
 ): NodeJS.ProcessEnv | undefined {
-	const sandboxed = kind !== 'none';
+	const sandboxed = osSandboxApplies(options, kind);
 	const scope = writeScopeFor(options);
 	// A test shell gets a hermetic home: every place a test runner or build tool would write outside
 	// the workspace is redirected into the scratch tree. A workspace-writable shell uses the session
@@ -613,7 +629,7 @@ export function sandboxEnv(
 		sandboxed && scope === 'workspace' && kind === 'macos' && cwd?.trim() && options.scratch?.trim()
 			? join(canonicalPath(options.scratch), 'tmp')
 			: undefined;
-	const wantsTmp = kind === 'bwrap';
+	const wantsTmp = sandboxed && kind === 'bwrap';
 	// The command's temp directory must exist before it starts: bwrap cannot bind a missing source,
 	// and every shell would otherwise fail its first `mktemp`. Only the test shell's own tree is
 	// pre-created; a read-only shell must not write one into the workspace.
@@ -630,7 +646,8 @@ export function sandboxEnv(
 		!workspaceScratch &&
 		!testScratch &&
 		!options.broker &&
-		!options.extraEnv
+		!options.extraEnv &&
+		(sandboxed || (!process.env.COMONAD_SANDBOX_ACTIVE && !process.env.COMONAD_SANDBOX_BACKEND && !process.env.COMONAD_SANDBOX_DEPTH))
 	) {
 		return undefined;
 	}
@@ -660,6 +677,10 @@ export function sandboxEnv(
 		env.COMONAD_SANDBOX_ACTIVE = '1';
 		env.COMONAD_SANDBOX_BACKEND = kind === 'macos' ? 'seatbelt' : kind;
 		env.COMONAD_SANDBOX_DEPTH = String((Number.isFinite(depth) && depth > 0 ? depth : 0) + 1);
+	} else {
+		delete env.COMONAD_SANDBOX_ACTIVE;
+		delete env.COMONAD_SANDBOX_BACKEND;
+		delete env.COMONAD_SANDBOX_DEPTH;
 	}
 	for (const key of options.dropEnv ?? []) {
 		delete env[key];
@@ -700,9 +721,12 @@ function createScratch(root: string, withHome: boolean): void {
 	}
 }
 
-/** The argv that runs `argv` under the OS sandbox, or `null` when there is none to apply. */
+/** The argv that runs `argv` under the OS sandbox, or `null` when this call is unconfined. */
 function sandboxArgv(argv: string[], cwd: string, options: SandboxOptions): string[] | null {
 	const kind = sandboxKind();
+	if (!osSandboxApplies(options, kind)) {
+		return null;
+	}
 	if (kind === 'macos') {
 		const exe = findExecutable('sandbox-exec');
 		return exe ? [exe, '-p', buildSbpl(cwd, options), '--', ...argv] : null;
