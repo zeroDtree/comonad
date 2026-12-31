@@ -25,6 +25,8 @@ import type {
 	ModelProfileWire,
 	ModelSetupChoiceWire,
 } from '@comonad/protocol';
+import { SecretRedactor } from './redaction';
+import { protectReply, safeFailure, trackedKeys } from './response';
 import { MODEL_DEFINITIONS, MODEL_PROTOCOLS, providerLabel } from './definitions';
 
 /** Catalog rows can cross a host boundary. URL credentials, queries and fragments stay here. */
@@ -76,14 +78,15 @@ export class ModelHost {
 	readonly runtime: ModelRuntime;
 	private readonly definitionMap = new Map<string, ProviderDefinition>();
 	private readonly labels = new Map<string, string>();
+	private readonly secrets = new SecretRedactor();
 	private readonly quietThinking = new Set<string>();
 
 	constructor(private readonly options: ModelHostOptions) {
 		this.runtime = new ModelRuntime({
 			transport: options.transport ?? new HttpTransport(),
-			keys: options.keys,
+			keys: trackedKeys(options.keys, this.secrets),
 			entries: options.entries,
-			log: (line) => this.options.log?.(line),
+			log: (line) => this.options.log?.(this.secrets.text(line)),
 		});
 		for (const protocol of options.protocols ?? MODEL_PROTOCOLS) {
 			this.runtime.registerProtocol(protocol);
@@ -165,7 +168,8 @@ export class ModelHost {
 				if (options.refresh) {
 					this.runtime.invalidateCatalog(entry.id);
 				}
-				listed = await this.runtime.listModels(entry.id, ctx);
+				listed = (await this.runtime.listModels(entry.id, ctx)).filter(row =>
+					row.id === this.secrets.text(row.id) && (!row.label || row.label === this.secrets.text(row.label)));
 			} catch {
 				failed = true;
 				this.options.log?.(`model list of ${entry.id} failed`);
@@ -265,19 +269,25 @@ export class ModelHost {
 		return profiles;
 	}
 
-	async chat(request: ChatRequest): Promise<ChatResult> {
+	private async request<T>(invoke: () => Promise<T>): Promise<T> {
 		this.ensureProvider();
-		return this.runtime.chat(request);
+		try {
+			return await invoke();
+		} catch (error) {
+			throw safeFailure(error, this.secrets);
+		}
 	}
 
-	async stream(request: ChatRequest): Promise<ChatResult> {
-		this.ensureProvider();
-		return this.runtime.stream(request);
+	chat(request: ChatRequest): Promise<ChatResult> {
+		return this.request(() => protectReply(this.secrets, request, call => this.runtime.chat(call)));
 	}
 
-	async complete(call: CompleteCall): Promise<string> {
-		this.ensureProvider();
-		return this.runtime.complete(call);
+	stream(request: ChatRequest): Promise<ChatResult> {
+		return this.request(() => protectReply(this.secrets, request, call => this.runtime.stream(call)));
+	}
+
+	complete(call: CompleteCall): Promise<string> {
+		return this.request(async () => this.secrets.text(await this.runtime.complete(call)));
 	}
 
 	async completeQuiet(call: QuietCall): Promise<string> {

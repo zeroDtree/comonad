@@ -3,3 +3,4 @@ export { ModelHost } from './model-host';
 export type { CompleteCall, ModelHostOptions, QuietCall } from './model-host';
 export { MODEL_DEFINITIONS, MODEL_PROTOCOLS, providerLabel } from './definitions';
 export { RpcServer, type RpcChannel, type RpcServerOptions } from './rpc/server';
+export { SecretRedactor } from './redaction';

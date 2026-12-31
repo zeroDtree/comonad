@@ -44,7 +44,11 @@ async def check(cli: Path, root: Path):
                 assert headers.get("authorization") == "Bearer " + credential
                 assert PROMPT in body.decode()
                 calls += 1
-                content = (b'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"loopback-ok"}}]}\n\n'
+                # Include an accidental provider echo split across SSE frames. Neither the
+                # remote session nor the caller's reconstructed deltas may receive it.
+                def delta(text):
+                    return b'data: ' + json.dumps({"choices": [{"index": 0, "delta": {"content": text}}]}).encode() + b'\n\n'
+                content = (delta("loopback-ok " + credential[:11]) + delta(credential[11:]) +
                            b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n'
                            b'data: [DONE]\n\n')
                 mime = "text/event-stream"
@@ -140,8 +144,9 @@ async def check(cli: Path, root: Path):
         if wrapper.returncode:
             raise SystemExit(f"SSH check exited {wrapper.returncode}. {err.decode()[:500]}")
         assert token and calls == 1 and b"loopback-ok" in out
-        for line in out.splitlines():
-            json.loads(line)
+        events = [json.loads(line) for line in out.splitlines()]
+        assert "".join(row["text"] for row in events if row["type"] == "delta") == "loopback-ok [redacted]"
+        assert events[-1]["type"] == "end" and events[-1]["text"] == "loopback-ok [redacted]"
     print("OpenSSH loopback passed. One authenticated model request, no credential on the remote host.")
 
 

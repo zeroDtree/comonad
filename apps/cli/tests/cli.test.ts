@@ -282,6 +282,9 @@ test('credentials are owner-only, can be overridden, and never cross stdout, std
 	assert.equal(f.calls[0].authorization, 'Bearer ' + secret);
 	assert.ok(![reflected.stderr, reflected.stdout, rows.filter(row => row.type === 'delta').map(row => row.text).join('')].join('').includes(secret));
 	assert.ok(rows.at(-1).text.includes('[redacted]'));
+	const replay = events(await f.run(['session', 'resume', rows[0].sessionId, '--json']));
+	assert.ok(replay.at(-1).text.includes('[redacted]'));
+	assert.ok(!readFileSync(join(f.state, 'sessions', rows[0].sessionId + '.json'), 'utf8').includes(secret));
 	f.configure({}, { keySource: 'keychain' });
 	f.reply((_, res) => send(res, ['stored']));
 	events(await f.run(['run', '--json', 'stored']));
