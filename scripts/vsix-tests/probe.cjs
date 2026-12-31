@@ -9,14 +9,21 @@ const vscode = require('vscode');
 function probe(ctx) {
 	const command = vscode.commands.registerCommand('comonad.vsix.probe', async phase => {
 		await plugins(ctx, phase);
-		if (phase !== 'seed') {
-			return exercise(ctx.localModelClient);
+		if (phase === 'seed') {
+			return { seeded: true };
 		}
-		return { seeded: true };
+		if (phase === 'restart') {
+			return { reinstalled: true };
+		}
+		const result = await exercise(ctx.localModelClient);
+		if (phase === 'fresh') {
+			await ctx.plugins.uninstall('comonad-plugin-math');
+		}
+		return { ...result, pdfPage: 2 };
 	});
 	ctx.effect(() => () => command.dispose());
 }
-probe.inject = ['plugins', 'localModelClient', 'chatWebview'];
+probe.inject = ['plugins', 'localModelClient', 'chatWebview', 'references'];
 module.exports = probe;
 
 async function plugins(ctx, phase) {
@@ -25,15 +32,26 @@ async function plugins(ctx, phase) {
 	const row = id => ctx.plugins.state().find(item => item.id === id);
 	const sources = ctx.plugins.bundled();
 	const bundle = id => sources.find(item => item.id === id).dir;
-	if (phase === 'upgrade') {
+	if (phase === 'restart') {
+		assert.equal(row(math), undefined, 'uninstalled default reappeared after restart');
+		await ctx.plugins.install(bundle(math), math);
+	} else if (phase === 'upgrade') {
 		assert.equal(row(math)?.enabled, false, 'the M0 opt-out must persist');
 		assert.equal(row(pdf)?.loaded, true, 'the M0 PDF row must survive an upgrade');
 		await ctx.plugins.set(math, { disabled: false });
 	} else {
 		assert.equal(row(math)?.loaded, true, 'fresh installs enable the bundled Math plugin');
+		assert.equal(row(pdf), undefined, 'PDF is opt-in');
 		await ctx.plugins.install(bundle(pdf));
 	}
+	if (phase === 'fresh') {
+		await ctx.plugins.uninstall(pdf);
+		assert.equal(ctx.references.supports('pdf'), false);
+		await ctx.plugins.install(bundle(pdf), pdf);
+	}
 	for (const id of [math, pdf]) {
+		assert.equal(ctx.plugins.state().filter(item => item.id === id).length, 1);
+		assert.equal(row(id.slice('comonad-plugin-'.length)), undefined);
 		assert.equal(row(id)?.loaded, true, `${id}: ${row(id)?.error}`);
 		const bytes = dir => readFileSync(join(dir, 'dist', 'index.js'));
 		assert.ok(bytes(bundle(id)).equals(bytes(ctx.plugins.installedDirOf(id))), `stale copy of ${id}`);
@@ -46,7 +64,15 @@ async function plugins(ctx, phase) {
 	if (phase === 'seed') {
 		await ctx.plugins.set(math, { disabled: true });
 		assert.equal(row(math).enabled, false);
+		return;
 	}
+	const request = { kind: 'file', path: 'sample.pdf', range: { start: 2, end: 2 } };
+	const scope = { workingDirectory: join(process.env.COMONAD_HOME, 'fixtures'), sandboxMode: 'workspace-read', denyReadPaths: [] };
+	const result = await ctx.references.resolveAll([request], scope, new AbortController().signal);
+	const document = result.attachments.find(part => part.kind === 'document');
+	assert.equal(document?.pageCount, 2, JSON.stringify(result.errors));
+	assert.match(document.text, /Second page/);
+	assert.doesNotMatch(document.text, /First page/);
 }
 
 const model = 'custom:matrix';
