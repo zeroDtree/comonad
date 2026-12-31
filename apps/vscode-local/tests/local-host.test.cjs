@@ -1,11 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const assert = require('node:assert');
-const { test } = require('node:test');
-const { mkdtempSync } = require('node:fs');
+const { after, test } = require('node:test');
+const { mkdtempSync, rmSync } = require('node:fs');
 const { readFile, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { LocalKeys, LocalModelHost, LocalModelSettings, RpcServer } = require('../dist/index.js');
+
+const root = mkdtempSync(join(tmpdir(), 'comonad-local-'));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+async function connect(host) {
+	const server = new RpcServer({ host, localVersion: 'test' });
+	const call = async (method, params) => {
+		const response = await server.handle(rpc(method, 'c1', params));
+		assert.equal(response.ok, true, JSON.stringify(response.error));
+		return response.result;
+	};
+	await call('bridge.hello', { clientVersion: 'test' });
+	return { server, call };
+}
 
 function secrets() {
 	const values = new Map();
@@ -18,7 +32,7 @@ function secrets() {
 }
 
 test('local provider settings survive a round trip', async () => {
-	const path = join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json');
+	const path = join(mkdtempSync(join(root, 'case-')), 'settings.json');
 	const settings = new LocalModelSettings(path);
 	await settings.load();
 	await settings.save({
@@ -29,7 +43,7 @@ test('local provider settings survive a round trip', async () => {
 });
 
 test('provider validation rejects bad URLs and keeps advanced fields', async () => {
-	const path = join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json');
+	const path = join(mkdtempSync(join(root, 'case-')), 'settings.json');
 	const settings = new LocalModelSettings(path);
 	await settings.load();
 	const bad = settings.validate({ id: 'Bad Id', base: 'file:///tmp/x' });
@@ -67,7 +81,7 @@ test('local keys keep secrets out of status results', async () => {
 });
 
 test('local model host catalogs and streams a configured provider', async () => {
-	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
 	await settings.load();
 	await settings.save({
 		custom: { id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
@@ -109,7 +123,8 @@ test('local model host catalogs and streams a configured provider', async () => 
 	assert.deepEqual(probe.ids, ['qwen3']);
 	const key = await host.keyStatusFor('http://127.0.0.1:3425/v1', 'custom');
 	assert.equal(key.source, 'stored');
-	const stream = await host.start({
+	const { server, call } = await connect(host);
+	const stream = await call('model.start', {
 		model: 'custom:qwen3',
 		messages: [{ role: 'user', content: 'hello' }],
 		tools: [],
@@ -118,7 +133,7 @@ test('local model host catalogs and streams a configured provider', async () => 
 	let done = false;
 	let text = '';
 	for (let i = 0; i < 20 && !done; i += 1) {
-		const batch = await host.next(stream.streamId, 200);
+		const batch = await call('model.next', { streamId: stream.streamId, waitMs: 200 });
 		for (const event of batch.events) {
 			if (event.type === 'text') {
 				text += event.text;
@@ -128,7 +143,7 @@ test('local model host catalogs and streams a configured provider', async () => 
 	}
 	assert.equal(done, true);
 	assert.equal(text, 'hi');
-	host.dispose();
+	server.dispose();
 });
 
 test('provider form puts save, reload and delete in the sticky editor header', () => {
@@ -146,8 +161,8 @@ test('provider form puts save, reload and delete in the sticky editor header', (
 	assert.ok(!html.includes('id="model-pick"'), 'the duplicate model select is gone');
 });
 
-test('rpc handshake advertises model v2 and refuses unconfigured catalogs', async () => {
-	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+test('rpc handshake advertises protocol v3 and refuses unconfigured catalogs', async () => {
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
 	await settings.load();
 	const keys = new LocalKeys(secrets(), () => undefined);
 	const host = new LocalModelHost(settings, keys);
@@ -184,15 +199,11 @@ function rpc(method, connectionId, params = {}) {
 }
 
 test('a lease survives an in-flight request and is re-helloable after it expires', async () => {
-	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
-	await settings.load();
-	const keys = new LocalKeys(secrets(), () => undefined);
 	let release;
 	const host = {
 		catalog: () => new Promise((resolve) => {
 			release = () => resolve({ choices: [], setup: [], profiles: {} });
 		}),
-		dispose() {},
 	};
 	const server = new RpcServer({ host, localVersion: 'test', connectionTtlMs: 10 });
 	const hello = await server.handle(rpc('bridge.hello', 'c1', { clientVersion: 'test' }));
@@ -200,14 +211,12 @@ test('a lease survives an in-flight request and is re-helloable after it expires
 	const pending = server.handle(rpc('model.catalog', 'c1'));
 	await new Promise((resolve) => setTimeout(resolve, 30));
 	// The wall clock is past the TTL, but a request is still running: the lease must stay.
-	server.cleanup();
 	release();
 	const catalog = await pending;
 	assert.equal(catalog.ok, true);
 	assert.equal((await server.handle(rpc('bridge.ping', 'c1'))).ok, true);
 	// Idle now: the next sweep retires the lease, and the same id is accepted again by hello.
 	await new Promise((resolve) => setTimeout(resolve, 30));
-	server.cleanup();
 	const closed = await server.handle(rpc('bridge.ping', 'c1'));
 	assert.equal(closed.ok, false);
 	assert.equal(closed.error.code, 'connection_closed');
@@ -217,7 +226,7 @@ test('a lease survives an in-flight request and is re-helloable after it expires
 });
 
 test('chunked uploads stay bound to the connection that opened them', async () => {
-	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
 	await settings.load();
 	const keys = new LocalKeys(secrets(), () => undefined);
 	const host = new LocalModelHost(settings, keys);
@@ -232,7 +241,7 @@ test('chunked uploads stay bound to the connection that opened them', async () =
 });
 
 test('the local host refuses a ninth concurrent stream', async () => {
-	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
 	await settings.load();
 	await settings.save({
 		custom: { id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
@@ -270,8 +279,9 @@ test('the local host refuses a ninth concurrent stream', async () => {
 		},
 	};
 	const host = new LocalModelHost(settings, keys, transport);
+	const { server, call } = await connect(host);
 	const start = () =>
-		host.start({
+		call('model.start', {
 			model: 'custom:qwen3',
 			messages: [{ role: 'user', content: 'hello' }],
 			tools: [],
@@ -280,13 +290,13 @@ test('the local host refuses a ninth concurrent stream', async () => {
 	for (let i = 0; i < 8; i += 1) {
 		await start();
 	}
-	await assert.rejects(start, /8 streams/);
+	await assert.rejects(start, /request_limit/);
 	release();
-	host.dispose();
+	server.dispose();
 });
 
 test('cancelling a complete aborts the in-flight local request', async () => {
-	const settings = new LocalModelSettings(join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json'));
+	const settings = new LocalModelSettings(join(mkdtempSync(join(root, 'case-')), 'settings.json'));
 	await settings.load();
 	await settings.save({
 		custom: { id: 'custom', provider: 'custom', base: 'http://127.0.0.1:3425/v1', model: 'qwen3' },
@@ -322,26 +332,23 @@ test('cancelling a complete aborts the in-flight local request', async () => {
 		},
 	};
 	const host = new LocalModelHost(settings, keys, transport);
-	const pending = host.complete({
+	const { server, call } = await connect(host);
+	const pending = server.handle(rpc('model.complete', 'c1', {
 		model: 'custom:qwen3',
 		system: 'sys',
 		prompt: 'hello',
-		ctx: {
-			conversationId: 'c1',
-			turnId: 'c1:0',
-			requestId: 'complete-1',
-			signal: new AbortController().signal,
-		},
-	});
+		requestId: 'complete-1',
+		context: { conversationId: 'c1', turnId: 'c1:0', requestId: 'complete-1' },
+	}));
 	await new Promise((resolve) => setTimeout(resolve, 20));
-	await host.cancel('complete-1');
-	await assert.rejects(pending);
+	await call('model.cancel', { streamId: 'complete-1' });
+	assert.equal((await pending).error.code, 'aborted');
 	assert.equal(seen?.aborted, true);
-	host.dispose();
+	server.dispose();
 });
 
 test('settings revision tells a real change from our own write', async () => {
-	const path = join(mkdtempSync(join(tmpdir(), 'comonad-local-')), 'settings.json');
+	const path = join(mkdtempSync(join(root, 'case-')), 'settings.json');
 	const settings = new LocalModelSettings(path);
 	assert.equal(await settings.load(), true, 'the first read establishes the hash');
 	assert.equal(await settings.load(), false, 'a re-read of the same file is not a change');

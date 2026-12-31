@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { providerSecretKey } from '@comonad/model';
+import { providerSecretKey, type KeyProvider } from '@comonad/model';
 
 export interface SecretStorageLike {
 	get(key: string): PromiseLike<string | undefined>;
@@ -17,10 +17,10 @@ export interface LocalKeyStatus {
 export type LocalKeyPrompt = (input: { providerId: string; label: string }) => Promise<string | undefined>;
 
 /** Local provider credentials. Nothing here is exposed through RPC. */
-export class LocalKeys {
+export class LocalKeys implements KeyProvider {
 	constructor(
 		private readonly secrets: SecretStorageLike,
-		private readonly env: (name: string) => string | undefined = (name) => process.env[name],
+		readonly env: (name: string) => string | undefined = (name) => process.env[name],
 	) {}
 
 	private envValue(names: readonly string[]): { value?: string; name?: string } {
@@ -46,13 +46,9 @@ export class LocalKeys {
 		};
 	}
 
-	async resolve(base: string, keyEnv: readonly string[], preferred: 'keychain' | 'env'): Promise<string | undefined> {
-		const stored = await this.secrets.get(providerSecretKey(base));
-		const env = this.envValue(keyEnv);
-		if (preferred === 'env') {
-			return env.value ?? stored ?? undefined;
-		}
-		return stored ?? env.value ?? undefined;
+	/** The shared runtime applies keySource and the environment fallback once. */
+	async keyFor(baseURL: string): Promise<string | undefined> {
+		return this.secrets.get(providerSecretKey(baseURL));
 	}
 
 	async promptStore(input: {

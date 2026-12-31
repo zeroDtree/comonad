@@ -7,7 +7,7 @@ import { LocalModelHost } from './model/local-host';
 import { LocalModelSettings } from './model/settings';
 import { showModelSettings } from './model-panel';
 import { notifyRemoteCatalogChanged, setCatalogNotifyLog } from './notify';
-import { RpcServer } from './rpc-server';
+import { RpcServer } from '@comonad/model-host';
 
 let server: RpcServer | undefined;
 let status: vscode.StatusBarItem | undefined;
