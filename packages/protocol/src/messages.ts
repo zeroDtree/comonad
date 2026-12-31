@@ -7,6 +7,7 @@ import type {
 	Pricing,
 	RuntimeStreamEvent,
 	ToolDeclaration,
+	UsageRecord,
 } from '@comonad/model';
 import type { Capability } from './capabilities';
 
@@ -123,6 +124,12 @@ export interface ModelCompleteParams {
 export interface ModelCompleteQuietParams extends ModelCompleteParams {
 	maxTokens: number;
 	thinkingMaxTokens: number;
+}
+
+export interface ModelCompleteResult {
+	text: string;
+	/** Compatible v3 hosts can report usage from each attempt, including a quiet retry. */
+	usage?: UsageRecord[];
 }
 
 export interface ModelProbeParams {

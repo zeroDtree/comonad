@@ -7,6 +7,12 @@ export type Capability = (typeof CAPABILITIES)[number];
 
 /** Hard limits shared by both ends; the local host is the final enforcer. */
 export const PROTOCOL_LIMITS = {
+	/** Bound resources across clients as well as within each connection. */
+	maxConnections: 32,
+	maxActiveModels: 32,
+	maxOpenBuffers: 4,
+	maxUploadChunks: 128,
+	maxBufferedBytes: 64 * 1024 * 1024,
 	/** Maximum request payload in bytes. */
 	maxBodyBytes: 16 * 1024 * 1024,
 	/** Maximum bytes in one model.next batch. */
@@ -25,6 +31,7 @@ export const PROTOCOL_LIMITS = {
 	waitMs: 1_000,
 	/** Maximum queued events per stream before reading stops (backpressure). */
 	maxQueueEvents: 1024,
+	maxQueueBytes: 8 * 1024 * 1024,
 	/** Maximum concurrent model streams per connection. */
 	maxConcurrentStreams: 8,
 	/** Maximum lifetime of one model request. */

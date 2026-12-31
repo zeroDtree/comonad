@@ -116,7 +116,7 @@ export class ModelHost {
 		}
 	}
 
-	async catalog(options: { refresh?: boolean } = {}): Promise<ModelCatalogResult> {
+	async catalog(options: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<ModelCatalogResult> {
 		this.ensureProvider();
 		const choices = await this.availableModels(options);
 		const profiles = this.profiles();
@@ -134,7 +134,7 @@ export class ModelHost {
 		};
 	}
 
-	async availableModels(options: { refresh?: boolean } = {}): Promise<ModelChoiceWire[]> {
+	async availableModels(options: { refresh?: boolean; signal?: AbortSignal } = {}): Promise<ModelChoiceWire[]> {
 		const entries = this.options.entries();
 		const counts = new Map<string, number>();
 		for (const entry of entries) {
@@ -144,7 +144,8 @@ export class ModelHost {
 		const choices: ModelChoiceWire[] = [];
 		let position = 0;
 		for (const entry of entries) {
-			const ctx = this.ctxOf(`menu-${position++}`);
+			options.signal?.throwIfAborted();
+			const ctx = this.ctxOf(`menu-${position++}`, options.signal);
 			let resolved;
 			try {
 				resolved = await this.runtime.resolveCall({ providerId: entry.id }, ctx);
@@ -422,12 +423,13 @@ export class ModelHost {
 		return models;
 	}
 
-	private ctxOf(requestId: string): InvocationContext {
+	private ctxOf(requestId: string, signal?: AbortSignal): InvocationContext {
+		const deadline = AbortSignal.timeout(8_000);
 		return {
 			conversationId: 'model-host',
 			turnId: 'model-host:0',
 			requestId,
-			signal: AbortSignal.timeout(8_000),
+			signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
 		};
 	}
 }

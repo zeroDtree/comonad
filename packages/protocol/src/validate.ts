@@ -20,6 +20,10 @@ export function isRpcMethod(value: unknown): value is RpcMethod {
 	return typeof value === 'string' && (METHODS as readonly string[]).includes(value);
 }
 
+export function isRpcId(value: unknown): value is string {
+	return typeof value === 'string' && value.length > 0 && value.length <= 256 && !/\p{C}/u.test(value);
+}
+
 export function isRpcRequest(value: unknown): value is RpcRequest {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) {
 		return false;
@@ -27,10 +31,8 @@ export function isRpcRequest(value: unknown): value is RpcRequest {
 	const candidate = value as Partial<RpcRequest>;
 	return (
 		candidate.protocol === PROTOCOL_VERSION &&
-		typeof candidate.connectionId === 'string' &&
-		candidate.connectionId.length > 0 &&
-		typeof candidate.requestId === 'string' &&
-		candidate.requestId.length > 0 &&
+		isRpcId(candidate.connectionId) &&
+		isRpcId(candidate.requestId) &&
 		isRpcMethod(candidate.method)
 	);
 }
