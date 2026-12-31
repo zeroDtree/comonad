@@ -10,6 +10,9 @@ Use public exports with `workspace:*` dependencies.
 Use Node.js 24 and pnpm 11.9.0 at the repository root.
 Use a local filesystem and a desktop session for VS Code.
 In a headless Linux environment, prefix commands that launch VS Code with `xvfb-run -a`.
+Linux shell integration tests require Bubblewrap and permission to create namespaces.
+Run `bwrap --unshare-net --ro-bind / / -- /usr/bin/true` in the test environment to check availability.
+If it fails, the suite reports skipped sandbox integrations and still tests command refusal.
 
 ```sh
 pnpm install --frozen-lockfile

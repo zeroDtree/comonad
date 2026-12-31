@@ -10,6 +10,9 @@
 在仓库根目录使用 Node.js 24 和 pnpm 11.9.0。
 VS Code 测试需要本地文件系统和桌面会话。
 无显示环境的 Linux 可在启动 VS Code 的命令前加 `xvfb-run -a`。
+Linux 的 Shell 集成测试需要 Bubblewrap 和创建命名空间的权限。
+可在测试环境运行 `bwrap --unshare-net --ro-bind / / -- /usr/bin/true` 检查。
+若命令失败，测试会列出跳过的沙箱集成用例，并继续验证命令被拒绝的路径。
 
 ```sh
 pnpm install --frozen-lockfile

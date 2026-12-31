@@ -3,6 +3,11 @@
 > **Internal archive.** Implementation-level notes for the next release. User documentation lives
 > in `docs/`; the summary is in `CHANGELOG.md`.
 
+- The workspace extension and CLI now use the same Harness. The CLI supports interactive chat, JSON Lines, the Agent Client Protocol and a model host over an SSH reverse tunnel. Editor and CLI session stores remain separate.
+- Math and PDF now build independently under `plugins/`. Existing plugin IDs, opt-outs and editor installation paths are preserved.
+- Session writes are fenced by root session. An interrupted model request with an uncertain outcome pauses for explicit recovery. Back up the complete store before changing versions.
+- The local model panel serializes overlapping edits and refuses to replace malformed settings. The CLI checks directory ownership and requires a working OS sandbox for shell tools and Git inspection.
+
 - **MCP Reload reconnects servers from Settings.** The MCP page **Reload** button now sits with Status, outside Advanced JSON, and does the same remount-and-connect as **Comonad: Reload MCP Servers**. Saving a server also connects. A failed connect records its error on Status.
 - **Settings got a global search and safe save path.** The sidebar search now indexes every settings pane and opens a grouped result list instead of filtering only the current tab; the scope/save bar sticks to the top and exposes live status. Explicit-save editors (Providers JSON, MCP, Routing, Prompts) track dirty state, keep drafts across state pushes, and refuse a scope/tab switch until saved or discarded. The provider status table now maps its five columns correctly, short form fields use a two-column template, budgets share a compact grid, and hints/tables/tab panels carry their accessibility relationships.
 - **A settled turn can fold its process away.** `autoCollapseProcess` (Settings → UI, off by

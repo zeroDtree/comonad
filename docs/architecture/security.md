@@ -18,7 +18,10 @@ A restriction on network tools does not make model inference offline.
 
 The CLI ignores untrusted workspace settings, project plugins, hooks and MCP.
 In a trusted workspace, automation still needs explicit [CLI flags](/guide/cli#control-what-a-turn-can-do).
-With no supported OS sandbox, CLI shell capabilities are unavailable.
+The CLI offers shell tools and `git_diff` only with a usable OS sandbox.
+On Linux, installing `bwrap` alone may be insufficient.
+When the current process cannot create a private network namespace, `--allow-shell` leaves these tools disabled.
+File tools still work under the workspace policy.
 The journal covers file-tool edits.
 Review shell effects separately with version control.
 
@@ -33,6 +36,9 @@ Review shell effects separately with version control.
 A provider's explicit `keySource` takes precedence.
 CLI credentials are ordinary **unencrypted** owner-only files on POSIX.
 Each file must have mode `0600`, a single hard link and the current owner.
+New private directories use `0700`.
+The CLI checks ownership and rejects group or other write access on existing configuration, state and credential directories.
+Use a fresh private `COMONAD_HOME` if the existing directory is shared.
 The CLI rejects insecure records and refuses persistent key and trust grants where it cannot enforce the file policy.
 Use environment credentials and `--trust` on Windows.
 Keep `COMONAD_HOME` outside project checkouts.
