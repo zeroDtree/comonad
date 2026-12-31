@@ -77,15 +77,6 @@ async function runChat(
 	request: ChatCall,
 	emit: (event: ProviderStreamEvent) => void,
 ): Promise<{ message: Message; toolCalls: ToolCall[]; usage?: UsageRecord; finish: FinishReason }> {
-	if (!provider.key) {
-		const names = provider.keyEnvNames;
-		throw new ModelError(
-			'auth',
-			names.length
-				? `no API key — set ${names.join(' or ')} in the environment, or run "Comonad: Configure Model Provider"`
-				: 'no API key configured; run "Comonad: Configure Model Provider"',
-		);
-	}
 	const pieces = new Map<number, AnthropicCallPiece>();
 	/** One slot per thinking block: its signature, and whether it carried any text. */
 	const thinkingSlots = new Map<number, { signature?: string; text: string }>();

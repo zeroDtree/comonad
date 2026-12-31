@@ -124,6 +124,24 @@ const SCENARIOS: Scenario[] = [
 ];
 
 suite('cross-protocol matrix', () => {
+	test('missing credentials are reported before transport without assuming an editor host', async () => {
+		for (const { protocol, vendor, instance } of SCENARIOS) {
+			const transport = new ReplayTransport([]);
+			const runtime = new ModelRuntime({
+				transport,
+				keys: { keyFor: async () => undefined, env: () => undefined },
+				entries: () => [{ ...instance, keyEnv: ['EXAMPLE_TOKEN', 'SECOND_TOKEN'] }],
+			});
+			runtime.registerProtocol(protocol);
+			runtime.registerDefinition(vendor);
+			await assert.rejects(runtime.stream({
+				model: instance.id, messages: [{ role: 'user', content: 'test' }],
+				tools: [], ctx: ctxOf(), onEvent: () => {},
+			}), { code: 'auth', message: /EXAMPLE_TOKEN or SECOND_TOKEN in the environment/ });
+			assert.deepStrictEqual(transport.requests, [], protocol.id);
+		}
+	});
+
 	test('the same scenario yields the same event sequence on every wire', async () => {
 		const normalized: Normalized[] = [];
 		for (const scenario of SCENARIOS) {

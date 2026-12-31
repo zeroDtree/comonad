@@ -65,15 +65,6 @@ async function runChat(
 	request: ChatCall,
 	emit: (event: ProviderStreamEvent) => void,
 ): Promise<{ message: Message; toolCalls: ToolCall[]; usage?: UsageRecord; finish: FinishReason }> {
-	if (!provider.key) {
-		const names = provider.keyEnvNames;
-		throw new ModelError(
-			'auth',
-			names.length
-				? `no API key — set ${names.join(' or ')} in the environment, or run "Comonad: Configure Model Provider"`
-				: 'no API key configured; run "Comonad: Configure Model Provider"',
-		);
-	}
 	const calls: ToolCall[] = [];
 	let content = '';
 	let reasoning = '';

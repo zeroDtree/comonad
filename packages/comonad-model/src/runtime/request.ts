@@ -5,6 +5,7 @@
  * the layering's tail. Key material stays out of anything a log could reach.
  */
 import type { ResolvedProvider } from '../config/schema';
+import { ModelError } from '../errors';
 import { applyAuth } from '../transport/auth';
 import type { TransportRequest } from '../transport/transport';
 import type { InvocationContext } from '../types';
@@ -20,6 +21,12 @@ export function chatRequest(
 	/** A same-origin override for wires whose chat endpoint carries the model in the path. */
 	url?: string,
 ): TransportRequest {
+	if (!wire.key) {
+		const names = wire.keyEnvNames;
+		throw new ModelError('auth', names.length
+			? `No API key configured. Set ${names.join(' or ')} in the environment or configure a key for this provider.`
+			: 'No API key configured. Configure a key for this provider.');
+	}
 	for (const hook of wire.requestHooks) {
 		hook(body, wire, ctx);
 	}
@@ -27,9 +34,7 @@ export function chatRequest(
 	for (const hook of wire.headerHooks) {
 		hook(headers, ctx);
 	}
-	const authed = wire.key
-		? applyAuth({ url: url ?? wire.chatURL, headers }, wire.auth, wire.key)
-		: { url: url ?? wire.chatURL, headers };
+	const authed = applyAuth({ url: url ?? wire.chatURL, headers }, wire.auth, wire.key);
 	return {
 		url: authed.url,
 		method: 'POST',
