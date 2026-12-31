@@ -17,7 +17,7 @@ import {
 	type NewSessionRequest, type RequestPermissionRequest, type SessionNotification,
 } from '@agentclientprotocol/sdk';
 
-const cli = resolve('dist/comonad.cjs');
+const cli = resolve(process.env.COMONAD_TEST_EXECUTABLE ?? 'dist/comonad.cjs');
 const rpc = methods.agent.session;
 const prefix = '_io.github.zerodtree.comonad/';
 const key = 'acp-fixture-only-secret';

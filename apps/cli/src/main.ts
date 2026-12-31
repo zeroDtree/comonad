@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { serveAcp } from './acp';
 import { plugins } from './commands/plugins';
 import { serve } from './commands/serve';
 import { connectSshBridge } from './ssh';
@@ -13,6 +14,7 @@ import { EXIT } from './output/turn';
 
 const HELP = `Comonad ${version}
 
+  comonad acp                                    Agent Client Protocol v1 over stdio
   comonad run [--json] [--session ID] PROMPT      Read stdin when PROMPT is absent
   comonad chat [--session ID]                     Interactive terminal
   comonad session list [--json]                   Read this workspace's history
@@ -112,6 +114,13 @@ async function main(controller: AbortController): Promise<number> {
 		interactive: tty && (chat || resume || command === 'run'),
 		notify: text => process.stderr.write(plain(text) + '\n'),
 	};
+	if (command === 'acp') {
+		if (args.length || values.json || values.session !== undefined) {
+			throw new UsageError('ACP uses its own sessions and JSON-RPC messages over stdio.');
+		}
+		await serveAcp(options, controller.signal);
+		return controller.signal.aborted ? EXIT.cancelled : EXIT.ok;
+	}
 	if (command === 'run' || command === 'chat' || resume) {
 		if ((resume && (!id || values.session !== undefined)) || values.session === '') {
 			throw new UsageError('Specify one session ID.');
