@@ -648,6 +648,8 @@ export class SessionStore {
 	}
 
 	withWriter<T>(session: Session, commit: () => T): T {
+		// A future format must fail before even creating synchronization metadata.
+		this.checkVersion(session);
 		return this.owned((owner) => owner.write(session.id, () => this.root(session), commit));
 	}
 

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert/strict';
 import { fork, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { suite, test } from 'node:test';
 import { Context } from 'cordis';
 import { hostStorage } from '../src/contracts/host';
@@ -54,26 +54,56 @@ async function crash(child: ChildProcess): Promise<void> {
 	}
 }
 
+/** Simulate a suspended event loop without sleeping through a real lease or changing the clock. */
+function expire(dir: string): void {
+	const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+	const ledger = new DatabaseSync(join(dir, '.ownership.sqlite'));
+	try {
+		ledger.exec('UPDATE writers SET expires = 0');
+	} finally {
+		ledger.close();
+	}
+}
+
 function fixture() {
 	const root = mkdtempSync(join(tmpdir(), 'comonad-ownership-'));
 	const storage = hostStorage(root);
 	const dir = storage.sessions;
 	mkdirSync(dir);
+	const bytes = Buffer.from('%PDF-1.4\n%%EOF\n');
+	const document = { id: `${createHash('sha256').update(bytes).digest('hex')}.pdf`, kind: 'document', origin: 'user' };
 	const legacy = {
 		id: 'root', title: 'History (fork)', createdAt: 1, updatedAt: 2,
 		policy: { workingDirectory: 'one' }, summary: { text: 'legacy summary' },
-		transcript: [{ role: 'user', content: 'hello', at: 1 }],
-		runs: { work: { id: 'work', rootSessionId: 'root', nodeId: 'step', status: 'queued' } },
-		inbox: [{ id: 'work:queued', runId: 'work', at: 2, summary: 'unread' }],
+		transcript: [{ role: 'user', content: 'hello', at: 1, attachments: [document] }],
 	};
-	writeFileSync(join(dir, 'root.json'), JSON.stringify(legacy));
+	const work = {
+		taskGraph: {
+			schema: 2, objective: 'inspect the project', nodes: [{
+				id: 'step', title: 'Inspect', role: 'general-purpose', objective: 'inspect the project',
+				risk: 'read', status: 'queued', attempts: 1, runId: 'work',
+				acceptance: [{ id: 'a1', description: 'inspected', check: 'evidence' }],
+			}],
+		},
+		runs: { work: {
+			id: 'work', rootSessionId: 'root', nodeId: 'step', kind: 'worker', status: 'queued',
+			attempt: 1, resume: 0, seq: 1, createdAt: 1, queuedAt: 1,
+		} },
+		inbox: [{
+			id: 'previous:accepted', runId: 'previous', at: 2, nodeId: 'step', title: 'Inspect',
+			role: 'general-purpose', kind: 'accepted', summary: 'unread',
+		}],
+	};
+	writeFileSync(join(dir, 'root.json'), JSON.stringify({ ...legacy, ...work }));
 	writeFileSync(join(dir, 'child.json'), JSON.stringify({ ...legacy, id: 'child', parentId: 'root', subagent: 'general' }));
 	writeFileSync(join(dir, 'other.json'), JSON.stringify({ ...legacy, id: 'other', workspace: 'two' }));
 	writeFileSync(join(dir, 'unused.json'), JSON.stringify({ id: 'unused', policy: {}, transcript: [] }));
 	for (const target of [storage.attachments, storage.checkpoints, storage.audit]) {
 		mkdirSync(target);
-		writeFileSync(join(target, 'item'), 'legacy contents');
 	}
+	writeFileSync(join(storage.attachments, document.id), bytes);
+	writeFileSync(join(storage.checkpoints, 'journal.json'), JSON.stringify({ entries: [] }));
+	writeFileSync(join(storage.audit, '2000-01-01.jsonl'), '{"sessionId":"root","kind":"task-start"}\n');
 	const snapshot = () => readdirSync(root, { recursive: true, encoding: 'utf8' }).sort().map((name) => {
 		const file = join(root, name);
 		const stat = statSync(file);
@@ -99,6 +129,8 @@ if (process.argv[2] === worker) {
 				assert.deepEqual(files.snapshot(), before);
 				const [session] = listSessions(files.dir, 'one');
 				assert.equal(session!.modelContext?.summary, 'legacy summary');
+				assert.equal(session!.transcript[0]?.attachments?.[0]?.kind, 'document');
+				assert.equal(session!.taskGraph?.nodes[0]?.status, 'queued');
 				assert.equal(session!.runs?.work?.status, 'queued');
 				assert.equal(session!.inbox?.[0]?.readAt, undefined);
 				assert.deepEqual(files.snapshot(), before);
@@ -151,6 +183,25 @@ if (process.argv[2] === worker) {
 			}
 		});
 
+		test('an old live process cannot write after the successor has closed its lease', async () => {
+			const files = fixture();
+			const old = files.spawn();
+			const successor = new SessionOwnership(files.dir, (error) => assert.fail(String(error)));
+			try {
+				assert.equal(await ask(old, 'claim'), 'owned');
+				expire(files.dir);
+				const store = new SessionStore(files.dir, successor);
+				store.claim(store.get('root')!);
+				successor.close();
+				assert.match(String(await ask(old, 'save')), /lost ownership/);
+				assert.equal(store.get('root')!.title, 'History (fork)');
+			} finally {
+				successor.close();
+				await crash(old);
+				files.dispose();
+			}
+		});
+
 		test('a superseded generation cannot flush or commit a journal even with an unchanged JSON file', async () => {
 			const kernel = await createTestKernel();
 			const { sessions } = kernel.ctx;
@@ -171,13 +222,7 @@ if (process.argv[2] === worker) {
 				assert.equal(rival.maintain(() => 'unsafe'), undefined);
 				root.title = 'pending';
 				sessions.saveSoon(root);
-				// Simulate a suspended event loop, without waiting a lease period or changing the clock.
-				const ledger = new DatabaseSync(join(dir, '.ownership.sqlite'));
-				try {
-					ledger.exec('UPDATE writers SET expires = 0');
-				} finally {
-					ledger.close();
-				}
+				expire(dir);
 				competitor.claim(competitor.get(child.id)!);
 				competitor.removeTree(competitor.get(nested.id)!);
 				rival.close();
@@ -310,6 +355,7 @@ if (process.argv[2] === worker) {
 				assert.equal(store.get('alias'), undefined);
 				assert.throws(() => store.save(store.get('future')!), /unsupported/);
 				assert.throws(() => store.save(store.get('future-graph')!), /unsupported/);
+				assert.ok(!existsSync(join(files.dir, '.ownership.sqlite')));
 				assert.throws(() => store.save(store.get('orphan')!), /missing parent/);
 				assert.throws(() => store.save(store.get('cycle')!), /cyclic/);
 				assert.equal(store.get('root')!.title, 'History (fork)');
