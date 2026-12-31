@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, fsyncSync, openSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { describe } from './util';
 
@@ -26,9 +27,6 @@ export type SettingsData = Record<string, unknown>;
 const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
 
 const FILE = 'settings.json';
-
-/** Distinguishes the temp names of two writes in the same process and millisecond. */
-let writeCounter = 0;
 
 /** Where a scope writes: '' means "no workspace folder is open". */
 export function settingsFile(home: string, workspace: string, scope: SettingsScope): string {
@@ -100,12 +98,12 @@ export function writeSettings(file: string, data: SettingsData): SettingsWriteRe
 	if (!file) {
 		throw new Error('No settings file to write');
 	}
-	mkdirSync(dirname(file), { recursive: true });
+	mkdirSync(dirname(file), { mode: 0o700, recursive: true });
 	const existing = readSettings(file);
 	let backup: string | undefined;
 	if (existing.error) {
 		backup = `${file}.bak-${Date.now()}`;
-		copyFileSync(file, backup);
+		writeFileSync(backup, readFileSync(file), { flag: 'wx', mode: 0o600 });
 	}
 	const sorted: SettingsData = {};
 	for (const key of Object.keys(data).sort()) {
@@ -115,19 +113,19 @@ export function writeSettings(file: string, data: SettingsData): SettingsWriteRe
 		}
 	}
 	const text = `${JSON.stringify(sorted, null, 2)}\n`;
-	const temp = `${file}.${process.pid}.${(writeCounter += 1).toString(36)}.tmp`;
+	const temp = `${file}.${randomUUID()}.tmp`;
+	const fd = openSync(temp, 'wx', 0o600);
 	try {
-		writeFileSync(temp, text, 'utf8');
-		renameSync(temp, file);
-	} catch {
-		// A filesystem that refuses the rename (a locked target on Windows, say) still gets the
-		// content; the temp file is cleaned up first so nothing half-written is left behind.
 		try {
-			rmSync(temp, { force: true });
-		} catch {
-			// Best effort: the direct write below is what must succeed.
+			writeFileSync(fd, text);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
 		}
-		writeFileSync(file, text, 'utf8');
+		// A failed replacement leaves the previous document intact.
+		renameSync(temp, file);
+	} finally {
+		rmSync(temp, { force: true });
 	}
 	return backup ? { backup } : {};
 }
@@ -158,7 +156,14 @@ export function workspaceFirstScope(workspace: string, trusted: boolean): Settin
 /** Creates `{}\n` when the file is missing; an existing file is never truncated or repaired here. */
 export function ensureSettingsFile(file: string): void {
 	if (file && !existsSync(file)) {
-		writeSettings(file, {});
+		mkdirSync(dirname(file), { mode: 0o700, recursive: true });
+		try {
+			writeFileSync(file, '{}\n', { flag: 'wx', mode: 0o600 });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+				throw error;
+			}
+		}
 	}
 }
 

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { chmodSync } from 'node:fs';
 import { isInside, sanitizeProviderLayer, writeSettings } from '@comonad/harness/host';
 import { providerSecretKey } from '@comonad/model';
 import type { NodeHost } from '../host/node';
@@ -71,8 +70,5 @@ export async function configure(host: NodeHost, args: string[], model?: string, 
 		throw new UsageError('Expected config [show | trust | untrust | provider ID URL --model NAME | model ID | set-key ID | delete-key ID].');
 	}
 	writeSettings(settings, user);
-	if (process.platform !== 'win32') {
-		chmodSync(settings, 0o600);
-	}
 	return { settings, model: user.model };
 }

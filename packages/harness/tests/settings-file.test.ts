@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { suite, test, beforeEach as setup, afterEach as teardown } from 'node:test';
 import * as assert from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -94,6 +94,10 @@ suite('Settings files', () => {
 		const result = writeSettings(file, { model: 'auto' });
 		assert.ok(result.backup, 'a backup path is reported');
 		assert.strictEqual(readFileSync(result.backup!, 'utf8'), '{ broken');
+		if (process.platform !== 'win32') {
+			assert.strictEqual(statSync(file).mode & 0o777, 0o600);
+			assert.strictEqual(statSync(result.backup!).mode & 0o777, 0o600);
+		}
 		assert.deepStrictEqual(parsed(file), { model: 'auto' });
 	});
 
