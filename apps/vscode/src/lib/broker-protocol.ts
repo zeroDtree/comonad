@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { isInsideReal, realPathFor } from './scratch';
 import {
+	isInside,
 	sandboxReads,
 	sandboxWrites,
 	writeScopeFor,
@@ -68,10 +69,42 @@ export type BrokerErrorCode =
 	| 'BrokerRequestInvalid'
 	| 'BrokerSpawnFailed';
 
+/** A fixed Git operation. Pathspecs are separate argv entries and never shell input. */
+export interface GitReadCommand {
+	git: 'status' | 'diff' | 'staged';
+	excludes: string[];
+	denyReadPaths: string[];
+}
+
+function validGitRead(command: GitReadCommand): boolean {
+	if (!command || !['status', 'diff', 'staged'].includes(command.git)) {
+		return false;
+	}
+	const path = (value: unknown): value is string => typeof value === 'string' && !value.includes('\0');
+	return Array.isArray(command.excludes)
+		&& command.excludes.every((item) => path(item) && /^:\(exclude(?:,glob|,literal)?\)/.test(item))
+		&& Array.isArray(command.denyReadPaths)
+		&& command.denyReadPaths.every((item) => path(item) && isAbsolute(item));
+}
+
+/** Git can read old file contents from the index even when the sandbox denies their disk paths. */
+export function gitReadArgv(command: GitReadCommand, workspace: string, denied: readonly string[] = command.denyReadPaths): string[] {
+	const excludes = new Set(command.excludes);
+	for (const path of denied) {
+		if (isInside(workspace, path)) {
+			excludes.add(`:(exclude,literal)${relative(workspace, path).split(sep).join('/')}`);
+		}
+	}
+	const args = command.git === 'status'
+		? ['status', '--porcelain=v1', '--branch']
+		: ['diff', '--no-ext-diff', '--no-textconv', ...(command.git === 'staged' ? ['--cached'] : [])];
+	return ['git', '--no-optional-locks', ...args, '--', '.', ...excludes];
+}
+
 export interface BrokerExecRequest {
 	type: 'exec';
 	tool: BrokerTool;
-	command: string;
+	command: string | GitReadCommand;
 	cwd: string;
 	workspace: string;
 	scratch?: string;
@@ -253,6 +286,12 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		return deny('BrokerDepthExceeded', `sandbox depth ${cap.depth} reached the limit ${MAX_BROKER_DEPTH}`);
 	}
 	if (req.type === 'exec') {
+		if (typeof req.command !== 'string' && (
+			req.tool !== 'run_shell_readonly' || (req.mode !== 'workspace-read' && req.mode !== 'read-only') || !validGitRead(req.command)
+		)) {
+			return deny('BrokerRequestInvalid', 'expected a read-only Git request');
+		}
+		const git = typeof req.command === 'string' ? undefined : req.command;
 		if (!modeWithin(req.mode, cap.sandboxMode)) {
 			return deny(
 				'BrokerCapabilityDenied',
@@ -265,6 +304,13 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		if (!readable(cap, workspace) || !readable(cap, cwd)) {
 			return deny('BrokerCapabilityDenied', `requested workspace ${workspace} is outside the outer read scope`);
 		}
+		const denyReadPaths = git
+			? [...new Set([...cap.denyReadPaths, ...git.denyReadPaths.map((path) => realPathFor(path))])]
+			: cap.denyReadPaths;
+		if (git && (cwd !== workspace || denyReadPaths.some((path) => isInside(path, workspace)))) {
+			return deny('BrokerCapabilityDenied', 'Git cannot read this workspace');
+		}
+		const network = !git && cap.network;
 		const requested = writeScopeFor({
 			sandboxMode: req.mode,
 			write: req.tool === 'run_shell_readonly' ? 'none' : req.tool === 'run_shell_test' ? 'scratch' : undefined,
@@ -294,7 +340,7 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 			mode = req.mode;
 		}
 		const profileScratch = write === 'scratch' ? (req.tool === 'run_shell_test' ? scratch : cap.scratch) : scratch;
-		const env = whitelistEnv(req.env);
+		const env = git ? undefined : whitelistEnv(req.env);
 		// The test shell's own scratch is authoritative for these; a caller's inherited HOME/TMPDIR
 		// may point at the outer scratch and would make `$COMONAD_SCRATCH` disagree with the tool.
 		if (env && req.tool !== 'run_shell_readonly') {
@@ -306,8 +352,8 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 			sandboxMode: mode,
 			write: write === 'none' ? 'none' : write === 'scratch' ? 'scratch' : undefined,
 			scratch: profileScratch,
-			network: cap.network,
-			denyReadPaths: cap.denyReadPaths,
+			network,
+			denyReadPaths,
 			timeoutMs: timeout(req.timeoutMs),
 			filterEnv: true,
 			extraEnv: env,
@@ -324,8 +370,10 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 				writeRoots: childWriteRoots,
 				writeScope: write,
 				depth: cap.depth + 1,
-				denyReadPaths: cap.denyReadPaths,
-				tools: toolsFor(write, cap.read),
+				network,
+				denyReadPaths,
+				read: sandboxReads(mode),
+				tools: toolsFor(write, sandboxReads(mode)),
 			},
 		};
 	}

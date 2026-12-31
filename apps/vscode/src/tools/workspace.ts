@@ -2,7 +2,9 @@
 import { readdir, realpath } from 'node:fs/promises';
 import { isAbsolute, join, posix, relative } from 'node:path';
 import type { Ignore } from 'ignore';
-import { deniedFiles, deniedGitExcludes, formatResult, guardPath, isDeniedRead, isInside, runCommand } from '../lib/sandbox';
+import { brokerFromEnv, runBrokerExec } from '../lib/broker-client';
+import { gitReadArgv, type GitReadCommand } from '../lib/broker-protocol';
+import { deniedFiles, deniedGitExcludes, formatResult, guardPath, isDeniedRead, isInside, runCommand, sandboxNested } from '../lib/sandbox';
 import { objectSchema, type ToolContext, type ToolSpec } from '../lib/types';
 import { DEFAULT_IGNORE_OPTIONS, WorkspaceIgnore } from '../lib/workspace-ignore';
 import { toolset } from '../services/tools';
@@ -113,22 +115,39 @@ export const gitDiff: ToolSpec = {
 	async execute(args, ctx) {
 		const { staged } = args as { staged?: boolean };
 		const workspace = await workspaceRoot(ctx);
-		const options = {
-			sandboxMode: ctx.policy.sandboxMode,
-			write: 'none' as const,
-			network: false,
-			denyReadPaths: deniedFiles(workspace, ctx.policy.denyReadPaths),
-			timeoutMs: 20_000,
-			signal: ctx.signal,
+		const broker = brokerFromEnv();
+		if (!broker && sandboxNested()) {
+			throw new Error('NestedSandboxUnsupported: git_diff requires an authenticated broker inside a sandbox');
+		}
+		const denyReadPaths = deniedFiles(workspace, ctx.policy.denyReadPaths);
+		const excludes = await gitExcludes(workspace, ctx);
+		const timeoutMs = 20_000;
+		const run = (git: GitReadCommand['git']) => {
+			ctx.signal.throwIfAborted();
+			const command = { git, excludes, denyReadPaths };
+			if (broker) {
+				return runBrokerExec(broker, {
+					type: 'exec',
+					tool: 'run_shell_readonly',
+					command,
+					cwd: workspace,
+					workspace,
+					mode: ctx.policy.sandboxMode === 'workspace-read' ? 'workspace-read' : 'read-only',
+					timeoutMs,
+				}, ctx.signal);
+			}
+			return runCommand(gitReadArgv(command, workspace), workspace, {
+				sandboxMode: ctx.policy.sandboxMode,
+				write: 'none',
+				network: false,
+				filterEnv: true,
+				denyReadPaths,
+				timeoutMs,
+				signal: ctx.signal,
+			});
 		};
-		// Limit even an unrestricted call to this working directory inside a larger repository.
-		const pathspec = ['--', '.', ...await gitExcludes(workspace, ctx)];
-		const status = await runCommand(['git', '--no-optional-locks', 'status', '--porcelain=v1', '--branch', ...pathspec], workspace, options);
-		const diff = await runCommand(
-			['git', 'diff', '--no-ext-diff', '--no-textconv', ...(staged ? ['--cached'] : []), ...pathspec],
-			workspace,
-			options,
-		);
+		const status = await run('status');
+		const diff = await run(staged ? 'staged' : 'diff');
 		// Git may warn on stderr about directories the OS sandbox refused to enumerate. Those
 		// names are themselves private. Successful commands only need their porcelain/patch.
 		const output = (result: typeof status, limit: number) =>

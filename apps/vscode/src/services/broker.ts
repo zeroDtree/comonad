@@ -9,6 +9,7 @@ import {
 	brokerCapabilityFor,
 	brokerSocketPath,
 	checkBrokerRequest,
+	gitReadArgv,
 	MAX_BROKER_DEPTH,
 	type BrokerApi,
 	type BrokerCapability,
@@ -286,31 +287,38 @@ export class Broker extends Service implements BrokerApi {
 			send(socket, { type: 'error', code: 'BrokerSpawnFailed', message: 'no OS sandbox is available on this host' });
 			return;
 		}
-		const childToken = randomBytes(32).toString('hex');
-		const childRecord: TokenRecord = {
-			hash: hashToken(childToken),
-			sessionId: session.sessionId,
-			capability: childCapability,
-			expiresAt: Date.now() + 2 * 60 * 60 * 1_000,
-		};
-		session.tokens.add(childRecord);
-		options.broker = { socket: session.socket, token: childToken };
-		options.extraEnv = {
-			...options.extraEnv,
-			COMONAD_BROKER_SOCKET: session.socket,
-			COMONAD_BROKER_TOKEN: childToken,
-		};
+		// Git never opens another brokered child. Keep the socket and token out of its environment.
+		let childRecord: TokenRecord | undefined;
+		if (request.type !== 'exec' || typeof request.command === 'string') {
+			const childToken = randomBytes(32).toString('hex');
+			childRecord = {
+				hash: hashToken(childToken),
+				sessionId: session.sessionId,
+				capability: childCapability,
+				expiresAt: Date.now() + 2 * 60 * 60 * 1_000,
+			};
+			session.tokens.add(childRecord);
+			options.broker = { socket: session.socket, token: childToken };
+			options.extraEnv = {
+				...options.extraEnv,
+				COMONAD_BROKER_SOCKET: session.socket,
+				COMONAD_BROKER_TOKEN: childToken,
+			};
+		}
 		await warmLoginPath();
-		const argv =
-			request.type === 'exec'
+		const argv = request.type === 'vscodeTest'
+			? [request.executable, ...request.args]
+			: typeof request.command === 'string'
 				? shellArgv(request.command)
-				: [request.executable, ...request.args];
+				: gitReadArgv(request.command, childCapability.workspace, options.denyReadPaths);
 		const cwd = request.cwd;
 		let child: ChildProcess;
 		try {
 			child = spawnSandboxed(argv, cwd, options);
 		} catch (error) {
-			session.tokens.delete(childRecord);
+			if (childRecord) {
+				session.tokens.delete(childRecord);
+			}
 			send(socket, { type: 'error', code: 'BrokerSpawnFailed', message: (error as Error).message });
 			return;
 		}
@@ -328,7 +336,9 @@ export class Broker extends Service implements BrokerApi {
 			settled = true;
 			clearTimeout(timer);
 			session.children.delete(child);
-			session.tokens.delete(childRecord);
+			if (childRecord) {
+				session.tokens.delete(childRecord);
+			}
 			state.active = undefined;
 			send(socket, { type: 'exit', id, code, timedOut, aborted });
 		};
