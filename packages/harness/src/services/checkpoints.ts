@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { sanitizedEnv } from '../lib/child-env';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,6 +6,7 @@ import { access, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from 
 import { deflateSync } from 'node:zlib';
 import { dirname, join, resolve } from 'node:path';
 import { Service, type Context } from 'cordis';
+import { sanitizedEnv } from '../lib/child-env';
 import { parseDiffs, type JournalHunk } from '../lib/diff';
 import { guardPath } from '../lib/sandbox';
 import { applyHunk, diffLines, hunkKey, type DiffResult, type LineHunk } from '../lib/line-diff';

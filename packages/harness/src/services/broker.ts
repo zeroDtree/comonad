@@ -20,6 +20,7 @@ import {
 	type BrokerResponse,
 	type BrokerVscodeRequest,
 } from '../lib/broker-protocol';
+import { SecretRedactor } from '../lib/redaction';
 import { killProcessTree, sandboxKind, shellArgv, spawnSandboxed, warmLoginPath } from '../lib/sandbox';
 
 declare module 'cordis' {
@@ -320,6 +321,17 @@ export class Broker extends Service implements BrokerApi {
 		session.children.add(child);
 		state.active = { id, child };
 		send(socket, { type: 'started', id });
+		// The endpoint is a capability for the nested worker. Keep it out of the parent
+		// transcript even when a tool prints its environment in several chunks.
+		const redactor = new SecretRedactor();
+		redactor.add(options.broker?.token);
+		const streams = { stdout: redactor.stream(), stderr: redactor.stream() };
+		const forward = (type: 'stdout' | 'stderr', chunk?: string) => {
+			const data = chunk === undefined ? streams[type].end() : streams[type].write(chunk);
+			if (data) {
+				send(socket, { type, id, data });
+			}
+		};
 		let timedOut = false;
 		let aborted = false;
 		let settled = false;
@@ -335,12 +347,14 @@ export class Broker extends Service implements BrokerApi {
 				session.tokens.delete(childRecord);
 			}
 			state.active = undefined;
+			forward('stdout');
+			forward('stderr');
 			send(socket, { type: 'exit', id, code, timedOut, aborted });
 		};
 		child.stdout?.setEncoding('utf8');
 		child.stderr?.setEncoding('utf8');
-		child.stdout?.on('data', (data: string) => send(socket, { type: 'stdout', id, data }));
-		child.stderr?.on('data', (data: string) => send(socket, { type: 'stderr', id, data }));
+		child.stdout?.on('data', (data: string) => forward('stdout', data));
+		child.stderr?.on('data', (data: string) => forward('stderr', data));
 		child.on('error', (error) => {
 			send(socket, { type: 'error', code: 'BrokerSpawnFailed', message: error.message });
 			finish(1);

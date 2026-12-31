@@ -2,6 +2,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { Service, type Context } from 'cordis';
+import { SecretRedactor } from '../lib/redaction';
 import { killProcessTree, shellArgv, spawnSandboxed, warmLoginPath, type SandboxOptions } from '../lib/sandbox';
 import type { BackgroundTask, TaskApi } from '../lib/types';
 
@@ -31,18 +32,21 @@ export class Tasks extends Service implements TaskApi {
 	async start(command: string, cwd: string, options: SandboxOptions): Promise<BackgroundTask> {
 		await warmLoginPath();
 		const id = randomUUID().slice(0, 8);
-		const task: BackgroundTask = { id, command, cwd, startedAt: Date.now(), output: '', exitCode: null };
+		const redactor = this.ctx.get('log')?.redactor ?? new SecretRedactor();
+		const task: BackgroundTask = { id, command: redactor.text(command), cwd, startedAt: Date.now(), output: '', exitCode: null };
 		const child = spawnSandboxed(shellArgv(command), cwd, options);
 		const append = (chunk: string) => {
 			task.output = `${task.output}${chunk}`.slice(-MAX_OUTPUT);
 		};
-		child.stdout?.setEncoding('utf8');
-		child.stderr?.setEncoding('utf8');
-		child.stdout?.on('data', append);
-		child.stderr?.on('data', append);
+		for (const pipe of [child.stdout, child.stderr]) {
+			const stream = redactor.stream();
+			pipe?.setEncoding('utf8');
+			pipe?.on('data', (chunk: string) => append(stream.write(chunk)));
+			pipe?.on('end', () => append(stream.end()));
+		}
 		child.on('error', (error) => {
 			task.exitCode = 1;
-			append(`\n[spawn error] ${error.message}`);
+			append(`\n[spawn error] ${redactor.text(error.message)}`);
 			this.notify(`Background command ${id} failed to start`);
 			this.changed();
 		});

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { sanitizedEnv } from '../lib/child-env';
 import { spawn } from 'node:child_process';
 import { Service, type Context, type Fiber } from 'cordis';
+import { sanitizedEnv } from '../lib/child-env';
+import { registerCredentials, SecretRedactor } from '../lib/redaction';
+import { killProcessTree } from '../lib/sandbox';
 import type { Capability, ToolSpec } from '../lib/types';
 import { describe } from '../lib/util';
 import type { McpServerSettings } from './settings';
@@ -47,7 +49,13 @@ class StdioTransport implements Transport {
 	private readonly child;
 
 	constructor(command: string, args: string[], env: Record<string, string>, cwd: string) {
-		this.child = spawn(command, args, { cwd, env: sanitizedEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
+		this.child = spawn(command, args, {
+			cwd,
+			env: sanitizedEnv(env),
+			stdio: ['pipe', 'pipe', 'pipe'],
+			detached: process.platform !== 'win32',
+			windowsHide: true,
+		});
 		this.child.stdout.setEncoding('utf8');
 		this.child.stdout.on('data', (chunk: string) => {
 			this.buffer += chunk;
@@ -84,13 +92,9 @@ class StdioTransport implements Transport {
 	}
 
 	close(): void {
-		if (!this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null) {
-			return;
-		}
 		this.child.stdin.end();
-		this.child.kill();
-		const force = setTimeout(() => this.child.kill('SIGKILL'), 1_000).unref();
-		this.child.once('exit', () => clearTimeout(force));
+		// A launcher such as npx can exit before its worker, leaving the stdio pipes open.
+		killProcessTree(this.child);
 	}
 }
 
@@ -117,6 +121,7 @@ class HttpTransport implements Transport {
 		try {
 			const response = await fetch(this.url, {
 				method: 'POST',
+				redirect: 'error',
 				headers,
 				body: JSON.stringify(message),
 				signal: AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(this.timeoutMs)]),
@@ -177,13 +182,23 @@ export class McpConnection {
 	private closed?: Error;
 	private readonly pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 
-	private constructor(private readonly transport: Transport, private readonly timeoutMs: number) {
+	private constructor(
+		private readonly transport: Transport,
+		private readonly timeoutMs: number,
+		private readonly redactor: SecretRedactor,
+	) {
 		transport.handler = (message) => this.route(message);
 		transport.onError = (error) => this.close(error);
 	}
 
-	static async connect(settings: McpServerSettings, cwd: string, signal?: AbortSignal): Promise<McpConnection> {
+	static async connect(
+		settings: McpServerSettings,
+		cwd: string,
+		signal?: AbortSignal,
+		redactor = new SecretRedactor(),
+	): Promise<McpConnection> {
 		signal?.throwIfAborted();
+		registerCredentials(redactor, settings.url ? settings.headers : settings.env);
 		const timeoutMs = settings.timeoutMs && settings.timeoutMs > 0 ? settings.timeoutMs : 30_000;
 		let transport: Transport;
 		if (settings.url) {
@@ -193,7 +208,7 @@ export class McpConnection {
 		} else {
 			throw new Error('server needs command or url');
 		}
-		const connection = new McpConnection(transport, timeoutMs);
+		const connection = new McpConnection(transport, timeoutMs, redactor);
 		const abort = () => connection.close();
 		signal?.addEventListener('abort', abort, { once: true });
 		try {
@@ -217,7 +232,7 @@ export class McpConnection {
 		return result.tools ?? [];
 	}
 
-	async callTool(name: string, args: unknown): Promise<string> {
+	async callTool(name: string, args: unknown, target: 'model' | 'hook' = 'model'): Promise<string> {
 		const result = (await this.request('tools/call', { name, arguments: args ?? {} })) as {
 			content?: { type?: string; text?: string }[];
 			isError?: boolean;
@@ -233,7 +248,11 @@ export class McpConnection {
 			parts.push(JSON.stringify(result.structuredContent));
 		}
 		const text = parts.join('\n') || '(no output)';
-		return result.isError ? `Error: ${text}` : text;
+		if (result.isError) {
+			return this.redactor.text(`Error: ${text}`);
+		}
+		// Only the hook interpreter may consume control fields before masking messages.
+		return target === 'hook' ? text : this.redactor.text(text);
 	}
 
 	close(reason = new Error('connection closed')): void {
@@ -260,7 +279,7 @@ export class McpConnection {
 			}
 			this.pending.delete(id);
 			if (message.error) {
-				waiter.reject(new Error(message.error.message));
+				waiter.reject(new Error(this.redactor.text(String(message.error.message))));
 			} else {
 				waiter.resolve(message.result);
 			}
@@ -372,19 +391,19 @@ export class Mcp extends Service {
 		}));
 	}
 
-	async callTool(server: string, tool: string, args: Record<string, unknown>): Promise<string> {
+	async callTool(server: string, tool: string, args: Record<string, unknown>, target: 'model' | 'hook' = 'model'): Promise<string> {
 		await this.ensure();
 		const entry = this.state.get(server);
 		if (!entry?.connection) {
 			throw new Error(`MCP server ${server} is not connected`);
 		}
-		return entry.connection.callTool(tool, args);
+		return entry.connection.callTool(tool, args, target);
 	}
 
 	private async connect(name: string, entry: ServerState, signal: AbortSignal): Promise<void> {
 		const { settings } = entry;
 		try {
-			const connection = await McpConnection.connect(settings, this.ctx.settings.workspace(), signal);
+			const connection = await McpConnection.connect(settings, this.ctx.settings.workspace(), signal, this.ctx.log.redactor);
 			if (signal.aborted) {
 				connection.close();
 				return;
@@ -404,7 +423,7 @@ export class Mcp extends Service {
 		} catch (error) {
 			entry.connection?.close();
 			if (!signal.aborted) {
-				entry.error = describe(error);
+				entry.error = this.ctx.log.redactor.text(describe(error));
 				this.ctx.log.message(`mcp ${name} failed: ${entry.error}`);
 			}
 		}

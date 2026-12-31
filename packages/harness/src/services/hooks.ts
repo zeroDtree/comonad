@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { sanitizedEnv } from '../lib/child-env';
-import { makeCtx } from '../lib/invocation';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Service, type Context } from 'cordis';
+import { sanitizedEnv } from '../lib/child-env';
+import { makeCtx } from '../lib/invocation';
 import { parseRule, ruleMatches } from '../lib/policy';
-import { shellArgv } from '../lib/sandbox';
+import { registerCredentials } from '../lib/redaction';
+import { killProcessTree, shellArgv } from '../lib/sandbox';
 import type { ToolCall } from '../lib/types';
 
 /**
@@ -91,9 +92,11 @@ export class Hooks extends Service {
 	static inject = ['settings', 'model', 'host', 'log'];
 
 	private queued: string[] = [];
+	private readonly lifetime = new AbortController();
 
 	constructor(ctx: Context) {
 		super(ctx, 'hooks');
+		ctx.effect(() => () => this.lifetime.abort());
 	}
 
 	/** Contexts produced by async hooks since the last drain. */
@@ -174,7 +177,7 @@ export class Hooks extends Service {
 				if (outcome?.contexts.length) {
 					this.queued.push(...outcome.contexts);
 				}
-			});
+			}).catch((error) => this.ctx.log.message(`async hook failed: ${String(error)}`));
 			return null;
 		}
 		try {
@@ -210,48 +213,42 @@ export class Hooks extends Service {
 		return rule ? ruleMatches(rule, call, undefined) : false;
 	}
 
+	private deadline(context: HookContext, timeout = DEFAULT_TIMEOUT): AbortSignal {
+		const signals = [this.lifetime.signal, AbortSignal.timeout(timeout)];
+		if (context.meta?.signal) {
+			signals.push(context.meta.signal);
+		}
+		return AbortSignal.any(signals);
+	}
+
 	private async runCommand(handler: CommandHook, context: HookContext): Promise<HookOutcome> {
 		const argv = handler.args?.length ? [handler.command, ...handler.args] : shellArgv(handler.command);
-		const timeout = handler.timeout ?? DEFAULT_TIMEOUT;
-		const result = await withStdin(argv, context.cwd, JSON.stringify(context.input), timeout, handler.env);
-		const outcome: HookOutcome = { contexts: [] };
+		const { redactor } = this.ctx.log;
+		registerCredentials(redactor, handler.env);
+		const result = await withStdin(argv, context.cwd, redactor.json(context.input), this.deadline(context, handler.timeout), handler.env);
 		if (result.code === 2) {
-			outcome.blocked = true;
-			outcome.reason = result.stderr.trim() || 'blocked by hook';
-			return outcome;
+			return { contexts: [], blocked: true, reason: redactor.text(result.stderr.trim()) || 'blocked by hook' };
 		}
-		const parsed = parseHookJson(result.stdout);
-		if (!parsed) {
-			return outcome;
-		}
-		applyHookJson(parsed, outcome);
-		return outcome;
+		return this.readResult(result.stdout);
 	}
 
 	private async runHttp(handler: HttpHook, context: HookContext): Promise<HookOutcome> {
+		const { redactor } = this.ctx.log;
+		registerCredentials(redactor, handler.headers);
 		const response = await fetch(handler.url, {
 			method: 'POST',
+			redirect: 'error',
 			headers: { 'content-type': 'application/json', ...(handler.headers ?? {}) },
-			body: JSON.stringify(context.input),
-			signal: AbortSignal.timeout(handler.timeout ?? DEFAULT_TIMEOUT),
+			body: redactor.json(context.input),
+			signal: this.deadline(context, handler.timeout),
 		});
-		const outcome: HookOutcome = { contexts: [] };
-		if (!response.ok) {
-			return outcome;
-		}
-		const text = await response.text();
-		const parsed = parseHookJson(text);
-		if (parsed) {
-			applyHookJson(parsed, outcome);
-		}
-		return outcome;
+		return response.ok ? this.readResult(await response.text()) : { contexts: [] };
 	}
 
 	private async runMcp(handler: McpToolHook, context: HookContext): Promise<HookOutcome> {
-		const outcome: HookOutcome = { contexts: [] };
 		const mcp = this.ctx.get('mcp');
 		if (!mcp) {
-			return outcome;
+			return { contexts: [] };
 		}
 		const input = Object.fromEntries(
 			Object.entries(handler.input ?? {}).map(([key, value]) => [
@@ -259,9 +256,20 @@ export class Hooks extends Service {
 				typeof value === 'string' ? value.replace('${tool_input}', JSON.stringify((context.input as { tool_input?: unknown }).tool_input ?? {})) : value,
 			]),
 		);
-		const parsed = parseHookJson(await mcp.callTool(handler.server, handler.tool, input));
+		return this.readResult(await mcp.callTool(handler.server, handler.tool, input, 'hook'));
+	}
+
+	/** Interpret decisions before masking messages. A secret named "deny" must never disable a denial. */
+	private readResult(text: string): HookOutcome {
+		const outcome: HookOutcome = { contexts: [] };
+		const parsed = parseHookJson(text);
 		if (parsed) {
 			applyHookJson(parsed, outcome);
+			const { redactor } = this.ctx.log;
+			if (outcome.reason) {
+				outcome.reason = redactor.text(outcome.reason);
+			}
+			outcome.contexts = outcome.contexts.map(value => redactor.text(value));
 		}
 		return outcome;
 	}
@@ -359,16 +367,36 @@ function applyHookJson(parsed: Record<string, unknown>, outcome: HookOutcome): v
 	}
 }
 
-function withStdin(argv: string[], cwd: string, input: string, timeoutMs: number, env?: Record<string, string>): Promise<{ code: number; stdout: string; stderr: string }> {
+function withStdin(
+	argv: string[],
+	cwd: string,
+	input: string,
+	signal: AbortSignal,
+	env?: Record<string, string>,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+	signal.throwIfAborted();
 	return new Promise((resolvePromise) => {
-		const child = spawn(argv[0]!, argv.slice(1), { cwd, env: sanitizedEnv(env), stdio: ['pipe', 'pipe', 'pipe'] });
+		const child = spawn(argv[0]!, argv.slice(1), {
+			cwd,
+			env: sanitizedEnv(env),
+			stdio: ['pipe', 'pipe', 'pipe'],
+			detached: process.platform !== 'win32',
+			windowsHide: true,
+		});
 		let stdout = '';
 		let stderr = '';
-		const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
 		const finish = (code: number) => {
-			clearTimeout(timer);
+			signal.removeEventListener('abort', abort);
 			resolvePromise({ code, stdout, stderr });
 		};
+		const abort = () => {
+			killProcessTree(child);
+			child.stdout.destroy();
+			child.stderr.destroy();
+			stdout = '';
+			finish(1);
+		};
+		signal.addEventListener('abort', abort, { once: true });
 		child.stdout.setEncoding('utf8');
 		child.stderr.setEncoding('utf8');
 		child.stdout.on('data', (chunk: string) => {
@@ -379,6 +407,7 @@ function withStdin(argv: string[], cwd: string, input: string, timeoutMs: number
 		});
 		child.on('error', () => finish(1));
 		child.on('close', (code) => finish(code ?? 1));
+		child.stdin.on('error', () => undefined); // A hook may exit before reading its input.
 		child.stdin.end(input);
 	});
 }

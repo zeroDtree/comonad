@@ -6,6 +6,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } fro
 import { homedir, platform } from 'node:os';
 import { abortable } from './cancel';
 import { sanitizedEnv } from './child-env';
+import { SecretRedactor } from './redaction';
 
 export { sanitizedEnv };
 
@@ -795,6 +796,8 @@ export function runProcess(
 	}
 	return new Promise((resolvePromise, reject) => {
 		const child = spawn(executable(argv[0]!, env), argv.slice(1), spawnOptions(cwd, env));
+		const redactor = new SecretRedactor();
+		redactor.add(env?.COMONAD_BROKER_TOKEN);
 		let stdout = '';
 		let stderr = '';
 		let stdoutCut = false;
@@ -823,10 +826,12 @@ export function runProcess(
 			// A pipe-holding grandchild must not keep the turn waiting after the tree was killed.
 			child.stdout?.destroy();
 			child.stderr?.destroy();
+			const out = redactor.text(result.stdout);
+			const err = redactor.text(result.stderr);
 			resolvePromise({
 				...result,
-				stdout: stdoutCut ? `${result.stdout}\n[...truncated, ${cap} chars]` : result.stdout,
-				stderr: stderrCut ? `${result.stderr}\n[...truncated, ${cap} chars]` : result.stderr,
+				stdout: stdoutCut ? `${out}\n[...truncated, ${cap} chars]` : out,
+				stderr: stderrCut ? `${err}\n[...truncated, ${cap} chars]` : err,
 			});
 		};
 		const kill = (why: 'timeout' | 'abort'): void => {
