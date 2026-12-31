@@ -2,6 +2,7 @@
 import { capabilitiesOf, isShellCapability, writesWorkspace } from '../lib/policy';
 import { meetSandboxMode } from '../lib/subagent';
 import type { Capability, SessionPolicy, ToolSpec } from '../lib/types';
+import type { SandboxMode } from '../lib/sandbox';
 import type { Host } from './host';
 
 /** Limits supplied by an embedding client. Never derive them from session or project JSON. */
@@ -13,6 +14,18 @@ export interface HostAccess {
 	readonly mcp: boolean;
 	readonly projectPlugins: boolean;
 	allows(tool: ToolSpec): boolean;
+}
+
+/**
+ * Hosts with an explicit capability ceiling drop shell access when an OS sandbox is
+ * unavailable. Their built-in file tools still enforce the requested file restrictions.
+ */
+export function sandboxModeForHost(mode: SandboxMode, host: Host): SandboxMode {
+	return host.access || host.sandboxKind() !== 'none' ? mode : 'no-sandbox';
+}
+
+export function sandboxModeSelectable(mode: SandboxMode, host: Host): boolean {
+	return sandboxModeForHost(mode, host) === mode;
 }
 
 function permits(host: Host, access: HostAccess, capability: Capability): boolean {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { constrainPolicy } from '../contracts/access';
+import { constrainPolicy, sandboxModeForHost } from '../contracts/access';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -11,7 +11,7 @@ import { asReasoningEffort } from '../lib/effort';
 import { hasActiveWork } from '../lib/runs';
 import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleSet, asStoredWorkMode } from '../lib/policy';
 import { asReferenceSpans } from '../lib/reference-spans';
-import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside, sandboxModeForHost } from '../lib/sandbox';
+import { asSandboxMode, DEFAULT_SANDBOX_MODE, isInside } from '../lib/sandbox';
 import { modelContextDigest, type ContextForm } from '../lib/prompt';
 import { policyFromConfig, sanitizeSessionSettings } from './settings';
 import { SessionOwnership, SessionOwnershipError } from './session-ownership';

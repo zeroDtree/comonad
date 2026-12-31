@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { constrainPolicy } from '../contracts/access';
+import { constrainPolicy, sandboxModeForHost } from '../contracts/access';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -67,7 +67,7 @@ import {
 	type PolicyStep,
 } from '../lib/policy';
 import { issueAuthorization, verifyAuthorization, type ToolAuthorization } from '../lib/authorization';
-import { sandboxModeForHost, sandboxReads, writeScopeFor } from '../lib/sandbox';
+import { sandboxReads, writeScopeFor } from '../lib/sandbox';
 import { scratchDirectory } from '../lib/scratch';
 import {
 	buildSubagentPolicy,
