@@ -52,6 +52,9 @@ the host, or rewrite them against the scratch/workspace profile they actually ne
 
 Build the test bundles with `pnpm test` first.
 On a Mac with a desktop session and working Seatbelt support, run the two opt-in checks directly.
+Linux requires Bubblewrap, Xvfb, xauth and a Node.js executable on the extension host's login PATH.
+Prefix the command with `xvfb-run -a` on a headless host.
+The broker starts a separate Xvfb inside the child sandbox. The host's X11 socket and credentials stay outside.
 
 ```sh
 COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad exec vscode-test --grep 'minimal VS Code test|VS Code suite runs inside'

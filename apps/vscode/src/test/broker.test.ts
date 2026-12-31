@@ -234,11 +234,13 @@ suite('Sandbox broker', () => {
 				scratch,
 				userData: join(scratch, 'ud'),
 				extensions: join(scratch, 'ext'),
+				env: { VSCODE_TEST_OPTIONS: 'suite', DISPLAY: ':7', XAUTHORITY: 'private', HOME: root },
 			};
 			const allowed = checkBrokerRequest(cap, request);
 			assert.strictEqual(allowed.ok, true, allowed.ok ? '' : allowed.message);
 			if (allowed.ok) {
 				assert.strictEqual(allowed.options.write, 'scratch');
+				assert.deepStrictEqual(allowed.options.extraEnv, { VSCODE_TEST_OPTIONS: 'suite' });
 				assert.strictEqual(allowed.options.scratch, realPathFor(scratch));
 				assert.strictEqual(allowed.child.depth, cap.depth + 1);
 			}

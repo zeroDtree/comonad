@@ -15,6 +15,7 @@ import {
 	type SandboxMode,
 } from '../lib/sandbox';
 import { sandboxName } from '../lib/policy';
+import { brokerEnvironment, type BrokerTool } from '../lib/broker-protocol';
 import { BrokerError, brokerFromEnv, runBrokerExec } from '../lib/broker-client';
 import { creationTargets, directoryTargets, rmTargets } from '../lib/shell';
 import { objectSchema, type SessionPolicy, type ToolContext } from '../lib/types';
@@ -94,42 +95,12 @@ export function shellTimeoutSeconds(
 		: Math.min(MAX_SHELL_TIMEOUT_SECONDS, Math.max(MIN_SHELL_TIMEOUT_SECONDS, asked));
 }
 
-type ShellTool = 'run_shell' | 'run_shell_readonly' | 'run_shell_test';
-
-/** The environment a nested tool passes through the broker: useful, small, and never secret. */
-function brokerEnv(): Record<string, string> {
-	const out: Record<string, string> = {};
-	for (const key of [
-		'PATH',
-		'HOME',
-		'TMPDIR',
-		'TMP',
-		'TEMP',
-		'XDG_CACHE_HOME',
-		'XDG_CONFIG_HOME',
-		'XDG_DATA_HOME',
-		'COMONAD_HOME',
-		'COMONAD_SCRATCH',
-		'COMONAD_WORKSPACE',
-		'DISPLAY',
-		'LANG',
-		'LC_ALL',
-		'TERM',
-	]) {
-		const value = process.env[key];
-		if (value) {
-			out[key] = value;
-		}
-	}
-	return out;
-}
-
 async function run(
 	ctx: ToolContext,
 	command: string,
 	write: 'none' | 'scratch' | undefined,
 	requestedTimeout: unknown,
-	tool: ShellTool,
+	tool: BrokerTool,
 	broker?: { socket: string; token: string },
 ): Promise<string> {
 	// The same precondition the gate applies, repeated here so a direct caller cannot run a
@@ -182,7 +153,7 @@ async function run(
 					network: ctx.policy.network,
 					denyReadPaths: deniedFiles(workspace, ctx.policy.denyReadPaths),
 					timeoutMs: shellTimeoutSeconds(ctx.policy, requestedTimeout) * 1000,
-					env: brokerEnv(),
+					env: brokerEnvironment(tool, process.env),
 				},
 				ctx.signal,
 			);

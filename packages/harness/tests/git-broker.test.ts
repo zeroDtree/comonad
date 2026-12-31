@@ -136,9 +136,12 @@ suite('Nested shell execution', () => {
 		const request: BrokerExecRequest = {
 			type: 'exec', tool: 'run_shell_readonly', command: 'printf ready', workspace: root, cwd: root,
 			mode: 'workspace-only', network: false, denyReadPaths: [join(root, 'inner.txt')],
+			env: { HOME: scratch, LANG: 'C', VSCODE_TEST_OPTIONS: 'editor-only', DISPLAY: ':7', XAUTHORITY: 'private' },
 		};
 		const decision = checkBrokerRequest(cap, request);
 		assert.ok(decision.ok);
+		assert.deepStrictEqual(decision.options.extraEnv, { HOME: scratch, LANG: 'C' });
+		assert.strictEqual(checkBrokerRequest(cap, { ...request, tool: 'vscodeTest' } as unknown as BrokerExecRequest).ok, false);
 		assert.strictEqual(decision.options.network, false);
 		assert.strictEqual(decision.options.sandboxMode, 'workspace-read');
 		assert.strictEqual(decision.options.write, 'none');
@@ -158,6 +161,7 @@ suite('Nested shell execution', () => {
 			...request, tool: 'run_shell_test', network: true, scratch: join(scratch, 'inner'),
 		});
 		assert.ok(testShell.ok);
+		assert.deepStrictEqual(testShell.options.extraEnv, { LANG: 'C' });
 		assert.strictEqual(testShell.options.sandboxMode, 'workspace-only');
 		assert.strictEqual(testShell.options.write, 'scratch');
 		assert.strictEqual(testShell.options.network, true);

@@ -48,6 +48,13 @@ interface SessionServer {
 	children: Set<ChildProcess>;
 }
 
+/** Bubblewrap isolates /tmp and the X11 socket. Start a display in the child's own
+ * namespace instead of exposing the desktop or forwarding its Xauthority cookie. */
+function editorTestArgv(request: BrokerVscodeRequest): string[] {
+	const argv = [request.executable, ...request.args];
+	return process.platform === 'linux' ? ['xvfb-run', '-a', '--', ...argv] : argv;
+}
+
 function hashToken(token: string): Buffer {
 	return createHash('sha256').update(token).digest();
 }
@@ -332,7 +339,7 @@ export class Broker extends Service implements BrokerApi {
 			options.broker = { socket: session.socket, token: childToken };
 		}
 		const argv = request.type === 'vscodeTest'
-			? [request.executable, ...request.args]
+			? editorTestArgv(request)
 			: typeof request.command === 'string'
 				? shellArgv(request.command)
 				: gitReadArgv(request.command, childCapability.workspace, options.denyReadPaths);

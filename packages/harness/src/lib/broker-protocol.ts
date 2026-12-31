@@ -22,7 +22,8 @@ import {
 
 export const MAX_BROKER_DEPTH = 4;
 
-export type BrokerTool = 'run_shell' | 'run_shell_readonly' | 'run_shell_test';
+const SHELL_TOOLS = ['run_shell', 'run_shell_readonly', 'run_shell_test'] as const;
+export type BrokerTool = (typeof SHELL_TOOLS)[number];
 
 /** What the broker is allowed to hand a nested child. Roots are canonical absolute paths. */
 export interface BrokerCapability {
@@ -198,26 +199,24 @@ export function brokerCapabilityFor(input: BrokerOpenInput): BrokerCapability {
 	};
 }
 
-const ENV_KEYS = new Set([
-	'PATH',
-	'HOME',
-	'TMPDIR',
-	'TMP',
-	'TEMP',
-	'XDG_CACHE_HOME',
-	'XDG_CONFIG_HOME',
-	'XDG_DATA_HOME',
-	'COMONAD_HOME',
-	'COMONAD_SCRATCH',
-	'COMONAD_WORKSPACE',
-	'DISPLAY',
-	'LANG',
-	'LC_ALL',
-	'TERM',
-	// The VS Code test runner's own payload: the files, Mocha options and preloads. Without it the
-	// nested extension host starts but the runner has nothing to run.
-	'VSCODE_TEST_OPTIONS',
-]);
+const SHARED_ENV = ['PATH', 'COMONAD_HOME', 'COMONAD_WORKSPACE', 'LANG', 'LC_ALL', 'TERM'];
+// Only read-only shells inherit scratch locations. For other tools the broker selects them.
+// An editor test gets its own display and a dedicated runner payload.
+const READ_ENV = [...SHARED_ENV, 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'COMONAD_SCRATCH'];
+const EDITOR_ENV = [...SHARED_ENV, 'VSCODE_TEST_OPTIONS'];
+
+/** Use the same allowlist before transmission and at the authority that spawns the child. */
+export function brokerEnvironment(tool: BrokerTool | 'vscodeTest', env?: NodeJS.ProcessEnv): Record<string, string> | undefined {
+	const keys = tool === 'vscodeTest' ? EDITOR_ENV : tool === 'run_shell_readonly' ? READ_ENV : SHARED_ENV;
+	const out: Record<string, string> = {};
+	for (const key of keys) {
+		const value = env?.[key];
+		if (typeof value === 'string' && !value.includes('\0')) {
+			out[key] = value;
+		}
+	}
+	return Object.keys(out).length ? out : undefined;
+}
 
 function within(roots: readonly string[], target: string): boolean {
 	return roots.some((root) => (root === '/' ? true : isInsideReal(root, target)));
@@ -240,19 +239,6 @@ function modeWithin(request: SandboxMode, outer: SandboxMode): boolean {
 	}
 	const rank = { none: 0, workspace: 1, all: 2 } as const;
 	return rank[sandboxWrites(request)] <= rank[sandboxWrites(outer)];
-}
-
-function whitelistEnv(env: Record<string, string> | undefined): NodeJS.ProcessEnv | undefined {
-	if (!env) {
-		return undefined;
-	}
-	const out: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(env)) {
-		if (ENV_KEYS.has(key) && typeof value === 'string') {
-			out[key] = value;
-		}
-	}
-	return Object.keys(out).length ? out : undefined;
 }
 
 function timeout(value: number | undefined): number {
@@ -287,6 +273,9 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 	}
 	if (req.type === 'cancel') {
 		return deny('BrokerRequestInvalid', 'a cancel request does not open a child');
+	}
+	if (req.type === 'exec' && !SHELL_TOOLS.includes(req.tool)) {
+		return deny('BrokerRequestInvalid', 'expected a shell tool');
 	}
 	const requestedTool = req.type === 'exec' ? req.tool : 'vscodeTest';
 	if (!cap.tools.has(requestedTool)) {
@@ -354,14 +343,6 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 			? confined ? 'workspace-read' : 'read-only'
 			: confined ? 'workspace-only' : req.mode;
 		const extraWriteRoots = write === 'scratch' && req.tool === 'run_shell' ? [workspace] : [];
-		const env = git ? undefined : whitelistEnv(req.env);
-		// The test shell's own scratch is authoritative for these; a caller's inherited HOME/TMPDIR
-		// may point at the outer scratch and would make `$COMONAD_SCRATCH` disagree with the tool.
-		if (env && req.tool !== 'run_shell_readonly') {
-			for (const key of ['HOME', 'TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'COMONAD_SCRATCH']) {
-				delete env[key];
-			}
-		}
 		const options: SandboxOptions = {
 			sandboxMode: mode,
 			write: write === 'none' ? 'none' : write === 'scratch' ? 'scratch' : undefined,
@@ -370,7 +351,7 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 			network,
 			denyReadPaths,
 			timeoutMs: timeout(req.timeoutMs),
-			extraEnv: env,
+			extraEnv: git ? undefined : brokerEnvironment(req.tool, req.env),
 		};
 		const childWriteRoots = write === 'none' ? []
 			: write === 'scratch' ? [scratch, ...extraWriteRoots]
@@ -421,12 +402,6 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 	if (!readable(cap, executable) || !readable(cap, workspace) || !readable(cap, cwd)) {
 		return deny('BrokerCapabilityDenied', 'the VS Code install or test workspace is outside the outer read scope');
 	}
-	const env = whitelistEnv(req.env);
-	if (env) {
-		for (const key of ['HOME', 'TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'COMONAD_SCRATCH']) {
-			delete env[key];
-		}
-	}
 	const options: SandboxOptions = {
 		sandboxMode: 'workspace-write',
 		write: 'scratch',
@@ -434,7 +409,7 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		network: cap.network,
 		denyReadPaths: cap.denyReadPaths,
 		timeoutMs: 0,
-		extraEnv: env,
+		extraEnv: brokerEnvironment('vscodeTest', req.env),
 		// The test host is an extension-host process; its VSCODE_* IPC markers and Electron-as-Node
 		// marker would make the real Code binary join the parent instance instead of starting its own.
 		dropEnv: [

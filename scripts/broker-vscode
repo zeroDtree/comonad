@@ -62,7 +62,9 @@ const request = {
 	scratch,
 	userData,
 	extensions,
-	env: process.env,
+	// Send only the test runner's inputs. The host supplies the scratch home and display.
+	env: Object.fromEntries(['PATH', 'COMONAD_HOME', 'COMONAD_WORKSPACE', 'LANG', 'LC_ALL', 'TERM', 'VSCODE_TEST_OPTIONS']
+		.map(key => [key, process.env[key]])),
 };
 
 const socket = net.connect(socketPath);
