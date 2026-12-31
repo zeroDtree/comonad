@@ -1,5 +1,7 @@
 # Comonad 可以从 DeepSeek Harness 和 SillyTavern 借鉴什么
 
+> 本文保留评审当时的判断。请先查[实施记录](./ui-implementation.md)，再用当前[聊天指南](../zh/guide/chat.md)和[性能样本](../zh/guide/performance.md)复核结论。
+
 2026-12-31，配合[聊天与设置 UI 优化计划](./ui-optimization-plan.md)阅读。比较对象是本轮改动后的 Comonad 工作树和下列两个本地源码快照。下文记录代码行为、设计判断和建议的验收场景，没有对两款参考产品做用户实验。
 
 | 简写 | 版本 | 下文源码路径的起点 |

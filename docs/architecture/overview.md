@@ -22,6 +22,24 @@ flowchart TB
   ModelServe --> Model
 ```
 
+## Follow a request
+
+Consider a chat in a Remote SSH window with `local/lab:example` selected.
+
+1. The chat webview sends the draft to the workspace extension.
+   The extension checks the target session and model again after asynchronous setup.
+2. [Harness](./harness) opens the root session on the workspace machine, applies the current policy and assembles context.
+3. The [model bridge](./hosts-and-transport) forwards the model request to Comonad Local on the computer displaying VS Code.
+   That host resolves the provider key and issues the HTTP request.
+4. Text and proposed tool calls return to the workspace.
+   Harness checks tool access and requests approval where required.
+   File-tool edits enter the workspace journal when checkpoints are enabled.
+5. The workspace extension routes streamed updates to the visible chat and saves the conversation in its own store.
+
+Selecting `remote/lab:example` moves step 3 to the workspace host.
+Changing the model leaves the workspace, tool permissions and history location in place.
+See [state locations](./migration#state-locations) before moving between applications.
+
 ## Owners
 
 | Directory | Responsibility |
@@ -40,6 +58,15 @@ Applications compose the shared packages.
 Imports between workspaces use the declared package entry points.
 The browser bundle uses `@comonad/harness/browser` and presentation types in `apps/vscode/src/shared`.
 See [Harness](./harness) for extension points and [development](/development) for the checks.
+
+### Where to start reading
+
+| Question | Entry points |
+| --- | --- |
+| Which services run in a turn? | `packages/harness/src/create-harness.ts`, `apps/vscode/src/app.ts` |
+| Who sets the permission ceiling? | `apps/cli/src/host/node.ts`, `packages/harness/src/contracts/access.ts` |
+| Who owns an update on screen? | `apps/vscode/src/ui/chat-panel.ts`, `apps/vscode/src/webview/chat.ts` |
+| Which endpoint supplies a menu? | `packages/model-host/src/model-host.ts`, `packages/comonad-model/src/runtime/catalog.ts` |
 
 ## Choose an interface
 

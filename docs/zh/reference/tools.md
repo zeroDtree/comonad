@@ -1,93 +1,137 @@
 # 工具
 
-每个工具都声明 **capability**、是否使用**网络**、是否需要**工作区**。注册表在模型看到它之前按这三项
-过滤。在 **Settings → Tools** 可以关掉某个工具，或调整它的顺序。
+在 **Comonad: Open Settings → Tools** 中可以启用、停用工具或调整工具顺序。
+切换模式后，Comonad 可以继续向模型发送同一组工具定义，方便服务端复用提示词缓存。
+每次执行前，系统都会检查当前回合的能力、网络权限、工作区、沙箱和审批策略。
+例如，Chat 模式可以发送工具定义，但不会执行工具。
+
+调用失败时，用 `/permissions` 查看下一回合的权限，用 `/audit <call_id>` 查看某次调用执行或被拒绝的原因。
+检查顺序见[安全](/zh/guide/safety)，终端额外限制见 [CLI 指南](/zh/guide/cli)。
 
 ## 目录
 
-| 分组 | 工具 |
+最后一列列出运行工具所需的能力。
+工作模式决定能力上限，宿主、当前生成方式和委派任务还可以进一步收紧权限。
+
+| 用途 | 工具名 | 所需能力 |
+| --- | --- | --- |
+| 查看工作区 | `list_dir`、`find_files`、`read_file`、`grep_files`、`git_diff` | `ro` |
+| 修改文件 | `write_file`、`edit_text` | `rw` |
+| 在 VS Code 中查看符号和诊断 | `find_symbols`、`get_diagnostics` | `ro` |
+| 在 VS Code 中按范围编辑 | `edit_ranges` | `rw` |
+| 启动 VS Code 任务 | `run_task` | `shell_rw` 和 `no-sandbox` |
+| 运行命令 | `run_shell_readonly`、`run_shell_test`、`run_shell` | 依次为 `shell_ro`、`shell_test`、`shell_rw` |
+| 管理后台命令 | `start_shell`、`stop_shell` / `shell_output` | `shell_rw` / `ro` |
+| 在 Plan 模式中读取计划 | `list_plans`、`read_plan` | `ro_plan` |
+| 在 Plan 模式中写入计划 | `write_plan`、`edit_plan` | `rw_plan` |
+| 更新待办或提问 | `todo_write`、`ask_user` | `ro` |
+| 加载技能或读取、追加记忆 | `skill`、`memory` | `ro` |
+| 计算 | `calculate`、`describe_numbers`、`percentile`、`convert_units` | `ro` |
+| 访问网页 | `fetch_url`、`web_search` | `ro`，并开启网络 |
+| 协调任务 | `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、`task_cancel`、`resume`、`message` | `ro`，还受角色限制 |
+| 调用 MCP 服务 | `server__tool` | 由服务器或单个工具的配置决定 |
+
+### 文件与搜索
+
+下表展示模型收到文件操作请求后可以使用的工具参数。
+
+| 需求 | 工具与参数示例 |
 | --- | --- |
-| 文件 | `list_dir`、`read_file`、`grep_files`、`write_file`、`edit_text` |
-| Shell | `run_shell_readonly`、`run_shell_test`、`run_shell`、`start_shell`、`shell_output`、`stop_shell` |
-| 计划 | `list_plans`、`read_plan`（`ro_plan`，仅 Plan 模式）、`write_plan`、`edit_plan`（`rw_plan`，仅 Plan 模式） |
-| 待办 | `todo_write` |
-| 数学 | `calculate`、`describe_numbers`、`percentile`、`convert_units` |
-| Web | `fetch_url`、`web_search` |
-| VS Code | `find_files`、`find_symbols`、`get_diagnostics`、`edit_ranges`、`git_diff`、`run_task` |
-| 编排 | `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、`task_cancel`、`resume`（仅编排器）、`message` |
-| Agent | `ask_user`、`skill`、`memory` |
-| MCP | 每个服务器暴露的 `server__tool` |
+| 按名称找测试文件 | `find_files` 传入 `{"glob":"**/*.test.ts","max":30}`。默认返回 200 个文件，最多 400 个 |
+| 搜索文件内容 | `grep_files` 传入 `{"pattern":"export +class","path":"src","max":50}`。正则表达式不区分大小写 |
+| 读取部分文本 | `read_file` 传入 `{"path":"src/main.ts","startLine":40,"lines":25}`。行号从 1 开始 |
+| 读取 PDF 指定页 | `read_file` 传入 `{"path":"manual.pdf","pages":"1-5"}`。在 **Settings → Plugins** 安装 **PDF documents** 可读取带页码的文本。扫描件需要有文本层 |
+| 读取图片 | `read_file` 传入 `{"path":"chart.png"}`。PNG、JPEG、WebP 和 GIF 会作为图像发送给模型，每张最多 4 MiB |
 
-`todo_write` 是替换当前 session 的列表，不是追加。聊天 footer 会显示全部条目，并提供
-**New list**，无需新建聊天即可开始新列表；重置在 reload 后仍然有效。一次调用最多只能有一个
-`in_progress` 项；模型也被要求在新任务开始时替换旧列表。
+搜索目录时会跳过 `node_modules`、`.git`、构建产物等忽略目录，以及 `.gitignore` 匹配的路径。
+`grep_files` 会列出跳过的二进制文件和超过 1,000,000 字节的文件。
+默认命中上限取自 `grepMaxHits`（1,000 条）。
+单次调用可用 `max` 调整到 1–5,000 条。
+如果看到 `[...truncated at N hits]`，可缩小目录范围或改用更精确的表达式。
 
-`ask_user` 在 Comonad 面板内渲染内嵌问答卡：选项以按钮（单选）或复选框（多选）展示，卡片下方
-始终提供文本框，用户可以直接输入答案代替选择，多选时也可以把输入的文字与勾选的选项一起提交。
-`@comonad` 参与者和没有面板 surface 的回合改用 VS Code 的 quick pick 或输入框。面板 surface 的提问在没有已连接面板时会保持等待（turn 阻塞），重新打开面板后
-重放卡片；除非关闭 `questionNotification`，否则会弹一条带 **Open Chat** 按钮的 VS Code 通知。
+### 聊天操作
 
-`read_file` 还可以读取 PNG、JPEG、WebP 和 GIF（单张最多 4 MiB），并作为图像内容交给模型。安装
-**PDF documents** 插件后，它可以把 PDF 读成带页码的文本；用 `pages`（如 `"1-5"`）选择页范围。未安装
-插件时返回安装提示，不会把字节当成 UTF-8 文本。`startLine` 与 `lines` 只读取文本文件的一段，不必装入其余内容。
+`todo_write` 会替换会话的整个待办列表，条目状态可以是 `pending`、`in_progress` 或 `completed`。
+同一时间最多有一项处于进行中。
+在聊天底部选择 **New list** 或传入空的 `items` 数组可以清空列表并保留聊天，重新加载后也不会恢复旧列表。
 
-`grep_files` 会跳过工作区忽略集合中的目录（`node_modules`、`.git`、构建产物）以及 `.gitignore`
-匹配的路径。二进制文件和大于 1 MB 的文件会被跳过，并在结果末尾注明。默认命中上限是 `grepMaxHits`
-（1000）；单次搜索可传 `max` 覆盖。截断结果以 `[...truncated at N hits]` 结束。
+`ask_user` 会在聊天内显示提问卡片，提供单选按钮、多选框和文本输入框。
+多选时可以同时提交勾选项和补充文字。
+聊天面板关闭时，面板里的问题会等待你重新打开并回答。
+`questionNotification` 控制带有 **Open Chat** 按钮的通知。
+`@comonad` 参与者使用 VS Code 的选择框或输入框。
 
 ## 编排工具
 
-只有根轮次能看到 `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、
-`task_cancel` 和 `resume`。
-子级白名单永远排除它们。
-`message` 由编排器和所有子级共享。
+只有根会话的编排器能使用七个任务管理工具。
+`message` 提供与子 Agent 协作的共享邮箱。
 
-`delegate` 与 `resume` 派发后台工作并立即返回。
-`task_wait` 是显式前台等待。
-`task_cancel` 丢弃选定的 run。
-聊天的 **Stop** 则是中断，保留转录并提供 **Resume**。
+| 目的 | 工具 | 参数示例 |
+| --- | --- | --- |
+| 创建或修订任务图 | `task_graph` | [完整示例](/zh/guide/orchestration#一个小任务图) |
+| 派发就绪任务 | `delegate` | `{"tasks":["explore"]}` |
+| 查看任务板 | `task_status` | `{}` |
+| 读取执行报告 | `task_report` | `{"task":"explore","offset":0,"limit":4000}` |
+| 等待验收 | `task_wait` | `{"tasks":["explore"],"until":"verified","timeoutMs":60000}` |
+| 取消任务 | `task_cancel` | `{"tasks":["explore"]}` |
+| 继续中断的任务 | `resume` | `{"tasks":["explore"]}` |
 
-协议、验收规则和 Plan 模式上限见[编排](/zh/guide/orchestration)。
-子级继承父策略并只能收紧，见[安全](/zh/guide/safety#编排器与子-agent)。
+`delegate` 和 `resume` 派发后立即返回。
+聊天区的 **Stop** 结束前台回合，后台任务继续运行。
+任务卡片上的 **Stop** 中断这项任务，之后可以恢复。
+`task_cancel` 则取消指定的执行。
+任务状态、验收和子 Agent 继承的限制见[编排](/zh/guide/orchestration)。
 
 ## Skills
 
-`skill` 列出、搜索并加载工作区与 home 目录中发现的 [skill](/zh/guide/skills)。它是同一目录的模型侧
-入口：用户用 `$name` 提及运行 skill，不经过这个工具。不带参数时列出模型可加载的全部 skill；`query`
-在 name 与 description 上做大小写不敏感的子串匹配（最多 20 条）；`name` 加载一个，接受 `source:name`
-或全局唯一的裸名。加载返回 `SKILL.md` 正文、skill 根路径、文件的 `sha256` 以及资源清单（相对路径与
-字节数），不返回内容——内容按需用 `read_file` 读取。未知、无效、被 `disable-model-invocation` 禁用
-或有歧义的名字会报错并列出候选，不做猜测；被禁用的会提示改用 `$name` 提及显式运行。每次加载写一条
-`kind: "skill"` 审计记录，含 id、source、scope、路径、hash 与 `via: "tool"`。skill 里的
-`allowed-tools` 只是兼容信息，不授予任何权限。见 [Skills](/zh/guide/skills)。
+`skill` 传入 `{}` 会列出模型可加载的技能。
+`{"query":"pdf"}` 在名称与描述中搜索不区分大小写的子串，最多返回 20 条。
+`{"name":"comonad:demo"}` 加载正文、根目录、SHA-256 和资源清单，清单包含相对路径和大小。
+资源内容由 `read_file` 按常规路径检查读取。
+
+省略来源时，名称必须唯一。
+技能不存在、格式错误、禁止模型调用或名称有歧义时，工具会说明原因。
+加载成功后会写入带有 `kind: "skill"` 和 `via: "tool"` 的审计记录。
+要主动使用技能，请从[技能选择器](/zh/guide/skills#运行一个-skill)选取。
+技能的 `allowed-tools` 字段不会授予权限。
 
 ## Shell 工具
 
-- `run_shell_readonly` 没有任何写权限，且需要 OS 沙箱；`run_shell` 遵循 Sandbox mode，在
-  `workspace-write` 下可在工作区内写入，在 No sandbox（`no-sandbox`）下可写任意位置；网络为 on 时该 shell 不受 OS 沙箱约束。
-- `run_shell_test` 保持工作区其余部分只读，只写会话的短私有 scratch 树，暴露为 `COMONAD_SCRATCH`（且
-  `TMPDIR`、`HOME`、`XDG_CACHE_HOME` 都指向其中）。并行测试因此不会共用构建或临时目录。它需要 OS 沙箱和允许写入的 Sandbox mode。
-- 沙箱内的嵌套 Comonad 通过 extension host 的 capability broker 继续调用 shell。broker 从外层
-  capability 派生 profile，拒绝更宽的请求（`BrokerCapabilityDenied`）；没有 broker 则返回
-  `NestedSandboxUnsupported`。
-- `start_shell` 启动长时间运行的命令；用 `shell_output` 读取，用 `stop_shell` 停止。
-- 前台调用可带 `timeout`（秒），限制在 1–300。
-- 有 OS 沙箱时，每个 shell 都在沙箱中运行。见[安全](/zh/guide/safety)。
+| 工具 | 可写范围 |
+| --- | --- |
+| `run_shell_readonly` | 不可写，需要操作系统沙箱 |
+| `run_shell_test` | 只能写私有临时目录，需要操作系统沙箱且沙箱模式允许写入 |
+| `run_shell`、`start_shell` | 遵循沙箱模式。`workspace-only` 和 `workspace-write` 都只允许写工作区。`no-sandbox` 下命令不受沙箱约束，要求开启网络 |
+| `run_task` | VS Code 在 Comonad 沙箱外启动任务，只有 `no-sandbox` 允许该工具 |
+
+测试时，`COMONAD_SCRATCH` 指向私有临时目录，`TMPDIR`、`HOME` 和 `XDG_CACHE_HOME` 都指向其中。
+可把构建产物和缓存放在这里。
+并行的子 Agent 各有独立的临时目录。
+嵌套运行的 Comonad 通过外层宿主的代理请求 shell 权限。
+请求超出外层权限时会返回 `BrokerCapabilityDenied`，缺少代理时会返回 `NestedSandboxUnsupported`。
+
+模型可为前台 shell 调用请求 1–300 秒的 `timeout`。
+没有指定时使用 `commandTimeout`，默认 60 秒。
+开启 `commandTimeoutOverride` 后始终使用配置值，配置值可超过 300 秒。
+详见[设置](/zh/reference/settings#策略与工作区)。
 
 ## 后台任务
 
-`start_shell` 任务没有超时。**Tasks** 视图列出它们，带输出预览和停止操作。停止回合不会停止后台任务。
+`start_shell` 没有超时限制。
+使用 `shell_output` 查看输出，用 `stop_shell` 或 VS Code 的 **Tasks** 视图停止进程。
+该视图还提供输出预览。
+停止前台回合会保留这些后台进程。
 
 ## MCP
 
-MCP 服务器在[设置文件](/zh/reference/settings#mcp)的 `mcpServers` 设置中配置。
-每个服务器可设置 `capability`、`writeTools`、`exclude` 和逐工具 `overrides`。
-工具以 `server__tool` 出现，并经过与内置工具相同的策略门控。
-见[扩展](/zh/guide/extend#mcp)。
+在[设置 → MCP](/zh/reference/settings#mcp)中配置 `mcpServers`。
+单个工具的覆盖值优先级最高，其次是指定哪些工具具有 `rw` 能力的 `writeTools`。
+其余工具使用服务器的 `capability`，默认是 `ro`。
+HTTP 工具默认需要网络权限。
+用 `exclude` 可以排除工具。
+传输方式和信任边界见[扩展](/zh/guide/extend#mcp)。
 
 ## 下一步
 
-- [编排](/zh/guide/orchestration)
-- [命令](/zh/reference/commands)
-- [设置](/zh/reference/settings)
-- [扩展](/zh/guide/extend)
+- [命令](/zh/reference/commands)列出可以手动执行的操作。
+- [检查点](/zh/guide/checkpoints)说明哪些文件变更可以撤销。

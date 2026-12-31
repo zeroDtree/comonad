@@ -9,7 +9,7 @@ import { test } from 'node:test';
 const repo = resolve(import.meta.dirname, '../..');
 const manifests = ['package.json', 'apps/vscode/package.json', 'apps/vscode-local/package.json',
 	'apps/cli/package.json', 'packaging/comonad-extension-pack/package.json'];
-const guides = ['README.md', 'apps/vscode/README.md', 'apps/cli/README.md', 'docs/index.md', 'docs/zh/index.md'];
+const guides = ['README.md', 'README.zh-CN.md', 'apps/vscode/README.md', 'apps/vscode/README.zh-CN.md', 'apps/cli/README.md', 'docs/index.md', 'docs/zh/index.md'];
 function fixture(t) {
 	const cwd = mkdtempSync(join(tmpdir(), 'comonad-release-'));
 	t.after(() => rmSync(cwd, { recursive: true, force: true }));

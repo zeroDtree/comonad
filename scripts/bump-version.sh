@@ -221,7 +221,9 @@ FILES=(
 	package.json
 	packaging/comonad-extension-pack/package.json
 	README.md
+	README.zh-CN.md
 	apps/vscode/README.md
+	apps/vscode/README.zh-CN.md
 	docs/index.md
 	docs/zh/index.md
 )

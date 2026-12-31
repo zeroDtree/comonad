@@ -1,7 +1,19 @@
-# Release notes — Unreleased
+# Implementation notes and release archive
 
-> **Internal archive.** Implementation-level notes for the next release. User documentation lives
-> in `docs/`; the summary is in `CHANGELOG.md`.
+Use the [changelog](../../CHANGELOG.md) for release boundaries.
+This file keeps engineering details from several iterations, including changes already shipped.
+The [internal index](./index.md) links each verification record to its original scope.
+
+## Recent editor changes
+
+- History menus can use a private summary index. Search reads matching workspaces on demand and stops obsolete searches. Recovery reopens the selected root before acting.
+- The macOS sandbox probe checks the system wrapper first. Live text dispatch uses the selected chat ID and batches later fragments after scheduling the first one.
+- Provider listings share in-flight work. Credential changes and endpoint edits invalidate affected data. Late replies cannot replace an updated selection.
+- Approval cards separate the current decision from remembering a rule for this chat. A matching rule can cover fewer calls than the current approval group.
+
+See [interaction checks](./ui-implementation.md), [timings](../guide/performance.md) and the [current approval guide](../guide/safety.md).
+
+## Shared runtime and earlier implementation notes
 
 - The workspace extension and CLI now use the same Harness. The CLI supports interactive chat, JSON Lines, the Agent Client Protocol and a model host over an SSH reverse tunnel. Editor and CLI session stores remain separate.
 - Math and PDF now build independently under `plugins/`. Existing plugin IDs, opt-outs and editor installation paths are preserved.

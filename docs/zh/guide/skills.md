@@ -1,192 +1,166 @@
-# Skills
+# 技能 {#skills}
 
-Skill 是一个带 `SKILL.md` 的文件夹：frontmatter 是元数据，正文是工作流说明，旁边可以放资源。Comonad
-原样读取 [Agent Skills](https://agentskills.io/specification) 格式，为 Claude、Codex、Copilot 写的
-skill 可以直接加载，不需要任何 Comonad 专属字段。
+一个技能把可重复使用的工作流程放在包含 `SKILL.md` 和可选资源的文件夹中。
+你可以在一条消息里主动选用技能，也可以让模型在任务符合描述时自行加载。
+Comonad 使用 [Agent Skills 格式](https://agentskills.io/specification)，无需添加专用字段。
 
-提示里只有 skill 的名字和描述。正文在消息带着 skill pill（从 `$` 补全选中的 `$name`）的那一轮注入，或在
-模型调用 `skill` 工具时返回，资源在任务需要时由 `read_file` 读取。发现和加载都不执行任何东西。
+## 试用一个技能
+
+1. 在受信任的工作区内创建 `.comonad/skills/demo/SKILL.md`，填入下面的内容。
+2. 发送 `/skills comonad:demo`，检查路径和元数据。这一步不会调用模型。
+3. 在新消息中输入 `$demo`，按 `Tab` 选中技能，再加上“说明如何运行这个项目的测试”。
+4. 发送前确认名称已显示为独立标签。发送后点击标签可以查看技能文件。
+
+```markdown
+---
+name: demo
+description: 解释仓库的测试流程，并引用定义该流程的文件。
+---
+
+阅读项目说明与测试配置。
+列出找到的测试命令，并给每条命令标明来源文件。
+指出文档中缺少的前置条件。
+```
+
+直接粘贴的 `$demo` 是普通文本。
+**Comonad Skills: Copy Skill Mention** 会复制带来源的名称。
+要实际引用技能，请使用输入框的补全列表。
 
 ## 技能位置
 
-skill 是下列根目录的直接子文件夹，文件夹名就是它的 `name`：
-
-| 来源 | 项目根 | 用户根 |
+| 来源 | 受信任的工作区 | 个人目录 |
 | --- | --- | --- |
 | `comonad` | `.comonad/skills/` | `~/.comonad/skills/` |
 | `claude` | `.claude/skills/` | `~/.claude/skills/` |
 | `codex` | `.agents/skills/` | `~/.agents/skills/` |
 | `copilot` | `.github/skills/` | `~/.copilot/skills/` |
 
-- 项目根属于当前工作区，只在受信任时读取；用户根始终读取。`comonad` 的两个根是 Comonad 自己的目录，
-  其余六个属于其他 harness，这里只读。
-- 只扫描当前工作区根，不向上找父目录，也不扫 monorepo 根。
-- `SKILL.md` 必须直接在 skill 文件夹内；嵌套更深的 skill 不会被发现。
-- 符号链接目录按 realpath 去重；遍历资源时不跟随 symlink。
-- 任一目录下的改动会在短暂去抖后生效，不需要 Reload Window。
+项目路径从打开的工作区根目录开始计算。
+Comonad 只检查表中每个目录的直接子目录，不会向上寻找父仓库，也不会递归搜索子项目。
+即使工作区不受信任，个人目录仍会被扫描。
+在远程工作区中，这些目录位于工作区宿主。
+
+**Skills** 视图按作用域和来源分组。
+点击技能可以打开文件，也可以用右键菜单定位目录。
+文件变化通常稍后就会生效。
+如需立即重新扫描，请用 **Comonad Skills: Refresh**。
+格式有问题的文件会列在 **Issues** 下。
 
 ## SKILL.md
 
-```markdown
----
-name: pdf-processing
-description: Extract text and tables from PDFs. Use when a task needs a PDF's contents.
----
+文件开头必须是由两行 `---` 包围的 YAML 元数据。
+下面的 Markdown 正文描述工作流程。
+YAML 支持多行文本和嵌套映射。
 
-# PDF processing
-
-1. Run `scripts/extract.py <file>` and read what it prints.
-2. Read `references/FORMS.md` when the PDF has form fields.
-```
-
-```
-.claude/skills/pdf-processing/
-  SKILL.md
-  references/FORMS.md
-  scripts/extract.py
-```
-
-| 字段 | 处理 |
+| 字段 | 含义 |
 | --- | --- |
-| `name` | 必填。1–64 个字符，匹配 `^[a-z0-9]+(-[a-z0-9]+)*$`，且等于文件夹名。否则记 issue，不加载 |
-| `description` | 必填，1–1024 个字符。在索引中折叠为一行并截断到 240 字符 |
-| `license`、`compatibility`、`metadata` | 解析并保留，不解释执行 |
-| `allowed-tools` | 仅作兼容信息，不产生任何授权。见[安全](#安全) |
-| `argument-hint` | skill 参数的提示文本，随元数据展示 |
-| `user-invocable` | 默认 `true`。`false` 时不出现在 `$` 补全与 `/skills`，没有 pick 能运行它；模型仍可加载 |
-| `disable-model-invocation` | 默认 `false`。`true` 时不出现在提示索引，`skill` 工具拒绝加载；用户的 pick 仍可运行 |
-| `context` | 不支持 `fork`；按 inline 运行，工具输出会说明这一点 |
-| 其他字段 | 保留在原始 frontmatter 中，忽略 |
+| `name` | 必填，1–64 个字符。用小写英文字母和数字，分组之间可用单个连字符。必须与目录同名，例如 `pdf-processing` |
+| `description` | 必填，1–1,024 个字符。说明何时使用该技能。索引预览会合并空白，最多显示 240 个字符 |
+| `license`、`compatibility`、`metadata` | 供读者和兼容客户端参考 |
+| `argument-hint` | 显示在元数据中的参数提示 |
+| `user-invocable` | 默认为 `true`。设为 `false` 后，技能不会出现在选择器和 `/skills` 列表中 |
+| `disable-model-invocation` | 默认为 `false`。设为 `true` 后，技能从模型索引中移除，工具也不能加载它 |
+| `allowed-tools` | 用于兼容其他客户端，不授予任何权限 |
+| `context` | 不支持 `fork`。技能会在当前会话内运行，工具会说明这一限制 |
 
-正文是 frontmatter 之后的 Markdown。规范建议少于 500 行或约 5k token；硬上限是 256 KB，超出记
-issue 并排除。frontmatter 按 YAML 解析，`description: >` 和嵌套 map 都能用；只有 `SKILL.md`
-使用这个解析器。
+无法识别的字段会保留在原始元数据中，不参与执行。
+整个文件连同元数据最多为 256 KiB。
+建议把主要步骤写得简短，将详细说明、脚本和素材放在同一目录中。
+下例中只有 `SKILL.md` 是必需的。
 
-`references/`、`scripts/`、`assets/` 是约定，其他相对路径同样可用。加载 skill 只返回清单（相对路径
-加字节数），不返回文件内容；遍历深度 ≤2、最多 200 项，跳过 `SKILL.md`、`.git`、`node_modules` 和
-隐藏文件。
+```text
+.comonad/skills/demo/
+  SKILL.md
+  references/notes.md
+  scripts/check.py
+```
 
 ## 三级加载
 
-1. **发现。** 扫描所有生效的根，读取每个 `SKILL.md`（frontmatter 与正文）并计算 `sha256`。其他文件
-   不读，也不执行任何东西。
-2. **元数据索引。** 系统提示的 Skills 块每个 skill 一行。行是 `name — description`；同名存在于多个
-   来源时带来源，写作 `source:name — description`：
+1. **发现。** Comonad 读取每份 `SKILL.md`，校验格式并计算 SHA-256。多个链接指向同一目录时按真实路径去重。
+2. **索引。** 系统提示词只列出允许模型调用的技能名称与简短描述。超过 4,000 个字符时，改为名称列表和搜索提示。没有符合条件的技能时会省略索引。
+3. **加载。** 用户选中技能时，正文会加入当前回合。模型用 `skill` 工具加载时还会得到根目录、哈希和资源清单。实际资源内容要通过 `read_file` 读取。
 
-   ```text
-   - pdf-processing — Extract text and tables from PDFs. Use when a task needs a PDF's contents.
-   - claude:figures — Render charts from CSV files.
-   - comonad:figures — Render a chart from a workspace table.
-   ```
-
-   该块的预算是 4,000 字符。放不下时降级为纯名字，并在最后一行提示用 `skill({query})` 搜索；描述不会
-   被截成半行。没有有效 skill 时整块省略。进入提示的只有名字和描述，正文永远不进。
-3. **加载。** `skill({ "name": "claude:pdf-processing" })` 返回正文、skill 的根路径、`sha256` 和
-   资源清单。模型只在任务需要时用 `read_file` 读某个资源，照常经过路径守卫和沙箱。用户选中的 `$name`
-   pill 不经工具拿到同一份正文，见[运行一个 skill](#运行一个-skill)。
+资源清单会列出最多 200 个文件的相对路径与大小，从技能根目录最多向下查找两层目录。
+扫描会跳过 `SKILL.md`、隐藏文件和目录、`node_modules` 以及符号链接。
+发现和加载技能都不会执行脚本。
 
 ## 身份与覆盖
 
-- 规范 id 是 `source:name`，例如 `claude:pdf-processing`。
-- 同一 source 内，workspace 的 skill 覆盖同名的 user skill。
-- 不同 source 可以同名：两者并存，索引中带来源以区分。
-- 裸名只在全局唯一时可用；有歧义时 `skill` 工具列出候选、不自动选，裸名 pill 只有在恰好一个候选是
-  user-invocable 时才加载。
-- 校验失败的 skill 不会出现在列表或加载中，但会作为 issue 报告，而不是静默跳过。
+完整 ID 的格式为 `source:name`。
+受信任工作区中的技能会覆盖个人目录中同 ID 的技能。
+不同来源允许同名，例如 `claude:demo` 和 `comonad:demo`。
+使用完整 ID 可以明确选择来源。
 
-设置里的 `skills` 只门控提示索引；`$` 补全的 pick 和 `skill` 工具不依赖它。要彻底关闭，在 `cordis.yml`
-中关掉 `tools-skill` 或 `catalog` 行。
+模型工具使用不带来源的名称时，必须只有一个匹配项。
+用户选择的名称若有多个匹配项，则必须恰好只有一个允许用户调用。
+否则，消息会保留原文并提示你选择来源。
 
 ## 运行一个 skill
 
-用户通过 `$` 补全选中 skill 来运行它：pick 把 **pill**（胶囊）写进消息——`$name`，名字出现在多个
-来源时是 `$source:name`——只有 pill 才会加载 skill。手输或粘贴的 `$name` 是纯文本：不加载正文、
-不产生任何提示，也不会点名触发 skill。模型仍可在任务明显命中某个 skill 的 description 时自行用
-`skill` 工具加载——这与 `$name` 文本无关。
+在输入框中键入 `$` 或 `＄`，按 `Enter` 或 `Tab` 选中技能。
+将鼠标移到候选项上可查看描述。
+用 `Enter` 补全名称后，再按一次 `Enter` 发送。
+按退格或删除键会移除整个标签。
 
-| 规则 | 行为 |
+一条消息里的技能标签和 `@` 引用合计最多 20 个。
+Comonad 按选择顺序加载，每个不同的技能只加载一次。
+每次加载都会在当前回合增加一个 `<skill>` 内容块，随后是统一的使用说明和 `## Task` 下的消息原文。
+下一个回合要继续主动使用该技能，请再次选择。
+自定义命令中的 `$ARGUMENTS` 等参数仍按普通文本处理。
+
+| 需求 | 方法 |
 | --- | --- |
-| 多个 pill | 一条消息可以带任意多个 skill pill，全部加载 |
-| 作用域 | pill 只在当轮生效；下一轮要消息再次带上该 pill 才会再加载 |
-| 注入 | 消息原文原样保留，skill 的 `SKILL.md` 正文以 `<skill>` 片段随该轮注入，其后是固定指导声明和覆盖消息的 `## Task` 标题 |
-| 纯文本 | 只有 pick 产生的 pill 会加载 skill。手输或粘贴的 `$name` 是普通文本 |
-| 门控 | `user-invocable: false` 不出现在 `$` 补全，也不能被选中。`disable-model-invocation: true` 仍可由 pick 运行，而 `skill` 工具仍拒绝 |
+| 查看你能选用的技能 | 发送 `/skills` |
+| 查看单个技能文件的位置和信息，暂不加载正文 | 发送 `/skills comonad:demo` |
+| 主动使用技能说明 | 选中 `$demo`，在旁边写下任务再发送 |
+| 让模型搜索技能 | `skill` 工具传入 `{}` 可列出技能，传入 `{"query":"test"}` 可按不区分大小写的子串搜索，最多返回 20 条 |
+| 让模型加载一个技能 | 工具可传入 `{"name":"comonad:demo"}`，或不重复的短名称 |
 
-输入区里敲 `$` 会弹出 skill 补全，与 `@` 引用选择器、`/` 命令选择器并列。列表显示 skill 的完整名字，
-不截断，悬停一行可以看到它的描述。选中补全会把提及写成 **pill**（胶囊），和 `@` 引用的 pill 是同一
-种，写在你输入的位置：`$name`；名字出现在多个来源时是 `$source:name`。Enter 或 Tab 把高亮行补成
-pill；手输全名后按 Enter 会把提及补成 pill（再按 Enter 发送）。全角 `＄` 同样打开补全。
-
-pill 是文本中的一个整体：Backspace 或 Delete 一次删掉整个 pill，光标不会落进它里面。
-skill pill 和 `@` 引用 pill 可以在同一条消息里混用；每条消息最多 20 个，skill 与引用共用这个上限。
-消息发送后，提及渲染成同样的 pill；点击 skill pill 会打开该 skill 的 `SKILL.md`。
-
-裸名存在于多个来源时，只有恰好一个候选是 user-invocable 才会加载；否则保留原文并提示候选——按 id
-选中，如 `$claude:demo`。
-
-纯文本从不按 `$name` 解析，所以自定义命令的 `$ARGUMENTS` 占位符保持自己的含义。每个加载了 skill 的
-pick 写一条 `kind: "skill"` 审计记录，`via: "mention"`。
-
-`/skills` 只浏览：列出可被你选中的 skill（含来源与作用域），`/skills <name>` 显示单个 skill 的元数据
-与文件路径，不启动回合。skill 只通过 pick 产生的 pill 运行。
-
-`skill` 工具是模型侧：
-
-| 参数 | 结果 |
-| --- | --- |
-| `{ "name": "comonad:pdf-processing" }` | 加载一个 skill。裸名只在唯一时解析；有歧义则返回候选 |
-| `{ "query": "pdf" }` | 在 name 和 description 上做大小写不敏感的子串搜索，最多 20 条 |
-| `{}` | 列出模型可加载的全部 skill |
-
-未知、无效、被 `disable-model-invocation` 禁用或有歧义的名字是各自不同的错误，并列出可用或候选
-skill，不做猜测。
+`skills` [设置](/zh/reference/settings#skills)控制系统提示词中的技能索引。
+关闭索引后仍可主动提及技能或通过工具加载。
+停用 `skill` 工具会移除模型的工具加载入口和索引。
+命令、角色和 Agent 也依赖 `catalog` 服务，停用该插件会影响其他功能。
 
 ## 安全
 
-- **信任。** 项目 skill 只在受信任的工作区加载；用户根是你自己的文件。
-- **指导，不是权限。** skill 正文按工作流指导注入，并附固定声明；它不改变系统约束、能力、审批策略或
-  沙箱。要求你绕过它们的 skill 一律不要遵从。
-- **`allowed-tools` 永远不是授权。** 它只作为兼容信息展示；一轮能运行什么仍由 work mode、capability、
-  用户规则和审批决定。
-- **发现不执行。** 读 `SKILL.md` 不会启动任何脚本。脚本只能走普通 shell 工具，因此要经过 capability、
-  审批和沙箱。shell 在工作区（或配置的 `workingDirectory`）中运行，用户级脚本需要绝对路径。
-- **资源不越出 skill。** 清单遍历跳过 symlink 与隐藏目录，真正的读取走与其他文件相同的路径守卫。
-- **输入有界。** `SKILL.md` 上限 256 KB，YAML alias 受限，超大或恶意文件会被拒绝而不是解析。
-- **审计。** 每次加载写一条 `kind: "skill"` 记录，含 id、source、scope、路径、hash 和触发方式
-  （工具加载是 `tool`，用户 pick 是 `mention`），工具结果也会带上 hash。见[决策轨迹](/zh/guide/audit)。
+技能提供的说明仍受系统约束、工作区信任、工作模式、审批和沙箱规则限制。
+选用技能之前请先阅读内容，尤其留意它要求执行的命令和网络请求。
+加载技能时，其文本和路径可能会发送给所选模型。
+请勿在技能文件中保存密钥。
 
-已知限制：`workspace-read` 沙箱模式下，`read_file` 不能读工作区之外，因此 `~/.claude/skills/...`
-这类用户级 skill 的资源会被拒绝。把 skill 复制进 `.comonad/skills`，或切换沙箱模式。见
-[安全](/zh/guide/safety#_6-沙箱模式)。
+运行脚本需要另行获得命令执行权限。
+Shell 命令从配置的工作目录开始执行。
+访问范围允许时，个人目录中的脚本需要用绝对路径定位。
+在 `workspace-read` 和 `workspace-only` 下，`read_file` 无法访问工作区外的个人技能资源。
+如有需要，可将审阅过的项目资源放在受信任的项目目录中。
+
+每次成功加载都会写入 `kind: "skill"` 的审计记录，包含 ID、来源、作用域、路径、哈希，以及 `via: "mention"` 或 `via: "tool"`。
+可在 Comonad 存储目录的 `audit/<day>.jsonl` 查看。
+详见[决策轨迹](/zh/guide/audit)。
 
 ## 验证
 
-1. 在 `.claude/skills/demo/SKILL.md` 写 `description: >` 和 `references/notes.md`，Reload Window。
-2. `/skills` 列出 `claude:demo`；`/skills demo` 显示元数据与路径；输入 `$demo` 按 Enter 补成
-   `$demo` pill，在旁边写 `summarize the notes` 发送，注入正文并运行回合。
-3. 手输 `$demo` 或粘贴含 `$skill` 的文本：原文照发——不提示、不注入。
-4. Comonad 存储下的审计日志（`audit/<day>.jsonl`）出现 `kind: "skill"` 记录，含 id、路径、hash 与
-   `via: "mention"`。
-5. 再加 `.comonad/skills/demo`：两者并存，`$` 补全写成 `$claude:demo` / `$comonad:demo`，裸名
-   `$demo` pill 会被判为歧义并提示候选。
-6. `name` 与目录名不一致的 `SKILL.md` 成为 issue：不出现在提示与列表中，工具会报告。
-7. 未受信任的工作区：项目根隐藏，只剩用户级 skill。
-8. `disable-model-invocation: true`：提示索引不列出，`skill` 工具拒绝，pick `$demo` 仍可运行。
-9. 关掉 `tools-skill` 行：工具消失；关掉 `catalog` 行：索引、工具与 `$` 补全一起消失。
+| 现象 | 检查方法 |
+| --- | --- |
+| Skills 视图中没有技能 | 确认工作区受信任，并核对 `<root>/<name>/SKILL.md` 目录结构。缺少文件的目录会被直接跳过 |
+| 文件出现在 Issues 中 | 检查 YAML、文件大小、名称与目录名是否一致以及是否有描述。YAML 别名过多也会被拒绝 |
+| 补全列表缺少一个技能 | 检查 `user-invocable`，确认有没有同 ID 的项目技能覆盖它 |
+| 可以选用技能，模型工具却拒绝加载 | 检查 `disable-model-invocation`。设为 `true` 且允许用户调用时，只能由用户主动选择 |
+| 正文已加载，资源却无法读取 | 检查资源清单上限和沙箱的读取范围 |
+| 发送的名称仍是普通文本 | 发送前从补全列表选中技能。仅粘贴文本不会生成技能标签，也不会产生提及审计记录 |
 
 ## 当前限制
 
-- 不做 Marketplace、安装、Import/Export 或双向同步；不做 Agent Plugin 包、MCP Skills 或 VS Code
-  `chatSkills` 贡献点。
-- `context: fork` 不映射到子代理；这类 skill 按 inline 运行并给出提示。
-- 不做 skill 组合 DAG 或工作流文件：skill 可以建议任务，编排仍归 `task_graph`。
-- 搜索是子串匹配；不做 embedding、BM25，也不做自动评测。
-- 不做内容寻址快照与单独的活动面板；身份是 `id + path + sha256 + audit`。
-- 不做 `comonad.yaml`，Settings 里也没有来源开关：四个根固定。
+四种来源的目录约定固定。
+Comonad 不通过应用市场安装、同步或导出技能。
+Agent Plugin 包、MCP 技能和 VS Code `chatSkills` 贡献点也不在加载范围内。
+搜索采用子串匹配，身份按路径、ID 和哈希记录，没有内容快照或独立的活动面板。
+需要让多个 Agent 分工时，请看[编排](/zh/guide/orchestration)。
 
 ## 下一步
 
-- [命令](/zh/reference/commands) —— `/skills` 与其他 slash 命令
-- [工具](/zh/reference/tools) —— 目录中的 `skill` 工具
-- [扩展](/zh/guide/extend) —— skill 与规则、子 Agent、命令的位置
-- [安全](/zh/guide/safety) —— 加载后的 skill 仍然不能做什么
+- [命令](/zh/reference/commands)介绍自定义斜杠命令。
+- [工具](/zh/reference/tools#skills)列出工具参数。
+- [扩展](/zh/guide/extend)介绍插件、钩子和角色。
+- [安全](/zh/guide/safety)说明工具如何获得授权。

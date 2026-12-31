@@ -5,9 +5,28 @@ Start with the [architecture map](/architecture/overview).
 Keep editor APIs in the applications, domain services in `packages/harness` and independently installed packages in `plugins/`.
 Use public exports with `workspace:*` dependencies.
 
+## Get a local build running
+
+Use Node.js 24 and pnpm 11.9.0 in the repository root.
+The workspace extension requires VS Code 1.137 or newer.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node apps/cli/dist/comonad.cjs --version
+node apps/cli/dist/comonad.cjs --help
+```
+
+Open the repository root in VS Code and press F5 with **Comonad + Local Model Host** selected.
+The **Build extensions** task runs `pnpm build:editor` before launching both extensions.
+In the development window, run **Comonad: Open Chat** and **Comonad: Open Settings**.
+Select the **Comonad workspace extension** launch configuration to exercise operation without the local extension.
+For manual provider tests, put `COMONAD_HOME` in an empty private directory outside the checkout before starting the application.
+This redirects user configuration, while VS Code still controls extension storage and SecretStorage.
+Use fixtures for automated tests to avoid relying on personal credentials.
+
 ## Build and test
 
-Use Node.js 24 and pnpm 11.9.0 at the repository root.
 Use a local filesystem and a desktop session for VS Code.
 In a headless Linux environment, prefix commands that launch VS Code with `xvfb-run -a`.
 Linux shell integration tests require Bubblewrap and permission to create namespaces.
@@ -15,13 +34,13 @@ Run `bwrap --unshare-net --ro-bind / / -- /usr/bin/true` in the test environment
 If it fails, the suite reports skipped sandbox integrations and still tests command refusal.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm build
 pnpm check-types
 pnpm lint
 pnpm check-artifacts
 pnpm check-boundaries
 node scripts/sync-vsix-version.mjs --check
+diff -q README.md apps/vscode/README.md
+diff -q README.zh-CN.md apps/vscode/README.zh-CN.md
 pnpm test
 pnpm --filter comonad test:pair
 ```
@@ -30,13 +49,44 @@ pnpm --filter comonad test:pair
 The editor suite runs inside a real extension host.
 The paired suite also requires the local model extension and an RPC handshake.
 Set `COMONAD_VSCODE_EXECUTABLE` to the absolute path of a compatible local executable to reuse it.
-Press F5 in VS Code to build both extensions and launch a development host.
-Select **Comonad workspace extension** to debug the workspace side alone.
+Use the actual desktop executable, for example `/Applications/Visual Studio Code.app/Contents/MacOS/Code` on macOS.
+The extension test launcher looks for a cached VS Code 1.148.0 if no override is set.
 The **Both extensions** test task builds its own dependencies and checks the local RPC handshake.
 
-For a shorter loop after building the dependencies, run `pnpm --filter @comonad/harness test` or `pnpm --filter @comonad/cli test`.
+### Choose a focused check
+
+Run `pnpm build:deps` before focused checks.
+Use the full suite before merging changes across application boundaries.
+
+| Change | Command |
+| --- | --- |
+| Session ownership, history, policy, tools | `pnpm --filter @comonad/harness test` |
+| Provider catalogs and wire protocols | `pnpm --filter @comonad/model test` |
+| Model RPC and streaming | `pnpm --filter @comonad/protocol --filter @comonad/model-host test` |
+| CLI, JSON Lines, ACP | `pnpm --filter @comonad/cli test` |
+| Editor host with a simulated webview | `(cd apps/vscode && node ../../scripts/test-node.mjs node-tests)` |
+| Local model host | `pnpm --filter comonad-local test` |
+
+For latency regressions test repeated work as well as the first interaction.
+`session-history.test.ts` checks reads on restart, `chat-target.test.ts` checks streaming and `settings-layers.test.ts` covers concurrent edits and probes.
+See the [performance guide](/guide/performance) for interpreting those results.
+
 Use `pnpm watch:esbuild` for editor assets and plugin bundles.
 Run `pnpm build:deps` again after editing a shared library.
+
+### Nested sandbox checks
+
+The two nested editor tests are opt-in.
+On a supported host with an available sandbox, run the **Nested sandbox checks** task or use the command below.
+The broker starts the nested process in a scratch copy with a separate profile.
+Keep the source checkout outside the writable scratch tree.
+
+```sh
+COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad test:broker
+```
+
+If the launcher reports `UnixSocketPathTooLong`, choose a short, dedicated physical directory for `COMONAD_SCRATCH`.
+When a test shell has no network, point `COMONAD_VSCODE_EXECUTABLE` to an existing installation.
 
 ### Optional browser checks
 
@@ -81,6 +131,11 @@ pnpm test:installed-cli
 pnpm test:installed-vsix
 ```
 
+On Linux, `(cd dist/release && sha256sum --check SHA256SUMS)` is the equivalent checksum command.
+The installed CLI check installs the tarball and runtime dependencies in a temporary project.
+The installed VSIX check verifies the loaded JavaScript against the archives, exercises a local streaming provider and restarts the editor using an isolated profile.
+This detects a stale extension even when two builds share a version number.
+
 On POSIX, the terminal tests need Python 3.
 For the real SSH loopback test, install OpenSSH and `asyncssh==2.26.0` in a Python 3.12 virtual environment.
 Activate it or set `COMONAD_SSH_PYTHON` to its interpreter and run `pnpm test:installed-cli --ssh`.
@@ -90,6 +145,12 @@ Add `--baseline DIR` to `pnpm test:installed-vsix` to check each single-extensio
 `bash scripts/reinstall.sh --build-only` and `pnpm package:extension-pack` write individual VSIX files at the repository root.
 Without `--build-only`, the reinstall script also installs both extensions in your editor.
 `pnpm package:cli` writes the npm tarball under `dist/`.
+
+To use the verified pair locally, install both implementation VSIX files from `dist/release/`.
+When replacing a build with the same version, add `--force` to each `code --install-extension` command.
+Save drafts, finish active turns and run **Developer: Reload Window**.
+Keep the previous archives outside `dist/release/` before rebuilding.
+See [migration and recovery](/architecture/migration) for state backups and rollback.
 
 ## Prepare a version
 
@@ -106,9 +167,15 @@ Use Node.js 22 in `docs/` with its separate npm lockfile.
 ```sh
 npm ci
 npm run dev
+```
+
+Stop the development server or use another terminal in `docs/` for the production check.
+
+```sh
 npm run build
+npm run preview
 ```
 
 English is the site root and `zh/` contains the Chinese pages.
 `internal/` holds local verification records and is excluded from the site.
-Keep the two extension README copies identical.
+Keep `README.md` and `README.zh-CN.md` in the repository root identical to their counterparts in `apps/vscode/`.

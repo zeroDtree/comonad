@@ -1,8 +1,16 @@
 # Checkpoints and review
 
-Comonad journals each file the agent writes, one entry per write, in a shadow store outside your
-project. Your own `.git` is never touched. Nothing is snapshotted on every turn: a turn that writes no
-file costs nothing, and the review only looks at the files the journal names.
+After Comonad edits a file, choose **Review** above the composer or press `Cmd+Alt+D` on macOS or `Ctrl+Alt+D` elsewhere.
+Review the changes in context before deciding which to keep.
+
+- **Keep** accepts the selected change as the new baseline for future review.
+- **Undo** restores the earlier content for that change.
+- **Review** opens the pending files and their diffs without accepting anything.
+
+Tracked file tools write to disk as they run.
+The journal stores the before and after versions outside the project, one entry per write.
+It leaves your Git index and commits alone.
+Use Git separately to check shell edits and to stage or commit your work.
 
 ```mermaid
 flowchart LR
@@ -11,106 +19,89 @@ flowchart LR
   Pending --> Keep["Keep<br/>stage in shadow"]
   Pending --> Undo["Undo<br/>restore content"]
   Pending --> Review["Review tab<br/>listing + diff"]
-  Prompt["Edit prompt · Regenerate"] --> Restore["Restore files too"]
+  Prompt["Edit prompt · Regenerate"] --> Restore["Restore tracked files"]
   Restore --> Journal
 ```
 
 ## Pending changes
 
-| Surface | Action |
+| Where to review | What you can do |
 | --- | --- |
-| Pending list above the composer | **Keep** or **Undo** every pending file; click a row to open **File Review** |
-| **File Review** tab | Edit the real file; **Undo** / **Keep** under every block |
-| **Review Changes** tab | File list, diff, and **Keep** / **Undo** per block, file, or everything |
+| List above the composer | Expand it to see paths and `+N −M` counts. Select a file for **File Review**, or apply **Keep** or **Undo** to the entire visible list. |
+| **Review Changes** tab | Compare a file with three lines of context around each change. Act on a block, the selected file or all files. Click a line number to open the real file. |
+| **File Review** tab | Edit the actual document alongside green additions and red deletions. Use the controls under each block. |
 
-The list shows each file with `+N −M` counts. **Keep** and **Undo** show how many files
-they affect. If the header says a file needs review, expand the list. **Unsaved** means the
-editor has pending changes. **External edit** means the file changed outside the agent.
-Once everything is reviewed, the list stays on screen as a **reviewed** list, newest decision first.
-A new pending change switches it back to the pending files.
+All three views read the same journal.
+A block kept in one disappears from the others.
+Closing a tab leaves pending decisions intact.
+When the last pending change is resolved, the composer shows a **reviewed** list, newest decision first.
+The next tracked write switches it back to pending changes.
 
-Files under the workspace's `.comonad` folder — plans and Comonad's own bookkeeping — are left out
-of the pending list, the Review tab and Keep All / Undo All by default. They stay pending in
-the journal, so the **Hide .comonad files from review** switch in Settings → UI → Review brings them
-back. `Comonad: Review Changed File` still opens one explicitly, and a custom `planDirectory` outside
-`.comonad` is not hidden.
+### Review one file
 
-- **Keep** accepts a file or hunk.
-- **Undo** restores the content from before the agent wrote it.
-- **Review** opens the **Review Changes** tab: a file list with `+N −M` counts, the selected file's
-  diff with three lines of context, and **Keep** / **Undo** on every block. The top bar acts
-  on every file; the file header acts on the selected one. Click a line number to open the real file
-  in the review's editor group at that line.
+Select a pending path or run **Comonad: Review Changed File**.
+The tab uses the real VS Code document, including save, undo, redo and the close prompt.
+**Open in Editor** opens another view of that same document in the group.
+**Next Change** (`F8`) advances manually.
+Turn off **Auto Jump** if you want to stay on the same change after **Keep** or **Undo**.
 
-The Review tab is derived from the journal, not from a second copy of the changes: closing and
-reopening it shows the same pending state, and a block kept in the **File Review** tab disappears
-from this tab immediately. It reviews saved content. A file with unsaved text disables its block and
-file actions until you save. A file changed outside the agent keeps the **Changed outside** badge but
-stays reviewable block by block: a block may include adjacent outside lines, block Undo is refused
-when the editor buffer is behind the disk, and **Undo File** still asks before restoring it. **Keep
-All** refuses while any pending file is unsaved, and **Keep** accepts the file as it is on disk,
-including an outside edit.
+### Protect other edits
 
-The **File Review** tab (`Comonad: Review Changed File`, or clicking a pending file) is the
-single-file counterpart and a full file tab: it is backed by the real `TextDocument`, so editing,
-undo/redo, save, the dirty dot and the close prompt are VS Code's own. Inserted lines are green;
-deleted lines are restored in place as real red rows that wrap and scroll like the rest of the file,
-with an **Undo** / **Keep** bar under each block. The deleted text is complete — VS Code's decoration
-API cannot draw inline text that spans or wraps lines, which is why this tab exists. It speaks the
-same journal as the other surfaces, so a decision made here shows up everywhere. After **Keep** or
-**Undo**, the tab moves to the next change by default; **Next Change** (also `F8`) jumps there on
-demand, and the **Auto Jump** toggle turns the automatic move off — it starts on.
+| Warning | Before you proceed |
+| --- | --- |
+| **Unsaved** | Save the editor buffer first. Block and file actions are disabled, and **Keep All** refuses if any pending file is unsaved. |
+| **External edit** or **Changed outside** | Inspect the diff carefully. A saved edit you made yourself can appear next to an agent edit in the same block. |
+| Multiple files changed outside the agent | Select **Choose per file** to pick what to overwrite, or cancel. **Restore all** discards those additional changes. |
 
-Editing is editing and saving is saving: a save whose bytes differ from the agent's last write marks
-the file **Changed outside** (exactly as saving it in a normal editor would). Per-block actions keep
-working on that diff; **Keep File** accepts the file as it now is and **Undo File** restores the
-baseline after asking. Unsaved text disables the review actions everywhere, and file actions, until you save.
-**Open in Editor** opens the same document in VS Code's editor as another tab in the same group,
-leaving the review tab in place; edits made in either view stay in sync.
+**Keep File** accepts the current saved file, including external edits.
+**Undo File** asks before restoring an externally changed file.
+You can still review individual blocks, but Comonad refuses a block undo if the editor's buffer is behind the disk.
 
-A subagent's file-tool writes are journaled under the **parent chat**, not under a session of their
-own. They appear in the same pending list, the same diff and the same restore points as the main
-agent's writes. Parallel write tasks are allowed: each tracked write passes through one per-path
-lock, so two children writing different files proceed together while writes to the same file are
-serialised. A child's test shell gets its own scratch subtree, so parallel builds do not share a
-journal or a build directory.
+### Find hidden or delegated writes
+
+Files under the workspace's `.comonad` directory, including plans, are hidden by default from the pending list, the Review tab and bulk actions.
+They stay in the journal.
+Turn off **Settings → UI → Review → Hide .comonad files from review**, or open a file with **Comonad: Review Changed File**.
+A custom `planDirectory` outside `.comonad` stays visible.
+
+A child agent's tracked edits appear in the **parent chat** with the same restore points.
+Comonad serializes tracked writes to the same path.
+Different paths can be written in parallel, and each child's test shell gets a separate scratch directory.
 
 ## Restoring a turn
 
-Editing a prompt with the pencil and resending it offers **Restore files too** when the agent wrote
-files at or after that turn. **Regenerate** asks the same question about the last turn. Both use the
-same restore points and the same dirty-editor and outside-change checks as undo.
+| Action | What happens to files |
+| --- | --- |
+| Edit a prompt and resend | If there is a restore point, choose **Restore tracked files too (excludes shell changes)** to revert tracked writes from that prompt onward. |
+| Regenerate the latest reply | **Regenerate** keeps the workspace as it is. **Regenerate and restore files** restores tracked content first. |
+| Delete messages | Files stay on disk. Pending writes remain available for review. |
+| Fork a chat | The new chat has its own checkpoint identity. Both chats use the same working files. |
+| Summarize | The original messages and restore points remain in place. |
 
-Deleting messages is not a restore: files written by a deleted turn stay in the pending list, where
-**Undo** can still restore them. A restore point whose turn was deleted is gone; an earlier turn's
-restore point still covers the later writes.
-
-Because the fork and restore points are turn boundaries, a forked chat can never hold a tool call
-without the result that answers it.
+Restore checks unsaved documents and outside edits just as undo does.
+Deleting a turn removes its own restore point.
+A surviving earlier restore point still covers tracked writes made afterward.
 
 ## Limits
 
-- **Changes made by shell commands (`run_shell`) are not tracked.** Review those with git. A shell
-  can change any file, and the journal only knows what the agent's own write tools wrote.
-  `run_shell_test` is the exception in the other direction: it can write only its scratch directory,
-  so it never changes a project file to begin with.
-- Shadow stores from the earlier snapshot design are removed when the journal is mounted. Their
-  sessions keep their transcripts, but cannot be restored to an earlier file state.
+- Changes made by shell commands such as `run_shell` do not enter this journal.
+  Check Git status and diffs for those changes.
+  `run_shell_test` confines writes to scratch.
+- `checkpoints` is on by default.
+  Turning it off stops new entries.
+  Disabling the checkpoints plugin also removes the service, review commands and keybinding.
+- When upgrading from the older snapshot design, mounting the journal removes obsolete shadow stores.
+  Those chats retain their transcripts but lose access to historical file states.
+  Read [Migration and recovery](/architecture/migration) before upgrading.
 
 ## Commands
 
 | Command | Purpose |
 | --- | --- |
-| **Comonad: Review Changes** | Open the Review tab: keep/undo a block, a file, or everything |
-| **Comonad: Review Changed File** | Open one pending file as an editable tab, deletions in place and a bar under every block |
-| `Cmd+Alt+D` / `Ctrl+Alt+D` | The same review |
-| `/review [focus]` | Ask the agent to review pending changes read-only |
-
-The `checkpoints` setting journals every file-tool write.
-The journal is also a row of the shipped plugin tree.
-Turning the setting off stops new journal entries.
-Turning the plugin row off removes the service, the review commands and the keybinding together;
-writes then simply write, with no undo story.
+| **Comonad: Review Changes** (`Cmd+Alt+D` / `Ctrl+Alt+D`) | Open the list and diff |
+| **Comonad: Review Changed File** | Open one file in the editable review tab |
+| **Comonad: Keep All Changes** or **Comonad: Undo All Changes** | Decide all visible pending files |
+| `/review [focus]` | Ask the agent to inspect pending changes in read-only mode |
 
 ## Next
 

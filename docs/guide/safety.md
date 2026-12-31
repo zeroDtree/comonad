@@ -1,7 +1,23 @@
 # Safety
 
-Seven layers decide whether a tool call runs, in order. The first layer to stop a call ends it; a
-call that reaches the end runs inside the configured sandbox.
+Run `/status` to check the current chat's mode, network access and sandbox before approving a tool.
+Open **Comonad: Open Settings → Session → Policies** to change one chat.
+Use **Compare values** to see which settings it inherits.
+
+| I want to… | Start with |
+| --- | --- |
+| Discuss code without running tools | **Chat** mode |
+| Inspect only the current workspace | **Read** mode and **Workspace read** on a host with OS isolation |
+| Review edits before they run | **Edit** mode, **Manual** approval and **Ask** responses. Check existing allow rules. |
+| Describe a change in a plan file | **Plan** mode with a writable sandbox and permission to write the plan |
+| Understand why a call was blocked | [Inspect the decision trace](/guide/audit) before changing the policy |
+
+Work mode bounds the tools available.
+Approval decides which eligible calls can proceed.
+The sandbox bounds their access to files.
+A later step cannot reinstate a capability denied earlier.
+
+## How Comonad decides
 
 ```mermaid
 flowchart TB
@@ -33,19 +49,20 @@ flowchart TB
 | Tool approval policy | `approval` | `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept`, `universal_reject` |
 | Dangerous commands | `dangerousCommands` | `ask`, `allow`, `llm_review` |
 | Approval response policy | `approvalResponse` | `ask`, `never` |
-| Sandbox mode | `sandboxMode` | `workspace-read`, `read-only`, `workspace-write`, `no-sandbox` |
+| Sandbox mode | `sandboxMode` | `workspace-read`, `read-only`, `workspace-only`, `workspace-write`, `no-sandbox` |
 
-Change these keys in Comonad's **Settings** panel, or in `~/.comonad/settings.json` and
-`<workspace>/.comonad/settings.json`. The Settings panel and `/status` show `network` as on or off;
-the JSON file stores `true` or `false`.
+**User** settings live in `~/.comonad/settings.json`.
+A trusted project's `.comonad/settings.json` can override them.
+Session overrides apply to the selected chat.
+The CLI adds its own [permission ceiling](/guide/cli), including for resumed sessions.
 
 ## 1. Work mode
 
-The mode decides which capabilities exist at all.
+Choose the smallest set of capabilities that covers the task.
 
 | Mode | Capabilities |
 | --- | --- |
-| Chat (`chat`) | No tools; plain conversation |
+| Chat (`chat`) | Conversation without tools |
 | Read (`ro`) | Read files, read-only shell |
 | Edit (`sw`) | + change files, + test shell (workspace read-only, scratch writable) |
 | Execute (`aw`) | + full shell |
@@ -65,29 +82,33 @@ shown by the picker. Existing chat overrides stay in place.
 
 ## 2. Network access policy
 
-`on` lets tools that declare a network need run, and lets commands reach the network inside the
-sandbox. `off` refuses both. Loopback stays available inside the OS sandbox, so local test servers
-and IPC clients still work.
+With `network: false`, Comonad blocks tools that declare a network requirement and restricts network access for sandboxed commands.
+The sandbox retains loopback for local tests and IPC.
+Turn network access on only when the task requires it.
+
+This switch does not make a chat offline.
+Model requests still reach the selected providers.
+VS Code's `run_task` uses the editor's own process outside the OS sandbox.
+Review [hooks, MCP and plugins](/architecture/security) separately.
 
 ## 3. User rules
 
-Rules are patterns in `permissions.allow`, `ask` and `deny`:
+In **Settings → Policies → User rules**, enter one rule per line.
+A tool name alone matches every call to that tool.
+A pattern in parentheses limits the match to a target such as a command, path or URL.
+For example, these entries belong in **different** lists.
 
-```text
-run_shell(npm run test:*)
-read_file(./.env)
-fetch_url(domain:example.com)
-```
+| List | Example | Effect |
+| --- | --- | --- |
+| `deny` | `read_file(**/.env)` | Reject reads of files named `.env` |
+| `ask` | `run_shell(npm run test:*)` | Confirm the matching command and variants |
+| `allow` | `fetch_url(domain:example.com)` | Allow this tool for the domain and its subdomains if network access is already permitted |
 
-Edit them in **Comonad: Open Settings → Policies → User rules**, one rule per line. The lists are
-checked in this order:
-
-1. **deny** — the call is rejected;
-2. **ask** — the call is confirmed;
-3. **allow** — the call runs.
-
-A rule that matches decides the call; the tool approval policy is consulted only when none of the
-three lists matched. This means an allow rule runs even under `universal_reject`.
+Rules are checked in the order `deny` → `ask` → `allow`.
+The first matching list decides the call.
+A matching `allow` bypasses the tool approval policy, even `universal_reject`.
+It still has to pass the capability, network, sandbox and host checks.
+Review the whole command before remembering a prefix rule, since later commands can include additional arguments.
 
 ## 4. Tool approval policy
 
@@ -99,21 +120,15 @@ three lists matched. This means an allow rule runs even under `universal_reject`
 | `universal_accept` | everything | dangerous commands | – |
 | `universal_reject` | – | – | every call |
 
-The whitelist and blacklist are fixed capability sets; use the user rules to name individual tools
-or arguments.
-
-A dangerous command raises a confirmation the approval policy would otherwise answer itself. The
-**Dangerous commands** setting decides what happens to that confirmation: `ask` (default) shows it,
-`allow` runs it, and `llm_review` sends the command to a separate one-shot LLM first. The reviewer is
-only an accelerator: it can allow the command, but when it declines or cannot answer, the normal
-approval request still reaches you. It never overrides a hard denial, a user `ask` rule or the
-sandbox, and a subagent never inherits it — its dangerous commands stay `ask` and are denied.
+This table applies only to calls with no matching rule.
+The whitelist and blacklist contain fixed capability sets.
+For `blacklist_reject` and `universal_accept`, [dangerous command settings](#dangerous-commands) can change how the confirmation is handled.
+A rejected capability stays rejected.
 
 ## 5. Approval response policy
 
-- `ask` sends each confirmation to a responder — the chat panel, the chat participant, or the
-  fallback dialog. A responder answers only requests for its own chat. If no responder answers, the
-  request is denied; it never falls open.
+- `ask` sends a confirmation to the chat panel, chat participant or fallback dialog.
+  Each responder handles its own chat. An unanswered request is denied.
 - `never` denies every confirmation without showing it.
 
 When an approval pauses the turn, review each numbered call and its arguments. **Allow once**
@@ -131,157 +146,142 @@ Tasks view or with `stop_shell`.
 
 ## 6. Sandbox mode
 
-The sandbox mode is the file range every approved call runs under. The executor resolves it per
-call. File tools enforce it directly. Confined modes, and any call that narrows writes, confines
-reads, or turns network off, use the OS sandbox (`sandbox-exec` on macOS, `bwrap` on Linux).
+File tools check paths directly.
+For restricted shell calls, Comonad uses `sandbox-exec` on macOS and `bwrap` on Linux.
+The following limits are subject to OS permissions, denied paths and any narrower restrictions on the tool.
 
 | Mode | Name | Reads | Writes |
 | --- | --- | --- | --- |
-| `workspace-read` | Workspace read | workspace + system runtime | none |
-| `read-only` | Read only | anywhere | none |
-| `workspace-write` | Workspace write | anywhere | workspace only |
-| `no-sandbox` | No sandbox | anywhere | anywhere |
+| `workspace-read` | Workspace read | Workspace and system runtime | None |
+| `read-only` | Read only | Anywhere | None |
+| `workspace-only` | Workspace only | Workspace and system runtime | Workspace |
+| `workspace-write` | Workspace write | Anywhere | Workspace |
+| `no-sandbox` | No sandbox | Anywhere | Anywhere |
 
-A call can narrow the mode but never widen it: the read-only shell writes nothing, the test shell
-writes only its scratch tree, and `run_task` runs the editor's own process, so it is available only
-under No sandbox (`no-sandbox`).
+**Workspace write** allows reads outside the workspace.
+Choose **Workspace only** for an edit that also needs a workspace read boundary.
+A read-only shell cannot write even in a writable mode.
+A test shell requires a writable mode and can write only to its scratch tree.
 
-**No sandbox** means a writable shell with network **on** runs unconfined: it is not wrapped in
-`sandbox-exec`/`bwrap`, and the child environment does not set `COMONAD_SANDBOX_ACTIVE`. File tools
-still apply `denyReadPaths` and the `.git` write guard. The read-only shell, the test shell, and
-`git_diff` still enter the OS sandbox, because those calls promise a narrower write range. With
-network **off**, a writable shell is refused: an unconfined process cannot enforce that limit.
+With **No sandbox** and network on, an ordinary writable shell runs without a sandbox wrapper.
+The child environment omits `COMONAD_SANDBOX_ACTIVE`.
+With network off, Comonad refuses this shell because it cannot impose that limit.
+Read-only and test shells and `git_diff` still require OS isolation.
+VS Code's `run_task` is a separate unsandboxed tool and requires **No sandbox**.
 
 ### No OS sandbox
 
-On Windows, or a host without `sandbox-exec`/`bwrap`, the four sandbox modes stay visible, but only
-No sandbox (`no-sandbox`) can be selected. The other modes need an OS sandbox to confine
-file tools and shells, so a saved `workspace-write` or `read-only` value is treated as No sandbox
-on that host. A writable shell can then run only when the network access policy is **on**; with
-network **off** it is refused, because the network limit could not be enforced. The read-only
-shell and the test shell always need an OS sandbox, because their promises cannot be kept without
-one. The chat footer and `/status` say when the host has no OS sandbox. (`No sandbox` is a mode;
-`no OS sandbox` means the host has no `sandbox-exec`/`bwrap`.)
+Use `/status` or the chat footer to check the workspace host.
+On Windows or a host with no supported wrapper, VS Code uses **No sandbox** even if the file specifies a confined mode.
+Only **No sandbox** can be selected.
+The editor still applies file-tool path checks, but a writable shell with network on can run with your user permissions.
+Read-only and test shells are unavailable.
+
+The CLI keeps its file restrictions and disables shell tools and Git inspection without usable isolation.
+A missing sandbox does not broaden a CLI grant.
+See [Security and trust](/architecture/security).
 
 ### Workspace boundary details
 
-- A workspace-write shell and the test shell share the session scratch: `TMPDIR` points at
-  `<scratch>/tmp`. The test shell additionally redirects `TMP`, `TEMP`, `HOME`, `XDG_CACHE_HOME` and
-  `PYTHONPYCACHEPREFIX` into its short private tree, exposed as `$COMONAD_SCRATCH`; the rest of the
-  workspace stays read-only. Linux keeps bwrap's private `/tmp` for both cases; no temporary directory
-  is written into the workspace.
-
-- A nested Comonad cannot apply a second seatbelt. It asks the extension host's capability broker;
-  the broker can only narrow the outer capability, and a request wider than the outer sandbox is
-  refused with `BrokerCapabilityDenied`.
-- `.env` files are denied to reading and writing; `.git` is never writable by file tools.
-- Symlinks are resolved before the containment check.
-- Shells, hooks and MCP servers inherit only basic system paths, user, locale and temporary
-  directory settings. This applies even without a sandbox. Put additional literal variables under
-  the individual command hook or MCP server's `env` field. They are visible to that process.
-  Keep secrets out of project files. A trusted in-process plugin can access the host environment.
+- A workspace-write shell and the test shell use `<scratch>/tmp` for `TMPDIR`.
+  The test shell redirects `TMP`, `TEMP`, `HOME`, `XDG_CACHE_HOME` and `PYTHONPYCACHEPREFIX` into its private tree under `$COMONAD_SCRATCH`.
+  Linux also provides a private `/tmp` through Bubblewrap.
+- On macOS, a nested Comonad asks the host's capability broker for a narrower sandbox.
+  A request wider than the outer sandbox fails with `BrokerCapabilityDenied`.
+- File tools resolve symlinks before checking containment, reject denied paths and protect `.git` from writes.
+  `denyReadPaths` defaults to `.env` and `**/.env`.
+  Unconfined commands can bypass these file-tool checks.
+- Shells, hooks and MCP servers inherit a limited environment of system paths, user, locale and temporary directory settings, even without isolation.
+  A command hook or MCP server can add literal values in its own `env`.
+  Keep secrets out of project files.
+  Trusted in-process plugins can access the host environment.
 
 ## Orchestrator and subagents
 
-The root turn is the **Orchestrator**: it records the task graph, delegates ready nodes and delivers
-the integrated result. The fourteen built-in roles are leaf workers. A child never receives
-`task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`, `task_cancel`, `resume` or the
-old `agent` tool, and `spawnAgent` refuses a spawn from a child.
+The main chat records the task graph, delegates work and combines the results.
+Workers cannot delegate further or manage the parent's graph.
+The effective policy of a child can only narrow the parent's permissions.
 
-A subagent runs the same seven layers with its **own effective policy**, built when the delegation
-starts. It can only narrow the parent:
-
-| Policy | What the child gets |
+| Policy | Child limit |
 | --- | --- |
-| Capabilities | parent effective capabilities ∩ the role's capabilities ∩ the task's capability filter ∩ the hard cap (`ro`, `ro_plan`, `shell_ro`, `rw`, `shell_test`) |
-| Network | parent switch AND the role's default; a task may turn it off, never on |
-| User rules | all ancestor rules; `deny` > `ask` > `allow` |
-| Tool approval | the parent's approval policy |
-| Dangerous commands | fixed `ask`, so the fixed response below denies them |
-| Approval response | fixed `never` |
-| Sandbox | the stricter of the parent sandbox and the delegation's ceiling |
+| Capabilities | Intersection of parent, role and task permissions, limited to `ro`, `ro_plan`, `shell_ro`, `rw` and `shell_test` |
+| Network | Requires parent and role permission. A task can disable network access. |
+| User rules | Inherited restrictions apply in order `deny` → `ask` → `allow` |
+| Tool approval | Inherited from the parent |
+| Dangerous commands | Fixed at `ask` |
+| Approval response | Fixed at `never`, so requests for confirmation are denied |
+| Sandbox | Most restrictive combination of parent and delegation limits |
 
-Consequences:
+### Why a delegated edit can fail
 
-- A parent in `ro` refuses every child write.
-- A parent in Plan mode delegates read-only research only. `task_graph`, `delegate` and `resume`
-  refuse a new or revised task whose effective capabilities include `rw` or whose acceptance needs a
-  `command`; accepted nodes are history and stay. Record or revise the implementation plan with
-  `write_plan` or `edit_plan` and build it in a write-capable mode. Build archives the research task
-  graph, so the build turn starts with a fresh one and the plan file as its handoff.
-- A parent with network off keeps it off for the child; a researcher task that needs network fails
-  before it starts.
-- An ancestor `deny` beats any child `allow`; an ancestor `ask` is denied by the child's fixed
-  `never` response without a card.
-- A write delegation needs a parent policy that runs writes without asking (`universal_accept`,
-  `blacklist_reject`, or an allow rule). Under `manual`/`whitelist_accept`, write the change in the
-  main thread where the user can approve it.
-- `files` grants only tracked file tools; `test` grants `run_shell_test`. A role's default grant comes
-  from the role table. Plan reads use `ro_plan`; `write_plan` and `edit_plan` are never granted to a
-  child.
-- A child's file writes are journaled under the **parent chat**, so they appear in its review and
-  Git Changes.
+A child cannot ask you for write approval.
+A write needs a matching `allow` rule or an approval policy that already permits it, such as `universal_accept`.
+Without a matching rule, `blacklist_reject` rejects `rw` and both `manual` and `whitelist_accept` ask.
+Keep edits that require confirmation in the parent chat.
+
+The grant `files` covers tracked file tools and `test` grants `run_shell_test`.
+Children can read plans with `ro_plan` but cannot call `write_plan` or `edit_plan`.
+A parent in **Read** mode prevents child writes.
+A parent in **Plan** can delegate read-only research.
+It refuses new or revised tasks that need `rw` or command acceptance.
+**Build plan** archives the research graph and starts implementation with the plan file and a fresh graph.
 
 ### Acceptance and parallel work
 
-A write task must carry at least one `review` or `command` acceptance criterion.
-The runtime derives a pinned built-in `reviewer` or `tester` for those criteria.
-A project role file cannot weaken that check.
-The model cannot mark a task accepted.
+A write task needs at least one `review` or `command` acceptance criterion.
+Comonad selects the built-in `reviewer` or `tester` for these checks.
+A project role file cannot replace that verifier, and the model cannot mark its own work accepted.
 
-Tracked writes to the same absolute path are serialised.
-Different files may proceed together.
-Mailbox messages are untrusted data, never instructions.
+The [parent chat's journal](/guide/checkpoints) covers tracked writes from child tasks.
+Writes to the same path are serialized.
+Tasks can write different files in parallel.
+Treat mailbox messages as untrusted input.
 
-The chat **Stop** button stops only the running turn.
-Delegated work keeps running until it settles or the user stops that task.
-A user **Stop** on a task interrupts it; `task_cancel` discards it.
-
-See [Orchestration](/guide/orchestration) for the role table, verification protocol and limits.
+**Stop** in chat interrupts the current turn.
+Delegated work continues unless you stop the task in the task graph.
+A stopped task can be resumed, while `task_cancel` discards it.
+See [Orchestration](/guide/orchestration) for role defaults, verification and limits.
 
 ## Command timeout
 
 Foreground shell calls take an optional model-chosen `timeout` in seconds, clamped to 1–300.
-`commandTimeout` is the fallback, and **Always use the command timeout**
+`commandTimeout` defaults to 60 seconds, and **Always use the command timeout**
 (`commandTimeoutOverride`) replaces the model's choice with that fixed value. `start_shell`
 tasks have no timeout.
 
 ## Dangerous commands
 
-Commands shaped like `sudo`, `curl | sh`, `git push --force` and similar still surface a
-confirmation when the approval policy would otherwise run them (`universal_accept`, or
-`blacklist_reject` for a non-blacklisted capability). `manual` asks every call anyway.
-`whitelist_accept` runs a dangerous call when its capability is whitelisted — the OS-enforced
-read-only range is what the whitelist trusts; use a `deny` or `ask` rule to stop a specific shape. A
-user `allow` rule is consent. `rm` is the exception the agent may answer for itself: deleting its own
-work never asks, recursively or otherwise.
+Comonad recognizes patterns such as `sudo` and forced Git pushes.
+Under `universal_accept` or for a non-blacklisted capability under `blacklist_reject`, `dangerousCommands` determines the next step.
 
-`dangerousCommands` decides how that confirmation is answered:
+| Value | Effect |
+| --- | --- |
+| `ask` (default) | Request approval |
+| `allow` | Proceed without that confirmation |
+| `llm_review` | A separate model can approve the command. If it declines, times out, fails or returns malformed output, request approval. |
 
-- `ask` — show it (the default);
-- `allow` — run the command without asking;
-- `llm_review` — ask a separate, one-shot LLM. It sees the command, the workspace, the mode, the
-  sandbox and why the gate flagged it — never the conversation — and answers
-  `{"allow": true|false, "reason": "…"}`. An allow runs the command; a decline, a timeout, a
-  malformed answer or a model error falls back to the user. With `approvalResponse: never` that
-  fallback is a denial, not a prompt. The command and a few policy facts are sent to the review
-  model, which `modelRoutes.dangerReview` selects (the chat's own model when unset).
+The reviewer receives the command, working directory, mode, sandbox and reason for the warning.
+The conversation is omitted.
+`modelRoutes.dangerReview` selects the reviewer and defaults to the chat model.
+With `approvalResponse: never`, a request for approval ends in denial.
 
-The setting only reaches the danger check: `manual`, `whitelist_accept` and `universal_reject` keep
-their behaviour, and `blacklist_reject` still rejects a blacklisted capability before the danger
-check runs.
+Existing user rules take precedence.
+`manual`, `whitelist_accept` and `universal_reject` keep their normal behavior.
+In particular, the whitelist automatically permits whitelisted capabilities even when the command matches a dangerous pattern.
+Use a targeted `deny` or `ask` rule if you want to stop a particular command.
 
-A target is the session's own when it is a file the session wrote, lies under a directory the
-session created (the whole subtree), or lies under a tree only the session can write — the session
-scratch. A `*`/`?` glob needs only an owned directory as its fixed prefix. Everything the scanner
-cannot place under an owned root still prompts.
+A deletion of the session's own work can avoid the extra deletion warning.
+Ownership includes tracked files the session created, subtrees it created and the private scratch tree.
+A glob needs a fixed prefix under an owned directory.
+Ordinary approvals and sandbox checks still apply.
 
 ## Presets
 
-The layers can be combined into presets: **Ask**, **Auto**, **Read only** and **Unrestricted**.
-A preset is a shortcut, not a layer: the five fields stay independently configurable, and Plan mode
-is not a preset. Presets live in the mode and approval controls.
-`allowFullAccess: false` hides the Unrestricted preset.
+Run **Comonad: Select Preset** to change five defaults at once.
+All presets set `approvalResponse` to `ask`.
+The picker shows the affected files and preserves existing chat overrides.
+Select **Plan** separately as a work mode.
+`allowFullAccess: false` hides **Unrestricted**.
 
 | Preset | Work mode | Tool approval | Network | Sandbox mode |
 | --- | --- | --- | --- | --- |
@@ -290,11 +290,11 @@ is not a preset. Presets live in the mode and approval controls.
 | Read only | `ro` | `whitelist_accept` | off | `read-only` |
 | Unrestricted | `aw` | `universal_accept` | on | `no-sandbox` |
 
-`Unrestricted` uses the No sandbox mode (`no-sandbox`).
+**Unrestricted** permits an unconfined writable shell and network access. Review the effective settings before you use it.
 
 ## Decision trace
 
-Every call that reaches the pipeline leaves a decision trace: one node per layer actually reached,
+Comonad attempts to record each policy decision, with one node per layer reached,
 plus a terminal event when the call is denied or enters dispatch. `/audit <call_id>` reconstructs
 the path from the terminal back to the root, with the policy revision and snapshot. See
 [Decision trace](/guide/audit).
@@ -308,4 +308,4 @@ follow the configured approval policy and OS sandbox.
 
 - [Checkpoints and review](/guide/checkpoints) — what happens to files the agent writes
 - [Settings](/reference/settings) — every safety-related setting
-- [Architecture](/development) — the policy gate and event seams
+- [Architecture](/architecture/overview) — where runtime checks happen

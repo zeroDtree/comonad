@@ -56,6 +56,7 @@ jobs:
           pnpm check-boundaries
           node scripts/sync-vsix-version.mjs --check
           diff -q README.md apps/vscode/README.md
+          diff -q README.zh-CN.md apps/vscode/README.zh-CN.md
 
       - name: Test workspaces and the single extension
         run: xvfb-run -a pnpm test

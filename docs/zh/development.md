@@ -5,9 +5,28 @@
 编辑器 API 留在应用层，领域服务放在 `packages/harness`，可独立安装的插件放在 `plugins/`。
 跨包依赖使用 `workspace:*` 并通过公开入口导入。
 
-## 构建与测试
+## 首次运行
 
 在仓库根目录使用 Node.js 24 和 pnpm 11.9.0。
+工作区扩展要求 VS Code 1.137 或更新版本。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm build
+node apps/cli/dist/comonad.cjs --version
+node apps/cli/dist/comonad.cjs --help
+```
+
+在 VS Code 打开仓库根目录，选择 **Comonad + Local Model Host**，按 F5。
+**Build extensions** 任务先运行 `pnpm build:editor`，再启动两个扩展。
+在开发窗口依次执行 **Comonad: Open Chat** 和 **Comonad: Open Settings**。
+如需单独调试工作区一侧，可选择 **Comonad workspace extension** 启动配置。
+手动测试服务商前，请将 `COMONAD_HOME` 指向检出目录之外的空私有目录，再启动应用。
+这会重定向用户配置，扩展存储和 SecretStorage 仍由 VS Code 管理。
+自动测试使用内置测试数据，避免依赖个人凭据。
+
+## 构建与测试
+
 VS Code 测试需要本地文件系统和桌面会话。
 无显示环境的 Linux 可在启动 VS Code 的命令前加 `xvfb-run -a`。
 Linux 的 Shell 集成测试需要 Bubblewrap 和创建命名空间的权限。
@@ -15,13 +34,13 @@ Linux 的 Shell 集成测试需要 Bubblewrap 和创建命名空间的权限。
 若命令失败，测试会列出跳过的沙箱集成用例，并继续验证命令被拒绝的路径。
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm build
 pnpm check-types
 pnpm lint
 pnpm check-artifacts
 pnpm check-boundaries
 node scripts/sync-vsix-version.mjs --check
+diff -q README.md apps/vscode/README.md
+diff -q README.zh-CN.md apps/vscode/README.zh-CN.md
 pnpm test
 pnpm --filter comonad test:pair
 ```
@@ -30,13 +49,44 @@ pnpm --filter comonad test:pair
 编辑器测试在真实扩展宿主中运行。
 双扩展模式还会检查本机模型扩展是否存在、激活并完成 RPC 握手。
 将 `COMONAD_VSCODE_EXECUTABLE` 设为本机兼容版本的可执行文件绝对路径，即可复用现有安装。
-在 VS Code 里按 F5 会先构建双扩展，再启动扩展开发宿主。
-若只需调试工作区端，可选择 **Comonad workspace extension**。
+此处要使用桌面程序的可执行文件，例如 macOS 上的 `/Applications/Visual Studio Code.app/Contents/MacOS/Code`。
+未指定路径时，扩展测试启动器会查找缓存的 VS Code 1.148.0。
 **Both extensions** 测试任务会自行构建依赖并检查本机端的 RPC 握手。
 
-依赖构建好后，可单独运行 `pnpm --filter @comonad/harness test` 或 `pnpm --filter @comonad/cli test`。
+### 按改动范围选择检查
+
+单独检查某个包之前先运行 `pnpm build:deps`。
+跨应用的改动在合并前还要运行全量测试。
+
+| 改动 | 命令 |
+| --- | --- |
+| 会话所有权、历史索引、策略、工具 | `pnpm --filter @comonad/harness test` |
+| 服务商目录、通信协议 | `pnpm --filter @comonad/model test` |
+| 模型 RPC 与流式传输 | `pnpm --filter @comonad/protocol --filter @comonad/model-host test` |
+| CLI、JSON Lines、ACP | `pnpm --filter @comonad/cli test` |
+| 模拟 Webview 消息测试编辑器宿主 | `(cd apps/vscode && node ../../scripts/test-node.mjs node-tests)` |
+| 本机模型宿主 | `pnpm --filter comonad-local test` |
+
+检查延迟回归时，首次交互和重复操作都要测。
+`session-history.test.ts` 检查重启后的读取，`chat-target.test.ts` 验证流式消息，`settings-layers.test.ts` 覆盖并发编辑与探测。
+如何理解测量结果，见[性能指南](/zh/guide/performance)。
+
 编辑器资源和插件可以通过 `pnpm watch:esbuild` 监听变更。
 修改共享库后请重新运行 `pnpm build:deps`。
+
+### 嵌套沙箱测试
+
+两项嵌套编辑器测试需要单独启用。
+宿主支持且沙箱可用时，可运行 **Nested sandbox checks** 任务或使用下方命令。
+Broker 在临时副本中启动嵌套进程，使用独立配置目录。
+请将源仓库放在可写临时目录树之外。
+
+```sh
+COMONAD_RUN_NESTED_E2E=1 pnpm --filter comonad test:broker
+```
+
+若启动器报 `UnixSocketPathTooLong`，请将 `COMONAD_SCRATCH` 设为路径较短的专用物理目录。
+测试 Shell 无网络时，请通过 `COMONAD_VSCODE_EXECUTABLE` 指定已安装的编辑器。
 
 ### 可选的浏览器检查
 
@@ -78,6 +128,11 @@ pnpm test:installed-cli
 pnpm test:installed-vsix
 ```
 
+Linux 上可使用等价的校验命令 `(cd dist/release && sha256sum --check SHA256SUMS)`。
+CLI 安装测试将压缩包和运行依赖装入临时项目。
+VSIX 安装测试比对实际加载的 JavaScript 和安装包，连接本地模拟流式服务，再用隔离配置重启编辑器。
+即使两次构建版本号相同，也能发现加载了旧扩展。
+
 POSIX 的终端测试依赖 Python 3。
 真实 SSH 回环测试还需要 OpenSSH 和装有 `asyncssh==2.26.0` 的 Python 3.12 虚拟环境。
 激活该环境，或将 `COMONAD_SSH_PYTHON` 指向其中的解释器，再运行 `pnpm test:installed-cli --ssh`。
@@ -87,6 +142,12 @@ POSIX 的终端测试依赖 Python 3。
 `bash scripts/reinstall.sh --build-only` 和 `pnpm package:extension-pack` 将单独的 VSIX 放在仓库根目录。
 省略 `--build-only` 时，重装脚本还会将两个扩展安装到编辑器。
 `pnpm package:cli` 将 npm 安装包放在 `dist/`。
+
+要在本机使用已验证的构建，请从 `dist/release/` 安装两个实际扩展的 VSIX。
+覆盖同版本构建时，给每条 `code --install-extension` 命令加上 `--force`。
+保存未发送的草稿，等待运行中的回合结束，再执行 **Developer: Reload Window**。
+重新构建前，将上一版安装包保存在 `dist/release/` 之外。
+数据备份和回退见[迁移与恢复](/zh/architecture/migration)。
 
 ## 准备版本
 
@@ -103,9 +164,15 @@ POSIX 的终端测试依赖 Python 3。
 ```sh
 npm ci
 npm run dev
+```
+
+停止开发服务器，或在 `docs/` 下打开另一个终端，检查生产构建。
+
+```sh
 npm run build
+npm run preview
 ```
 
 英文页面位于站点根目录，中文页面位于 `zh/`。
 `internal/` 下的本地验证记录不会随站点发布。
-根目录和工作区扩展的 README 应保持一致。
+根目录的 `README.md`、`README.zh-CN.md` 应分别与 `apps/vscode/` 中的对应文件保持一致。

@@ -1,6 +1,21 @@
 # 安全
 
-七层机制按顺序决定一次工具调用是否运行。第一个阻止调用的层即结束流程；走到最后的调用在配置的沙箱中执行。
+批准工具调用前，先运行 `/status`，核对当前聊天的工作模式、网络访问权限和沙箱。
+只想修改当前聊天时，打开 **Comonad: Open Settings → Session → Policies**。
+用 **Compare values** 查看它继承了哪些设置。
+
+| 目标 | 建议起点 |
+| --- | --- |
+| 只讨论代码，不运行工具 | 选 **Chat** 模式 |
+| 只查看当前工作区 | 在支持操作系统隔离的宿主上，选 **Read** 模式和 **Workspace read** 沙箱 |
+| 每次修改前先确认 | 选 **Edit** 模式、**Manual** 审批和 **Ask** 响应，同时检查已有的放行规则 |
+| 先把方案写入计划文件 | 选 **Plan** 模式、可写沙箱，并允许写入计划文件 |
+| 弄清某个调用为什么被拦截 | 修改策略前先查[决策轨迹](/zh/guide/audit) |
+
+工作模式限定可用工具，审批决定符合条件的调用能否继续，沙箱限定文件访问范围。
+前面已经拒绝的能力，后续步骤无法恢复。
+
+## 如何判断一次调用能否执行
 
 ```mermaid
 flowchart TB
@@ -24,29 +39,30 @@ flowchart TB
   Response -->|放行| Sandbox
 ```
 
-| 层 | 设置 | 取值 |
+| 检查项 | 设置 | 可选值 |
 | --- | --- | --- |
-| Work mode | `mode` | `chat`、`ro`、`sw`、`aw`、`plan` |
-| Network access policy | `network` | `true`、`false` |
-| User rules | `permissions` | `deny`、`ask`、`allow` 三个列表 |
-| Tool approval policy | `approval` | `manual`、`whitelist_accept`、`blacklist_reject`、`universal_accept`、`universal_reject` |
+| 工作模式 | `mode` | `chat`、`ro`、`sw`、`aw`、`plan` |
+| 网络访问 | `network` | `true`、`false` |
+| 用户规则 | `permissions` | `deny`、`ask`、`allow` 三个列表 |
+| 工具审批 | `approval` | `manual`、`whitelist_accept`、`blacklist_reject`、`universal_accept`、`universal_reject` |
 | 危险命令 | `dangerousCommands` | `ask`、`allow`、`llm_review` |
-| Approval response policy | `approvalResponse` | `ask`、`never` |
-| Sandbox mode | `sandboxMode` | `workspace-read`、`read-only`、`workspace-write`、`no-sandbox` |
+| 审批响应 | `approvalResponse` | `ask`、`never` |
+| 沙箱 | `sandboxMode` | `workspace-read`、`read-only`、`workspace-only`、`workspace-write`、`no-sandbox` |
 
-在 Comonad 的 **Settings** 面板改这些键，或改 `~/.comonad/settings.json` 与
-`<workspace>/.comonad/settings.json`。Settings 面板和 `/status` 把 `network` 显示为 on 或 off；
-JSON 文件里存的是 `true` 或 `false`。
+**User** 设置保存在 `~/.comonad/settings.json` 中。
+受信任项目的 `.comonad/settings.json` 可以覆盖这些设置。
+**Session** 覆盖项只对选中的聊天生效。
+CLI 还会施加自己的[权限上限](/zh/guide/cli)，恢复会话时也会执行检查。
 
 ## 1. 工作模式
 
-模式决定哪些能力存在。
+工作模式决定 Agent 可以使用哪些能力。
 
 | 模式 | 能力 |
 | --- | --- |
-| Chat（`chat`） | 没有工具；纯对话 |
+| Chat（`chat`） | 没有工具，纯对话 |
 | Read（`ro`） | 读文件、只读 shell |
-| Edit（`sw`） | + 修改文件，+ 测试 shell（工作区只读、仅 scratch 可写） |
+| Edit（`sw`） | + 修改文件，+ 测试 shell（工作区只读、仅临时目录可写） |
 | Execute（`aw`） | + 完整 shell |
 | Plan（`plan`） | 读文件、只读 shell，读写计划文件 |
 
@@ -62,27 +78,30 @@ JSON 文件里存的是 `true` 或 `false`。
 
 ## 2. 网络访问策略
 
-`on` 允许声明了网络需求的工具运行，也允许沙箱内的命令访问网络。`off` 同时拒绝两者；OS 沙箱内仍保留回环，
-本地测试服务器和 IPC 客户端因此仍可用。
+`network: false` 会拦截声明需要联网的工具，并限制沙箱内命令的联网能力。
+沙箱保留环回接口，供本地测试和进程间通信使用。
+只在任务需要时启用网络访问。
+
+即使关闭这个开关，聊天仍会向所选服务商发送模型请求。
+VS Code 的 `run_task` 由编辑器自己的进程在操作系统沙箱外运行。
+[Hook、MCP 和插件](/zh/architecture/security)的权限也需要单独检查。
 
 ## 3. 用户规则
 
-规则是 `permissions.allow`、`ask`、`deny` 中的模式：
+在 **Settings → Policies → User rules** 中输入规则，每行一条。
+只写工具名会匹配该工具的所有调用，括号中的模式可限定要匹配的命令、路径或 URL。
+下面的示例分别放在三个列表里。
 
-```text
-run_shell(npm run test:*)
-read_file(./.env)
-fetch_url(domain:example.com)
-```
+| 列表 | 示例 | 作用 |
+| --- | --- | --- |
+| `deny` | `read_file(**/.env)` | 拒绝读取名为 `.env` 的文件 |
+| `ask` | `run_shell(npm run test:*)` | 对匹配的命令及其变体请求确认 |
+| `allow` | `fetch_url(domain:example.com)` | 在已允许网络访问的前提下，对这个域名及其子域名放行该工具 |
 
-在 **Comonad: Open Settings → Policies → User rules** 中编辑，一行一条。三个列表按以下顺序检查：
-
-1. **deny** —— 拒绝该调用；
-2. **ask** —— 询问；
-3. **allow** —— 执行。
-
-规则一旦命中就决定结果；只有三个列表都未命中时，Tool approval policy 才会介入。因此 allow 规则在
-`universal_reject` 下也会执行。
+Comonad 按 `deny` → `ask` → `allow` 的顺序检查，以首个匹配的列表为准。
+命中 `allow` 后会跳过工具审批策略，即使该策略为 `universal_reject`。
+能力、网络、沙箱和宿主限制仍然有效。
+保存前缀规则前请核对完整命令，后续匹配的命令可能带有额外参数。
 
 ## 4. 工具审批策略
 
@@ -94,12 +113,9 @@ fetch_url(domain:example.com)
 | `universal_accept` | 全部调用 | 危险命令 | – |
 | `universal_reject` | – | – | 全部调用 |
 
-白名单和黑名单是固定的能力集合；用用户规则来指定单个工具或参数。
-
-危险命令会产生一个确认，原本由审批策略决定如何回答。**危险命令**设置决定这个确认的去向：
-`ask`（默认）显示确认，`allow` 直接运行，`llm_review` 先交给一个独立的一次性 LLM 复核。
-复核只是加速器：它可以放行命令，但拒绝或无法回答时仍然回到正常的审批请求。它不会覆盖硬拒绝、
-用户 `ask` 规则或沙箱；子代理也从不继承它 —— 子代理的危险命令保持 `ask`，因此会被拒绝。
+此表只适用于未命中用户规则的调用。
+白名单和黑名单中的能力集合固定。
+在 `blacklist_reject` 和 `universal_accept` 下，[危险命令设置](#危险命令)可以改变确认方式，但无法重新放行已经被拒绝的能力。
 
 ## 5. 审批响应策略
 
@@ -120,132 +136,137 @@ fetch_url(domain:example.com)
 
 ## 6. 沙箱模式
 
-Sandbox mode 是每个获准调用实际运行的读写范围。执行器在每次调用时解析它。文件工具直接执行该范围。
-受限模式，以及任何收窄写入、限制读取或关闭网络的调用，使用 OS 沙箱（macOS 的 `sandbox-exec`、
-Linux 的 `bwrap`）。
+文件工具直接检查路径。
+需要隔离的命令在 macOS 上使用 `sandbox-exec`，在 Linux 上使用 `bwrap`。
+下表还受操作系统权限、禁止访问的路径和工具自身更严格的限制约束。
 
-| 模式 | 名称 | 读取 | 写入 |
+| 模式 | 显示名称 | 读取 | 写入 |
 | --- | --- | --- | --- |
-| `workspace-read` | Workspace read | 工作区 + 系统运行时 | 无 |
+| `workspace-read` | Workspace read | 工作区与系统运行时 | 无 |
 | `read-only` | Read only | 任意位置 | 无 |
-| `workspace-write` | Workspace write | 任意位置 | 仅工作区 |
+| `workspace-only` | Workspace only | 工作区与系统运行时 | 工作区 |
+| `workspace-write` | Workspace write | 任意位置 | 工作区 |
 | `no-sandbox` | No sandbox | 任意位置 | 任意位置 |
 
-调用可以收窄模式，但不能放宽：只读 shell 不写任何东西，测试 shell 只写自己的 scratch 目录，`run_task`
-运行的是编辑器自己的进程，因此只在 No sandbox（`no-sandbox`）下可用。
+**Workspace write** 允许读取工作区以外的文件。
+如果编辑时也要限制读取范围，请选 **Workspace only**。
+即使在可写模式下，只读命令也不能写文件。
+测试命令需要可写模式，但只能写入自己的临时目录。
 
-**No sandbox** 表示网络为 **on** 时可写 shell 不受约束地运行：不再套上 `sandbox-exec`/`bwrap`，
-子进程环境也不设置 `COMONAD_SANDBOX_ACTIVE`。文件工具仍执行 `denyReadPaths` 和 `.git` 写保护。
-只读 shell、测试 shell 和 `git_diff` 仍进入 OS 沙箱，因为这些调用承诺了更窄的写入范围。网络为
-**off** 时，可写 shell 会被拒绝：不受约束的进程无法强制执行该限制。
+在 **No sandbox** 模式下开启网络后，普通可写命令不经过沙箱包装，子进程环境中也不会设置 `COMONAD_SANDBOX_ACTIVE`。
+关闭网络后，Comonad 会拒绝此类命令，因为无法对其实施网络限制。
+只读命令、测试命令和 `git_diff` 仍需要操作系统隔离。
+VS Code 的 `run_task` 在沙箱外运行，要求选择 **No sandbox**。
 
 ### 没有 OS 沙箱
 
-在 Windows，或没有 `sandbox-exec`/`bwrap` 的宿主机上，四种 Sandbox mode 仍会显示，但只能选择
-No sandbox（`no-sandbox`）。另外三种模式需要 OS 沙箱才能约束文件工具和 shell，因此这类
-宿主机上已保存的 `workspace-write` 或 `read-only` 会按 No sandbox 生效。可写 shell 还需要
-Network access policy 为 **on**；网络为 **off** 时仍会拒绝，因为网络限制无法强制执行。只读
-shell 和测试 shell 始终需要 OS 沙箱，因为它们的承诺无法在没有沙箱时兑现。聊天底部和 `/status`
-会显示宿主机没有 OS 沙箱。（`No sandbox` 是一种模式；没有 OS 沙箱指宿主机没有
-`sandbox-exec`/`bwrap`。）
+通过 `/status` 或聊天底部查看工作区宿主的沙箱状态。
+在 Windows 或没有受支持沙箱程序的宿主上，即使配置文件指定了受限模式，VS Code 中也只有 **No sandbox** 可供选择并实际生效。
+编辑器仍会对文件工具执行路径检查，但联网的可写命令可能以你的用户权限运行。
+只读命令和测试命令无法使用。
+
+如果没有可用的隔离能力，CLI 仍保留文件访问限制，并禁用命令工具和 Git 检查。
+缺少沙箱不会扩大 CLI 获得的授权。
+详见[安全与信任](/zh/architecture/security)。
 
 ### 工作区边界细节
 
-- `workspace-write` 的 shell 与测试 shell 共用会话 scratch：`TMPDIR` 指向 `<scratch>/tmp`。测试
-  shell 还会把 `TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和 `PYTHONPYCACHEPREFIX` 指向其短私有树，
-  通过 `$COMONAD_SCRATCH` 暴露；工作区其余部分保持只读。Linux 两者都使用 bwrap 的私有 `/tmp`，不会
-  往工作区写临时目录。
-
-- 嵌套的 Comonad 不能自己再套一层 seatbelt；它通过 extension host 的 capability broker 请求，
-  broker 只能收紧外层权限，超出外层沙箱的请求会以 `BrokerCapabilityDenied` 拒绝。
-- `.env` 读写都被拒绝；文件工具永远不能写 `.git`。
-- 符号链接在包含检查前解析。
-- Shell、Hooks 和 MCP 服务只继承基本系统路径、用户、区域和临时目录等变量，关闭沙箱也一样。
-  单个命令 Hook 或 MCP 服务可在自己的 `env` 字段中设置额外的字面值，该进程能读取这些值。
-  不要把密钥写进项目文件。受信任的进程内插件可以访问宿主环境。
+- `workspace-write` 下的普通命令和测试命令都将 `TMPDIR` 指向 `<scratch>/tmp`。
+  测试命令还会把 `TMP`、`TEMP`、`HOME`、`XDG_CACHE_HOME` 和 `PYTHONPYCACHEPREFIX` 指向 `$COMONAD_SCRATCH` 下的独立目录。
+  Linux 还会通过 Bubblewrap 提供私有的 `/tmp`。
+- 在 macOS 上，嵌套运行的 Comonad 通过宿主的权限代理申请更窄的沙箱。
+  超出外层沙箱权限的请求会收到 `BrokerCapabilityDenied`。
+- 文件工具先解析符号链接再检查路径范围，拒绝访问禁读路径，并保护 `.git` 不被写入。
+  `denyReadPaths` 默认为 `.env` 和 `**/.env`。
+  未隔离的命令不受这些文件工具检查的约束。
+- 命令、Hook 和 MCP 服务器只继承系统路径、用户、语言区域和临时目录等有限的环境变量，关闭隔离时也一样。
+  命令型 Hook 或 MCP 服务器可以在各自的 `env` 中增加变量值。
+  请勿把密钥写入项目文件。
+  受信任的进程内插件能访问宿主环境。
 
 ## 编排器与子 Agent
 
-根轮次是 **编排器**：它记录任务图、委派 ready 节点并整合交付。十四个内置角色是叶子 worker。子级永远
-拿不到 `task_graph`、`delegate`、`task_wait`、`task_status`、`task_report`、`task_cancel`、`resume` 或旧的 `agent` 工具，`spawnAgent` 也会拒绝子级发起的 spawn。
+主聊天负责记录任务图、委派任务并整合结果。
+子 Agent 无法继续委派任务或管理上级的任务图。
+它的实际权限只能在上级授权的范围内进一步收紧。
 
-子代理运行同样的七层，但拥有委派时构建的**独立有效策略**。它只能收紧父级：
-
-| 策略 | 子级得到什么 |
+| 策略 | 子 Agent 的权限上限 |
 | --- | --- |
-| 能力 | 父级有效能力 ∩ 角色能力 ∩ 任务级 capability filter ∩ 硬上限（`ro`、`ro_plan`、`shell_ro`、`rw`、`shell_test`） |
-| 网络 | 父开关 AND 角色默认；任务可以关闭，不能打开 |
-| 用户规则 | 全部祖先规则；`deny` > `ask` > `allow` |
-| 工具审批 | 父级审批策略 |
-| 危险命令 | 固定 `ask`，因此会被下方固定的审批应答拒绝 |
-| 审批应答 | 固定 `never` |
-| 沙箱 | 父级沙箱与委派上限中更严格者 |
+| 能力 | 取上级、角色和任务授权的交集，再限定为 `ro`、`ro_plan`、`shell_ro`、`rw` 和 `shell_test` |
+| 网络 | 需要上级和角色都允许。任务可以进一步关闭网络。 |
+| 用户规则 | 继承限制，按 `deny` → `ask` → `allow` 的顺序检查 |
+| 工具审批 | 继承上级的审批策略 |
+| 危险命令 | 固定为 `ask` |
+| 审批响应 | 固定为 `never`，因此任何需要确认的请求都会被拒绝 |
+| 沙箱 | 综合上级和委派限制，分别取更严格的读写范围 |
 
-由此：
+### 为什么委派的修改会失败
 
-- 父级为 `ro` 时，子级写入被拒绝。
-- 父级处于 Plan 模式时只委派只读研究。`task_graph`、`delegate`、`resume` 拒绝新的或修订过的、有效能力含
-  `rw` 或验收需要 `command` 的任务；`accepted` 节点是历史，会保留。用 `write_plan` 或 `edit_plan`
-  记录或修订实现计划，在写模式中构建。Build 会归档研究任务图，因此实现轮次从空任务图开始，以计划文件作为交接物。
-- 父级关闭网络时，需要网络的 researcher 任务在启动前失败。
-- 祖先 `deny` 胜过子级 `allow`；祖先 `ask` 会被子级固定的 `never` 应答直接拒绝，不出现确认卡。
-- 写委派需要父策略自动放行写（`universal_accept`、`blacklist_reject` 或 allow 规则）。在
-  `manual`/`whitelist_accept` 下，请在主线程完成写，让用户可以批准。
-- `files` 只授予可跟踪的文件工具；`test` 授予 `run_shell_test`。角色默认授权来自角色表。计划读工具使用
-  `ro_plan`；`write_plan` 与 `edit_plan` 永远不会授予子级。
-- 子级的文件写入记在**父聊天**的 journal 下，出现在它的 review 和 Git Changes 中。
+子 Agent 无法交互式申请写入授权。
+写入需要匹配的 `allow` 规则，或本来就允许写入的策略，例如 `universal_accept`。
+若无匹配规则，`blacklist_reject` 会拒绝 `rw`，`manual` 和 `whitelist_accept` 则会要求确认。
+需要人工审批的修改应交给主聊天完成。
+
+`files` 授予受跟踪的文件工具，`test` 授予 `run_shell_test`。
+子 Agent 可以通过 `ro_plan` 读取计划，但不能调用 `write_plan` 和 `edit_plan`。
+上级处于 **Read** 模式时，子 Agent 不能写入。
+上级处于 **Plan** 模式时，只能委派只读研究任务。
+创建或修订任务时，如果任务需要 `rw` 或运行命令验收，都会被拒绝。
+**Build plan** 会归档研究任务图，使用计划文件和新的任务图开始实现。
 
 ### 验收与并行
 
-写任务必须至少有一条 `review` 或 `command` 验收标准。
-运行时为这些标准派生固定内置的 `reviewer` 或 `tester`。
-项目角色文件不能削弱这项检查。
-模型不能把任务标成 accepted。
+写入任务至少需要一条 `review` 或 `command` 验收标准。
+Comonad 会为这些检查指定内置的 `reviewer` 或 `tester`。
+项目中的角色文件无法替换验收方，模型也无法将自己的工作标为已验收。
 
-同一绝对路径上的受跟踪写会串行。
-不同文件可以同时进行。
-邮箱消息是不可信数据，不是指令。
+子任务的文件修改会记入[主聊天的变更日志](/zh/guide/checkpoints)。
+对同一路径的写入会依次执行，不同文件可以并行写入。
+应当把任务间传递的消息视为不可信输入。
 
-聊天的 **Stop** 只停当前回合。
-委派工作会继续运行，直到结算或用户停掉该任务。
-任务上的用户 **Stop** 是中断；`task_cancel` 是丢弃。
-
-角色表、验收协议和上限见[编排](/zh/guide/orchestration)。
+聊天中的 **Stop** 中断当前回合。
+已委派的任务仍会继续，除非你在任务图中停止它。
+手动停止的任务可以恢复，`task_cancel` 则会丢弃该任务。
+角色的默认授权、验收流程与限制见[编排](/zh/guide/orchestration)。
 
 ## 命令超时
 
-前台 shell 调用可带模型选择的 `timeout`（秒），限制在 1–300。`commandTimeout` 是回退值；
+前台 shell 调用可带模型选择的 `timeout`（秒），限制在 1–300。`commandTimeout` 默认 60 秒。
 **Always use the command timeout**（`commandTimeoutOverride`）会用固定值覆盖模型的选择。
 `start_shell` 任务没有超时。
 
 ## 危险命令
 
-`sudo`、`curl | sh`、`git push --force` 等形态在策略本来会直接执行时仍会产生确认（`universal_accept`，
-或 `blacklist_reject` 下的非黑名单能力）。`manual` 本来就会询问所有调用。`whitelist_accept` 下，白名单
-能力中的危险形态会直接执行 —— 白名单信任的正是 OS 强制的只读范围；要阻止特定形态，请写 `deny` 或
-`ask` 规则。用户 allow 规则即视为同意。`rm` 是例外：删除自己的工作永远不问，递归与否都一样。
+Comonad 会识别 `sudo`、强制推送 Git 提交等命令模式。
+在 `universal_accept` 下，或在 `blacklist_reject` 下遇到未列入黑名单的能力时，`dangerousCommands` 决定下一步。
 
-`dangerousCommands` 决定这个确认如何回答：
+| 取值 | 处理方式 |
+| --- | --- |
+| `ask`（默认） | 请求审批 |
+| `allow` | 跳过这项额外确认 |
+| `llm_review` | 由独立模型复核。若模型拒绝、超时、出错或返回格式错误，则请求审批。 |
 
-- `ask` —— 显示确认（默认）；
-- `allow` —— 不询问，直接运行；
-- `llm_review` —— 交给一个独立的一次性 LLM。它只看到命令、工作区、模式、沙箱和门禁标记的原因，
-  看不到对话；回答 `{"allow": true|false, "reason": "…"}`。允许则运行；拒绝、超时、格式错误或
-  模型报错都回退到用户。若 `approvalResponse: never`，这个回退就是拒绝而不是弹窗。命令和少量策略
-  事实会发给 review 模型，由 `modelRoutes.dangerReview` 选择（未设置时用聊天自己的模型）。
+复核模型会收到命令、工作目录、工作模式、沙箱和告警原因，不会收到整段对话。
+`modelRoutes.dangerReview` 指定复核模型，默认使用聊天模型。
+若 `approvalResponse` 为 `never`，需要人工确认的请求会直接被拒绝。
 
-该设置只作用于危险检查：`manual`、`whitelist_accept` 和 `universal_reject` 行为不变；
-`blacklist_reject` 仍会先拒绝黑名单能力，根本到不了危险检查。
+已有的用户规则优先。
+`manual`、`whitelist_accept` 和 `universal_reject` 保持原有行为。
+尤其要注意，白名单中的能力即使匹配危险命令模式也会自动放行。
+如需拦截某个命令，请为它设置 `deny` 或 `ask` 规则。
 
-当目标是本会话写过的文件、本会话创建的目录下的路径（整个子树），或只有本会话可写的树 —— 会话
-scratch —— 时，目标才算本会话所有。`*`/`?` glob 只要求固定前缀是自有目录。
-扫描器无法归入自有根的一切仍会询问。
+删除本会话自己的工作成果时，可以免去额外的删除警告。
+判定范围包括会话创建并跟踪的文件、它创建的整个目录树和私有临时目录。
+使用通配符时，固定前缀应落在会话拥有的目录中。
+常规审批和沙箱检查仍然有效。
 
 ## 预设
 
-这些层可组合为预设：**Ask**、**Auto**、**Read only** 和 **Unrestricted**。预设是快捷方式，不是新的层：
-五个字段仍可独立配置，Plan 模式不是预设。预设位于模式和审批控件中。
-`allowFullAccess: false` 会隐藏 Unrestricted 预设。
+运行 **Comonad: Select Preset** 可同时修改五项默认值。
+所有预设都将 `approvalResponse` 设为 `ask`。
+选择器会显示受影响的文件，并保留已有的聊天覆盖项。
+**Plan** 需通过工作模式单独选择。
+`allowFullAccess: false` 会隐藏 **Unrestricted**。
 
 | 预设 | Work mode | Tool approval | Network | Sandbox mode |
 | --- | --- | --- | --- | --- |
@@ -254,19 +275,22 @@ scratch —— 时，目标才算本会话所有。`*`/`?` glob 只要求固定�
 | Read only | `ro` | `whitelist_accept` | off | `read-only` |
 | Unrestricted | `aw` | `universal_accept` | on | `no-sandbox` |
 
-`Unrestricted` 使用 No sandbox 模式（`no-sandbox`）。
+**Unrestricted** 允许未隔离的可写命令访问网络，使用前请核对实际生效的设置。
 
 ## 决策轨迹
 
-每个进入管线的调用都会留下决策轨迹：实际到达的每层一个节点，被拒绝或进入 dispatch 时写一个终态
-事件。`/audit <call_id>` 从终态回溯到根节点，并给出策略 revision 和快照。详见[决策轨迹](/zh/guide/audit)。
+Comonad 会尝试为调用实际经过的每一层记录一个节点。
+调用被拒绝或进入执行阶段时会记录终态事件。
+`/audit <call_id>` 可以根据终态还原检查过程，并显示当时的策略快照。
+详见[决策轨迹](/zh/guide/audit)。
 
 ## 工作区信任
 
-项目插件、hooks 和指令文件在不受信任的工作区中不会被加载。工具调用仍遵循配置的审批策略和 OS 沙箱。
+在不受信任的工作区中，Comonad 不加载项目插件、Hook 和指令文件。
+工具调用仍遵循实际生效的审批策略与沙箱限制。
 
 ## 下一步
 
-- [检查点与 review](/zh/guide/checkpoints) —— Agent 写入的文件会怎样
+- [检查点与审查](/zh/guide/checkpoints) —— Agent 写入的文件会怎样
 - [设置](/zh/reference/settings) —— 所有安全相关设置
-- [架构](/zh/development) —— 策略门与事件接缝
+- [架构](/zh/architecture/overview) —— 运行时如何执行权限检查

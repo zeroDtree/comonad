@@ -1,134 +1,121 @@
 # Context
 
-A request carries more than the conversation: a system prompt and the declarations of every tool the
-session offers. All of it is paid out of the model's window, which is why a 128K model does not hold
-128K of chat. The system prompt and the tool declarations stay stable across Work mode changes; the
-current mode, its policy, todos, task board and picked context travel as a model-only runtime message
-before the user prompt, so changing them does not invalidate the cached prefix. Chat and the silent
-generations carry the same declarations too; their restriction is enforced at execution, not by
-shrinking the tool header. Tool switches, an MCP tool list change, a workspace change and other
-tool-header changes remain explicit cache epochs.
+When the chat is getting long, run `/context` before deciding what to remove.
+It shows how much space the next request needs and which part of the chat a summary covers.
+You can reduce the model's input while keeping the full conversation available for review.
+
+| Goal | Action |
+| --- | --- |
+| Inspect the most recent request | Select the ring beside the send controls |
+| Summarize now | Send `/summarize`, optionally followed by notes on what to keep |
+| Replace an inaccurate summary | Choose **Rebuild** or send `/summarize --rebuild` |
+| Change when this chat summarizes | **Context usage → Adjust compaction…** |
+| Review token usage and costs | Send `/cost` |
 
 ## The window
 
-The window is data on the provider (`contextWindow`). **Auto** in the model menu resolves to
-the current model's own window; fixed sizes override it for an endpoint whose window is not what its
-provider documents. A model with no configured window falls back to 128K and says so in `/context`.
+The model's context window must fit system instructions, tool definitions, messages, attachments and space for a reply.
+A 128K window therefore holds less than 128K of conversation.
 
-Use `/context` to see:
+In the model menu, **Context window → Auto** uses the model's reported or configured window.
+If none is known, Comonad uses 131,072 tokens (128K) and indicates that fallback in `/context`.
+A fixed size overrides the budget for this chat.
+Raising it cannot increase the endpoint's actual limit.
 
-- the window and the reply's share,
-- the system prompt and tool-definition cost,
-- the **canonical transcript** (the full chat, which is always kept),
-- the **model context** actually sent: summary + recent tail,
-- the summary's coverage and version,
-- the automatic-compaction trigger, retain target and current estimated pressure,
-- the actual prompt size and share used on the last request.
-
-The Context usage card shows the session totals in its footer, e.g.
-`15.7M tokens · $0.000 · cache 8M (51%) · last 94% · turn 5`. Counts scale to K/M/G. `cache` is the
-cumulative input the provider served from its prompt cache and its share of all input; `last` is the
-same share for the most recent main-conversation request. Summary/compaction requests are reported
-separately in `/cost`, so they do not lower the main cache ratio. A provider that reports no cache
-statistics is left off the line rather than shown as `0 (0%)`.
+`/context` compares the full transcript with the model input, including the summary and recent turns.
+It reports the system and tool overhead, reply reserve, summary coverage and version, compaction thresholds, current estimate and last measured prompt size.
 
 ## The context card
 
-The ring beside the send controls shows how much of the window the last request used.
-Select it to open **Context usage**. In an active chat, **Adjust compaction…** jumps to
-**Settings → Session → Agent → Summarize headroom**. Use **Keep after summarizing** below it
-to change how much recent history that chat retains. Press `Esc` in the card to return to the ring.
+Click the ring to open **Context usage**.
+Press `Esc` to return to it.
 
-The card's rows use the Prompts tab's block names — Identity, Tools, Work modes, Instructions, Memory, Skills,
-Orchestration — plus Runtime (the per-turn state snapshots the history carries), Tool definitions, MCP
-tools and Conversation. The total is the provider's count for the last request; the rows split it by
-the local estimate, so they always add up to it. The share is not clamped: `117%` means the last request
-exceeded the configured window, and the fix is to correct the model provider's `contextWindow`, not to
-read 100% as a hard ceiling.
+| Indicator | Meaning |
+| --- | --- |
+| Empty ring | No request yet |
+| Dim ring and `~` | Local estimate while provider usage is unavailable |
+| Measured total | The provider reported the last request's input. Individual rows are estimates scaled to that total. |
+| More than 100% | The measured request exceeded the configured budget. Check the model's actual window and your override. |
 
-Before the provider has measured a chat, the ring and the card are a local estimate: the card's figures
-carry `~` and the ring is dimmed. The first completed round trip replaces them with the provider's exact
-count; a provider that never reports usage leaves the estimate in place. A chat with no request yet shows
-an empty ring and a card that says so.
+The rows break down prompt blocks, runtime state, tool definitions, MCP tools and conversation.
+The footer shows cumulative token use, available cost information and the turn number.
+`cache` reports cached input and its share of all main-chat input.
+`last` reports the same share for the most recent main-chat request.
+Providers that omit cache statistics leave that field blank.
+`/cost` lists summary requests separately.
 
 ## Compaction
 
-Compaction is a **model-context operation**, not a chat edit. `Session.transcript` is the canonical
-record and is never shortened by a summary; the model instead receives a derived summary plus the
-turns after its coverage. The newest turn is always kept word for word; a later summarization extends
-the first instead of starting over.
+Comonad saves the user's prompt before beginning turn-start compaction.
+It can summarize earlier turns for the model while preserving the current turn verbatim.
+The summary card in chat offers **Show original messages**.
+Use **Load older messages** for earlier pages.
+Summarizing leaves original messages, attachments and [restore points](/guide/checkpoints#restoring-a-turn) in place.
 
-Automatic compaction is proactive. Before every model request — not only at a user turn's start —
-the agent estimates the whole request (system prompt, tool definitions and messages), calibrates that
-estimate against the last prompt size the provider reported for the same request, and compares it
-with the window. When fewer than `compactionHeadroom` tokens remain (20,000 by default; `0` turns
-proactive compaction off), it summarizes the turns before the current one and keeps a small verbatim
-tail: `compactionRetainPercent` percent of the window (10% by default). The current turn is never
-folded, and the reply's reserve is still held back. Both settings live in Settings → Agent.
+### Adjust this chat
 
-The order of work is: summarize first at the headroom, then elide old tool output only if the request
-still cannot fit the reply-reserved window, and only then let the endpoint's refusal trigger one hard
-shrink and retry. Subagent requests are not foldable from the chat record, so they only elide. A
-successful fold reports the before/after size once; a trimmed request
-reports at most once per turn. A summary is a short, non-thinking call and is attempted at most four
-times per turn; one that fails is reported once and the turn continues. An endpoint that cannot turn
-thinking off is retried once at the shallowest level with a larger token budget, and that model is
-remembered so later folds start there; only a retry that is reasoning only too gets reported, naming
-the evidence instead of pretending the summarizer returned an empty summary.
+Select **Adjust compaction…** in the context card to open **Settings → Session → Agent**.
 
-The chat shows the summary as a card. Turns the summary covers are kept in the canonical record and
-are folded under **Show original messages** (closed by default); **Load older messages** pages
-further back through the full transcript. `Rebuild` (or `/summarize --rebuild`) rewrites the summary
-from the full canonical transcript.
+| Setting | Default | Effect |
+| --- | --- | --- |
+| **Summarize headroom** (`compactionHeadroom`) | 20,000 tokens | Start summarizing when remaining space falls below this threshold. Increase it to start earlier. |
+| **Keep after summarizing** (`compactionRetainPercent`) | 10% | Target share of the window to keep as recent verbatim history, adjustable from 5% to 80%. |
 
-Consequences:
+Setting headroom to `0` disables proactive summarization.
+Comonad may still trim or summarize if the request would exceed the budget.
+For manual summaries, `/compact` and `/compress` are aliases for `/summarize`.
+By default, a new summary extends the existing one.
+Use `--rebuild` to regenerate from the full transcript.
+Summaries use a model request and may incur charges.
+Check [model routing](/guide/models#route-background-requests) before assigning summaries to a different provider.
 
-- The budget counts everything the request carries, including the assistant reasoning that
-  DeepSeek requires back as `reasoning_content`. That reasoning is why an estimate can sit below the
-  window while the provider reports a larger prompt; the calibration is what keeps the trigger honest.
-- The user prompt is committed to the canonical transcript before turn-start compaction, so a
-  reload, Stop or failed turn never loses it; a summary cannot delay the prompt reaching disk.
-- **Restore points are not moved by compaction.** They name canonical message indices, so file
-  restoration still works after any number of summaries.
-- Old attachments stay referenced by the canonical transcript; compaction does not sweep them away.
+### When a request is still too large
 
-A request the endpoint refuses as too long is retried once after being shrunk hard, so a mis-sized
-window costs a retry rather than the turn.
+Comonad estimates the request before each model call, including follow-up calls after tools run.
+It uses the last measured input when applicable to calibrate estimates, including reasoning content that a provider requires on replay.
 
-Run `/summarize [notes]` (aliases `/compress`, `/compact`) to extend the summary on demand;
-`--rebuild` rewrites it from the complete chat.
+1. With proactive compaction enabled, summarize eligible turns when space runs low.
+2. If the request still cannot fit with space reserved for the reply, shorten older tool output.
+   Subagent requests use this trimming step because they cannot fold the parent chat's transcript.
+3. If the endpoint rejects the request as too long, shrink it further and retry once.
+
+A turn allows up to four automatic compaction attempts.
+If the summary model returns only reasoning when asked for a short answer, Comonad can retry at the shallowest reasoning level with a larger budget.
+It remembers that choice for later summaries.
+A failed summary is reported once and the turn continues when possible.
 
 ## What the model sees
 
-The **Context** setting (Settings → Agent → Context) decides what a chat sends back. It applies to
-the recent tail; the summary is always included, so it cannot be filtered away:
+**Settings → Agent → Context** controls how recent history is sent.
+An existing summary is included in all three forms.
 
-| Form | What is sent |
+| Form | Recent history |
 | --- | --- |
-| Rendered | Summary + text, thoughts and tool results, with long tool output trimmed |
-| Token | Summary + only user and assistant text |
-| Raw | Summary + the full recent record |
+| Rendered | Text, thoughts and tool results, with long tool output shortened |
+| Token | User and assistant text |
+| Raw | Full recent record, subject to request limits |
 
-The **Display** setting (Settings → UI → Display) only changes what you see; Context changes what
-the model receives.
+**Settings → UI → Display** changes how the transcript looks.
+To inspect the input, use **Settings → Prompts → Preview this chat**.
+It shows messages in send order using saved settings and displays attachment metadata.
+Saving a template refreshes the preview.
+Use **Refresh** after the chat changes.
+Compaction and output trimming may still shorten the final request.
 
-**Settings → Prompts → Preview this chat** shows the messages assembled from saved settings
-in send order. Pick one to inspect its text. Attachments show metadata only. Saving a template
-refreshes this read-only preview. Use **Refresh** to update it after the chat changes.
-Automatic compaction and tool-output trimming can shorten the final request.
+Comonad keeps system instructions and tool declarations stable across work-mode changes so providers can reuse a cached prefix.
+A runtime message before the user prompt carries current policy, tasks and picked context.
+Tool permissions are enforced at execution, even for modes that share the same declarations.
+Changes to tool switches, the MCP catalog or the workspace can alter the prefix.
 
 ## References and attachments
 
-`@` references are resolved into typed attachments on the **user message**, not into the system
-prompt: numbered text, images, or page-marked PDF text. They are capped at 20k characters per
-reference and 60k in total, and filtered by sandbox read scope and deny rules. The resolved snapshot is
-stored with the turn, so later turns and replays do not read the file again.
-
-Images and PDFs live in a content-addressed store; the transcript keeps only their metadata.
-How a reference is picked and resolved is documented in [Chat](/guide/chat#references).
-See also [Chat](/guide/chat#images-and-pdfs).
+Picked `@` references resolve into attachments on the user message.
+Text references are limited to 20,000 characters each and 60,000 in total, subject to read restrictions.
+Later replays use the stored snapshot.
+For a fresh view, make a new selection or ask the agent to read the file again.
+See [References](/guide/chat#references) and [Images and PDFs](/guide/chat#images-and-pdfs) for the media limits.
 
 ## Next
 
-- [Checkpoints and review](/guide/checkpoints) — restore points and file history
-- [Settings](/reference/settings) — `contextWindow`, `compactionHeadroom`, `compactionRetainPercent`, `contextForm`, `displayForm`
+- [Checkpoints and review](/guide/checkpoints) covers restoring files independently of summaries.
+- [Settings](/reference/settings) lists context, compaction and display options.

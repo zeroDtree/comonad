@@ -1,110 +1,139 @@
 # Tools
 
-Every tool declares a **capability**, whether it needs **network**, and whether it needs a
-**workspace**. The registry filters by all three before the model ever sees it. Switch a tool off
-or change its order in **Settings → Tools**.
+Open **Comonad: Open Settings → Tools** to enable, disable or reorder registered tools.
+A model may receive the same tool definitions across mode changes so the provider can reuse its prompt cache.
+The execution gate checks each requested call against the turn's capabilities, network access, workspace, sandbox and approval policy.
+For example, Chat mode can send tool definitions but cannot run tools.
+
+If a call fails, check `/permissions` for the next turn and `/audit <call_id>` for the call that already ran or was refused.
+See [Safety](/guide/safety) for the order of checks and [CLI](/guide/cli) for additional terminal restrictions.
 
 ## Catalog
 
-| Group | Tools |
+The final column lists the capability a tool requires.
+A capability sets the upper bound on what can run.
+The host, the current generation and a delegated task can narrow it further.
+
+| Purpose | Tool names | Capability |
+| --- | --- | --- |
+| Inspect the workspace | `list_dir`, `find_files`, `read_file`, `grep_files`, `git_diff` | `ro` |
+| Change files | `write_file`, `edit_text` | `rw` |
+| Inspect symbols and diagnostics in VS Code | `find_symbols`, `get_diagnostics` | `ro` |
+| Apply ranges in VS Code | `edit_ranges` | `rw` |
+| Launch a VS Code task | `run_task` | `shell_rw` and `no-sandbox` |
+| Run commands | `run_shell_readonly`, `run_shell_test`, `run_shell` | `shell_ro`, `shell_test`, `shell_rw` respectively |
+| Manage background commands | `start_shell`, `stop_shell` / `shell_output` | `shell_rw` / `ro` |
+| Read a plan in Plan mode | `list_plans`, `read_plan` | `ro_plan` |
+| Write a plan in Plan mode | `write_plan`, `edit_plan` | `rw_plan` |
+| Track a task or ask a question | `todo_write`, `ask_user` | `ro` |
+| Load skills or read and append memory | `skill`, `memory` | `ro` |
+| Calculate | `calculate`, `describe_numbers`, `percentile`, `convert_units` | `ro` |
+| Access the web | `fetch_url`, `web_search` | `ro` and network on |
+| Coordinate work | `task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`, `task_cancel`, `resume`, `message` | `ro`, subject to role restrictions |
+| Call an MCP server | `server__tool` | Set per server or tool |
+
+### Files and search
+
+The examples below show tool arguments, which the model supplies when you ask it to work with a file.
+
+| Request | Tool and example arguments |
 | --- | --- |
-| Files | `list_dir`, `read_file`, `grep_files`, `write_file`, `edit_text` |
-| Shell | `run_shell_readonly`, `run_shell_test`, `run_shell`, `start_shell`, `shell_output`, `stop_shell` |
-| Plans | `list_plans`, `read_plan` (`ro_plan`, Plan mode), `write_plan`, `edit_plan` (`rw_plan`, Plan mode) |
-| Todos | `todo_write` |
-| Math | `calculate`, `describe_numbers`, `percentile`, `convert_units` |
-| Web | `fetch_url`, `web_search` |
-| VS Code | `find_files`, `find_symbols`, `get_diagnostics`, `edit_ranges`, `git_diff`, `run_task` |
-| Orchestration | `task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`, `task_cancel`, `resume` (Orchestrator only), `message` |
-| Agent | `ask_user`, `skill`, `memory` |
-| MCP | `server__tool` for every tool the server exposes |
+| Find test files by name | `find_files` with `{"glob":"**/*.test.ts","max":30}`. The default is 200 files, up to 400 |
+| Search file content | `grep_files` with `{"pattern":"export +class","path":"src","max":50}`. The regular expression is case-insensitive |
+| Read a text window | `read_file` with `{"path":"src/main.ts","startLine":40,"lines":25}`. The first line is 1 |
+| Read PDF pages | `read_file` with `{"path":"manual.pdf","pages":"1-5"}`. Install **PDF documents** under **Settings → Plugins** for page-marked text. Scans require a text layer |
+| Read an image | `read_file` with `{"path":"chart.png"}`. PNG, JPEG, WebP and GIF are attached as images, up to 4 MiB each |
 
-`todo_write` replaces the session list rather than appending to it. The chat footer shows every
-item and offers **New list** to start a fresh list without starting a new chat; the reset survives a
-reload. A tool call may keep at most one item in progress, and the model is told to replace the list
-when a new unrelated task starts.
+Directory searches skip ignored directories such as `node_modules`, `.git` and build output, plus paths matched by `.gitignore`.
+`grep_files` reports skipped binary files and files larger than 1,000,000 bytes.
+Its default hit limit comes from `grepMaxHits` (1,000).
+The call's `max` can override it from 1 to 5,000.
+If you see `[...truncated at N hits]`, narrow the directory or pattern.
 
-`ask_user` renders an inline question card in the Comonad panel. Options render as buttons
-(single-select) or checkboxes (multi-select), and an always-visible free-text field under them lets
-the user type an answer instead of choosing one — or, in multi-select, submit typed text together
-with the checked options. The `@comonad` participant and turns with no panel surface use VS Code's
-quick pick or input box instead. A panel-surface question
-with no attached panel stays pending — the turn waits — and its card is replayed when the panel
-reopens; a VS Code notification with an **Open Chat** action points to it unless
-`questionNotification` is off.
+### Chat controls
 
-`read_file` also reads PNG, JPEG, WebP and GIF images (up to 4 MiB each) and hands them to the model
-as image content. With the **PDF documents** plugin it reads PDFs as page-marked text; pass `pages`
-(such as `"1-5"`) to choose a range. Without the plugin it returns an installation hint rather than
-decoding the bytes as UTF-8. `startLine` and `lines` read a window of a text file without loading
-the rest of it.
+`todo_write` replaces the session list with items marked `pending`, `in_progress` or `completed`.
+At most one item can be in progress.
+Choose **New list** in the chat footer or pass an empty `items` array to clear the list while keeping the session.
+The reset survives a reload.
 
-`grep_files` skips directories named in the workspace ignore set (`node_modules`, `.git`, build
-output) and paths matched by `.gitignore`. Binary files and files larger than 1 MB are skipped and
-named at the end of the result. The default hit cap is `grepMaxHits` (1000); pass `max` to change
-it for one search. A truncated result ends with `[...truncated at N hits]`.
+`ask_user` displays an inline question with buttons or checkboxes and a free-text field.
+For a multi-select question you can submit typed text alongside the checked options.
+A question sent to a closed panel waits for you to reopen it.
+`questionNotification` controls the **Open Chat** notification.
+The `@comonad` participant uses VS Code's picker or input box.
 
 ## Orchestration tools
 
-Only the root turn sees `task_graph`, `delegate`, `task_wait`, `task_status`, `task_report`,
-`task_cancel` and `resume`.
-A child's allowlist always excludes them.
-`message` is shared by the Orchestrator and every child.
+Only the root agent can use the seven task management tools.
+`message` provides a shared mailbox for coordination with children.
 
-`delegate` and `resume` dispatch background work and return immediately.
-`task_wait` is the explicit foreground wait.
-`task_cancel` discards selected runs.
-The chat **Stop** control interrupts instead, keeping the transcript and offering **Resume**.
+| Goal | Tool | Example arguments |
+| --- | --- | --- |
+| Define or revise work | `task_graph` | [Complete example](/guide/orchestration#a-small-task-graph) |
+| Dispatch a ready task | `delegate` | `{"tasks":["explore"]}` |
+| Inspect the board | `task_status` | `{}` |
+| Read a worker report | `task_report` | `{"task":"explore","offset":0,"limit":4000}` |
+| Wait for verification | `task_wait` | `{"tasks":["explore"],"until":"verified","timeoutMs":60000}` |
+| Cancel a run | `task_cancel` | `{"tasks":["explore"]}` |
+| Continue interrupted work | `resume` | `{"tasks":["explore"]}` |
 
-The protocol, acceptance rules and Plan-mode limits live in [Orchestration](/guide/orchestration).
-A child inherits the parent policy and only narrows it; see
-[Safety](/guide/safety#orchestrator-and-subagents).
+`delegate` and `resume` return immediately.
+The chat's **Stop** ends the foreground turn and leaves background work running.
+The **Stop** button on a task interrupts that task so it can resume.
+`task_cancel` cancels the selected run.
+See [Orchestration](/guide/orchestration) for task state, verification and the limits inherited by children.
 
 ## Skills
 
-`skill` lists, searches and loads the [skills](/guide/skills) discovered in the workspace and the home
-folder. It is the model's side of the catalog: a user runs a skill with a `$name` mention, not through
-this tool. With no arguments it lists every skill the model may load; `query` is a case-insensitive
-substring match over name and description (at most 20 results); `name` loads one, taking `source:name`
-or a bare name that is unique across sources. A load returns the `SKILL.md` body, the skill's root
-path, the file's `sha256` and a manifest of its resources (relative path and size) — not their
-contents, which `read_file` reads on demand. An unknown, invalid, model-disabled or ambiguous name is
-an error that lists the candidates instead of guessing; a model-disabled one points at the `$name`
-mention instead. Every load writes a `kind: "skill"` audit record with the id, source, scope, path,
-hash and `via: "tool"`. `allowed-tools` in a skill is informational and never grants anything. See
-[Skills](/guide/skills).
+With `{}`, `skill` lists the skills the model can load.
+`{"query":"pdf"}` searches names and descriptions for a case-insensitive substring and returns up to 20 matches.
+`{"name":"comonad:demo"}` loads the instructions, root path, SHA-256 and a manifest of relative paths and sizes.
+Use `read_file` for resource contents under the usual path checks.
+
+A bare name must be unique.
+The tool reports missing, invalid, ambiguous or model-disabled skills.
+A successful load writes an audit entry with `kind: "skill"` and `via: "tool"`.
+To invoke a skill yourself, select it in the [skill picker](/guide/skills#running-a-skill).
+The skill's `allowed-tools` field grants no permissions.
 
 ## Shell tools
 
-- `run_shell_readonly` runs with no write permission and needs an OS sandbox; `run_shell` follows the
-  sandbox mode and can write inside the workspace under `workspace-write`, and anywhere under No
-  sandbox (`no-sandbox`), which runs that shell unconfined when network is on.
-- `run_shell_test` keeps the rest of the workspace read-only and writes only to the agent's short
-  private scratch tree, exposed as `COMONAD_SCRATCH` (with `TMPDIR`, `HOME` and `XDG_CACHE_HOME`
-  pointing into it). Parallel test runs therefore do not share a build or temp tree. It needs an OS
-  sandbox and a sandbox mode that permits writes.
-- A nested Comonad inside a sandbox uses the extension host's capability broker for further shell
-  calls. The broker derives the profile from the outer capability and refuses anything wider
-  (`BrokerCapabilityDenied`); no broker means `NestedSandboxUnsupported`.
-- `start_shell` starts a long-running command; read it with `shell_output`, stop it with `stop_shell`.
-- Foreground calls take an optional `timeout` in seconds, clamped to 1–300.
-- Every shell runs under the OS sandbox when one is available. See [Safety](/guide/safety#_6-sandbox-mode).
+| Tool | Where it may write |
+| --- | --- |
+| `run_shell_readonly` | Nowhere. Requires an OS sandbox |
+| `run_shell_test` | Only the private scratch directory. Requires an OS sandbox and a sandbox mode that permits writes |
+| `run_shell`, `start_shell` | Follow the sandbox mode. Both `workspace-only` and `workspace-write` confine writes to the workspace. In `no-sandbox` the command runs unconfined and requires network access to be enabled |
+| `run_task` | VS Code starts the task outside Comonad's sandbox. Only `no-sandbox` allows this tool |
+
+For tests, `COMONAD_SCRATCH` names a private directory and `TMPDIR`, `HOME` and `XDG_CACHE_HOME` point inside it.
+Use that location for build output and caches.
+Parallel children have separate scratch directories.
+A nested Comonad requests shell access through the outer host's broker.
+A wider request fails with `BrokerCapabilityDenied` and a missing broker with `NestedSandboxUnsupported`.
+
+Foreground shell calls accept a model-requested `timeout` of 1–300 seconds.
+The fallback is `commandTimeout` (60 seconds).
+With `commandTimeoutOverride` on, the configured timeout always wins and can exceed 300 seconds.
+See [Settings](/reference/settings#policy-and-workspace).
 
 ## Background tasks
 
-`start_shell` tasks have no timeout. The **Tasks** view lists them with an output preview and a stop
-action. Stopping a turn does not stop background tasks.
+`start_shell` has no timeout.
+Read output with `shell_output` and stop the process with `stop_shell` or the **Tasks** view in VS Code.
+The view shows an output preview.
+Stopping the foreground turn leaves these processes running.
 
 ## MCP
 
-MCP servers are configured in the `mcpServers` setting of the [settings file](/reference/settings#mcp).
-Each server can set `capability`, `writeTools`, `exclude` and per-tool `overrides`.
-Tools appear as `server__tool` and pass through the same policy gate as built-ins.
-See [Extending](/guide/extend#mcp).
+Configure `mcpServers` under [Settings → MCP](/reference/settings#mcp).
+A tool override takes precedence over `writeTools`, which classifies the named tools as `rw`.
+Other tools use the server's `capability`, defaulting to `ro`.
+HTTP tools require network by default.
+Use `exclude` to omit tools.
+See [Extending](/guide/extend#mcp) for transport and trust considerations.
 
 ## Next
 
-- [Orchestration](/guide/orchestration)
-- [Commands](/reference/commands)
-- [Settings](/reference/settings)
-- [Extending](/guide/extend)
+- [Commands](/reference/commands) lists actions you can run yourself.
+- [Checkpoints](/guide/checkpoints) explains which file changes can be undone.

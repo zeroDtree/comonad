@@ -1,135 +1,205 @@
 # Comonad in a terminal
 
-The CLI runs the same agent, tools and checkpoint journal as the VS Code workspace extension.
-It has its own sessions and plugin copies.
-For a first run, use a small workspace and a provider you control.
+Use `run` for one prompt, `chat` for an interactive session or [ACP](../architecture/acp) to connect an editor.
+The CLI shares the agent, tools and journal implementation with VS Code.
+The two applications keep separate histories and plugin copies.
 
 ## Install a local build
 
-Use Node.js 22.16 or later in the 22.x line, or Node.js 24 or newer.
-From the repository root, [build the archives](/development#build-and-test) and install the CLI tarball.
-The installer fetches two public tokenizer packages.
-The commands below use a user-owned prefix on macOS or Linux.
+Use Node.js 22.16 or later in the 22.x line, or Node.js 24 or newer, with `node:sqlite` enabled for session writes.
+To [build from source](/development#package-and-verify), use Node.js 24 and pnpm 11.9.0 in the repository root.
+Run `pnpm install --frozen-lockfile` followed by `pnpm release:local`.
+
+On macOS or Linux, install the archive into a user-owned prefix.
+If you already have the tarball, replace the path below.
+npm retrieves two tokenizer dependencies.
 
 ```sh
 npm install --global --prefix "$HOME/.local" --ignore-scripts ./dist/release/comonad-cli-*.tgz
 export PATH="$HOME/.local/bin:$PATH"
 comonad --version
 comonad --help
+comonad-ssh --help
 ```
+
+Open a small project and run `comonad config show`.
+Check `workspace`, `trusted` and `settings` before making changes.
+The CLI and VS Code workspace extension can share the same user settings file on one machine.
+To isolate an experiment, set `COMONAD_HOME` to a new private directory outside the project before adding a provider.
+Comonad appends `.comonad/` to that path.
 
 ## Connect a model
 
-This example uses an existing OpenAI-compatible server.
-Replace its URL and model name with yours and supply `LOCAL_MODEL_KEY` through your environment or secret manager.
+This command configures a custom OpenAI Chat Completions provider.
+Choose a fresh lowercase ID, as `config provider` replaces a matching user entry and selects its model.
+Use your HTTP(S) base URL without a query or fragment and replace `example` with the actual model ID.
+Supply `LOCAL_MODEL_KEY` in the environment.
 
 ```sh
 comonad config provider lab http://127.0.0.1:8080/v1 --model example --key-env LOCAL_MODEL_KEY
-comonad model list
-comonad run "Summarize this directory"
+comonad model list --json
+comonad run --json "Reply with OK without using tools."
 comonad chat
 ```
 
-`config provider` writes to the user settings file and selects the new model.
-A later `comonad config model lab:example` changes the selection.
-`comonad config show` and `model list` work offline.
-Use `COMONAD_HOME` to change the directory containing `.comonad/`.
-For example, set it to an empty private directory before configuring a separate test profile.
+`model list` shows the default model for each effective provider offline.
+The next line sends a real prompt and may incur a charge.
+Look for `"status":"ok"` in the final event before opening a chat.
 
-The CLI prefers an environment credential unless the provider sets `keySource`.
-On POSIX systems, pipe a single line from a secret manager to `comonad config set-key lab` to store a private credential.
-Use `comonad config delete-key lab` to remove it.
+Set a user default with `comonad config model lab:example` or pass `--model lab:example` to `run` to select a model for a turn.
+Restart open CLI or ACP processes to pick up changes to settings.
+
+The CLI prefers environment credentials unless the provider specifies `keySource`.
+The CLI cannot read VS Code SecretStorage.
+On POSIX, pipe a single line from a secret manager to `comonad config set-key lab` to store an unencrypted, owner-only credential for a user provider.
+Use `comonad config delete-key lab` to remove the stored key.
+Providers with the same base URL can share that key.
 On Windows, use environment credentials and grant trust per invocation.
 
 ## Control what a turn can do
 
-Projects start untrusted.
-Read the project configuration before granting trust.
-`--trust` applies to this invocation, `comonad config trust` remembers the current workspace and `comonad config untrust` revokes that grant.
+New workspaces start untrusted.
+Review the project configuration before granting trust.
+`--trust` applies once, `comonad config trust` remembers a POSIX workspace and `comonad config untrust` revokes that grant.
 Select another workspace with `--cwd DIR`.
 
 | Option | Effect in a trusted workspace |
 | --- | --- |
-| `--allow-write` | Allow file edits subject to the session's permissions and approvals |
-| `--allow-shell` | Enable sandboxed commands and Git inspection within the applicable policy |
-| `--allow-network` | Allow tools with network access under the configured policy |
+| `--allow-write` | Allow file edits subject to session policy and approvals |
+| `--allow-shell` | Enable sandboxed commands and Git inspection when a usable OS sandbox is available |
+| `--allow-network` | Allow network tools under the configured policy |
 | `--allow-hooks`, `--allow-mcp` | Start configured hooks or MCP connections |
-| `--allow-plugins` | Load project JavaScript in the CLI process, with full process access |
+| `--allow-plugins` | Load project JavaScript with full process access |
 
-In a terminal, an interactive session can ask before editing.
-For a script, use explicit grants.
+In a trusted interactive session the agent can ask before editing.
+Interactive mode requires terminals on stdin and stderr with `--json` off.
+Piped runs, JSON runs and ACP need `--allow-write` for edits.
 An unanswered approval is denied.
-An explicit grant cannot override a lower policy limit.
-The model request still sends context to the configured provider.
-See [security and trust](/architecture/security) before enabling executable integrations.
+Flags cannot override a stricter session policy.
+Model calls still send context to the provider even when network tools are disabled.
+See [security and trust](../architecture/security) for the effective limits.
 
 ## Continue work
 
-```sh
-comonad session list --json
-comonad session resume SESSION_ID
-comonad run --session SESSION_ID --json "Summarize the remaining changes"
-```
+Run `comonad session list --json` and replace `SESSION_ID` with the `id` of a saved chat in this workspace.
 
-Use `/new`, `/fork`, `/context`, `/resume` and `/exit` inside `chat`.
+| State | Next action |
+| --- | --- |
+| `suspended: false` | Reopen with `comonad chat --session SESSION_ID` or send a new prompt with `comonad run --session SESSION_ID --json "What remains?"` |
+| `suspended: true` | Inspect the previous outcome first. To continue, run `comonad session resume SESSION_ID` without a new prompt |
+| Another client holds the session | Close that client and reopen the chat. See [ownership](../architecture/harness#single-writer) |
+
+Use `/new` for a draft, `/fork` to branch, `/context` to inspect context, `/resume` to continue a pause and `/exit` to leave `chat`.
 Press Ctrl+C to cancel.
-A noninteractive resume with no new prompt returns the last assistant message or explicitly resumes a suspended turn.
-A disconnected bridge may have already sent the model request.
-Inspect the session before deciding to retry.
+
+Without a prompt, `session resume` opens a terminal chat or returns the last assistant reply in noninteractive mode for a settled turn.
+For a suspended turn it **retries work** even with `--json`.
+An earlier request may already have reached the provider.
 
 ## Read JSON Lines
 
-`comonad run --json` writes one JSON object per line.
-Each event has `version: 1`, `sessionId`, `turnId` and `type`.
-A turn starts with `start`, may emit `delta`, `notice`, `tool`, `approval` and `question`, then finishes with one `end`.
-Use `end.text` for the complete result or concatenate the deltas for a live view.
-Diagnostics go to stderr.
+`comonad run --json` writes one event per line on stdout and diagnostics on stderr.
+A prompt can also arrive on stdin, for example `printf '%s\n' 'Summarize this directory' | comonad run --json`.
+The CLI trims piped prompts and limits them to 1 MiB.
+Each event carries `version: 1`, `sessionId`, `turnId` and `type`.
 The list commands return a single JSON array.
+
+| Event | Fields for consumers |
+| --- | --- |
+| `start` | Save the session ID for future turns and group events by turn ID |
+| `delta`, `notice` | `text` contains a reply fragment or a separate notice |
+| `tool` | `callId`, `name`, `state` and optional denial `reason` |
+| `approval`, `question` | `tools` and `decision`, or `question` and `answered` |
+| `end` | One final `status`, `exitCode`, `text` and, for a pause, `outcome` |
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Completed |
 | 1 | Failed |
-| 2 | Invalid invocation, which may fail before a turn starts |
+| 2 | Invalid invocation, possibly before a turn starts |
 | 3 | Tool access denied |
 | 4 | Paused, inspect `outcome` before resuming |
 | 130 | Cancelled |
 
-For an editor integration, launch [`comonad acp`](/architecture/acp) on a separate stdio connection.
+### Check a turn in Python
+
+The example reads events as they arrive, prints the final text once and propagates the exit code.
+If the pipe closes without an `end` event, check the saved session before retrying.
+
+```python
+import json
+import subprocess
+import sys
+
+p = subprocess.Popen(
+    ["comonad", "run", "--json", "Summarize this project."],
+    stdout=subprocess.PIPE, text=True, encoding="utf-8",
+)
+end = None
+for line in p.stdout:
+    event = json.loads(line)
+    if event["version"] != 1 or end is not None:
+        raise ValueError("Unexpected event after end or unsupported version")
+    if event["type"] == "end":
+        end = event
+
+code = p.wait()
+if end is None or end["exitCode"] != code:
+    sys.exit(f"Incomplete turn or invalid invocation (exit {code})")
+print(end["text"], file=sys.stderr if code else sys.stdout)
+if code == 4:
+    print(end["sessionId"], end.get("outcome"), file=sys.stderr)
+sys.exit(code)
+```
 
 ## Install the PDF reader
 
 ```sh
 comonad plugin list
 comonad plugin install comonad-plugin-pdf
-comonad plugin uninstall comonad-plugin-pdf
+comonad plugin list --json
 ```
 
-The CLI manages the bundled IDs under `~/.comonad/state/extensions/`.
-The PDF reader needs the reference service and is optional.
-Formula rendering needs the editor's chat webview.
+The CLI manages bundled IDs under `~/.comonad/state/extensions/`.
+The PDF reader requires the reference service and is optional.
+Run `comonad plugin uninstall comonad-plugin-pdf` to remove the CLI copy.
+Formula rendering requires the editor's chat webview.
 
 ## Use a model on the SSH client
 
-Install both CLI commands locally and install `comonad` on the remote POSIX host.
-Configure a local provider and verify the server's SSH host key first.
-The server must allow a reverse forward restricted to loopback.
-Use an SSH server configured with `GatewayPorts no` or `clientspecified`.
+Install both CLI commands locally and `comonad` on the remote POSIX host.
+Configure a local provider and verify the SSH host key first.
+The server must permit reverse forwarding restricted to loopback with `GatewayPorts no` or `clientspecified`.
 
 ```sh
 comonad-ssh --cwd /srv/project build-host -- --model local/lab:example --json "Summarize the project"
 ```
 
+Replace `build-host` with your OpenSSH alias and `/srv/project` with an absolute path on that host.
 The wrapper starts one local model service and one remote `run`.
-Use `--local PATH` and `--remote PATH` before the hostname if either executable is outside the login PATH.
-Only ordinary prompt text belongs on the command line.
-The prompt can be visible in process listings.
-See [hosts and transport](/architecture/hosts-and-transport) for credential flow and failure handling.
+Put `--local PATH` or `--remote PATH` before the hostname if either executable is outside the login PATH.
+Options after `--` belong to the remote CLI.
+`local/` selects the client-side provider while the session, tools and project trust stay on the remote host.
+The prompt may appear in process listings, so keep secrets out of command arguments.
+See [hosts and transport](../architecture/hosts-and-transport) for credential flow.
 
-If the connection breaks after dispatch, inspect the `end` event and the remote history first.
+If the connection breaks after dispatch, inspect the `end` event and remote history first.
 An unknown outcome can mean the previous request was already billed.
-To deliberately retry a paused turn, repeat the workspace and relevant permission flags.
+To deliberately retry a paused turn, repeat the workspace and the permission flags you still need.
 
 ```sh
 comonad-ssh --cwd /srv/project --resume SESSION_ID build-host -- --json
 ```
+
+## Diagnose a failed run
+
+| Symptom | First check |
+| --- | --- |
+| `Command not found` | Run `command -v comonad` in the launching shell and check its `PATH` |
+| Empty model list | Check `config show` for the intended profile and workspace. Comonad Local uses a separate configuration |
+| Model listed but the first turn fails | Check the URL, model ID and whether the process receives the configured key variable. Keep the value out of logs |
+| `Chat requires a terminal` | Use `run --json` with a prompt or pipe for automation |
+| Shell tools missing | Check trust, `--allow-shell`, session policy and OS sandbox support |
+| No saved sessions | Check the working directory and `COMONAD_HOME`. VS Code and CLI have separate histories |
+
+See [troubleshooting](/guide/troubleshooting) for more checks.

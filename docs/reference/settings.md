@@ -1,221 +1,271 @@
 # Settings
 
-Settings live in Comonad's own files, not in VS Code's configuration:
+Run **Comonad: Open Settings** in VS Code and check **Scope** before editing.
+For the first model, start with [Add a provider](/guide/models#add-a-provider).
+For terminal options, see [CLI](/guide/cli).
 
-| Scope | Where it lives | What it is |
+## Choose the scope
+
+| Scope | Location | Affects |
 | --- | --- | --- |
-| **User** | `~/.comonad/settings.json` | Defaults for every workspace |
-| **Workspace** | `<workspace>/.comonad/settings.json` | This workspace only; provider entries override the same ids |
-| **Session** | The active chat record (`sessions/<id>.json`) | This chat only; sparse overrides over User/Workspace |
+| **User** | `~/.comonad/settings.json` on the workspace host | Defaults for workspaces on this host |
+| **Workspace** | `<workspace>/.comonad/settings.json` | The first folder of a trusted workspace |
+| **Session** | The current chat record in `sessions/<id>.json` | Overrides for this chat only |
 
-Open **Comonad: Open Settings** and choose where to save with **Scope**. A fresh panel starts
-on **Workspace** in a trusted folder and **User** otherwise. A multi-root workspace uses the
-first folder. The panel reads and writes workspace settings only while the folder is trusted.
-Use bare keys such as `model` in the file.
+A new settings panel normally selects **Workspace** in a trusted folder and **User** elsewhere.
+The workspace layer is read and written only while the workspace is trusted.
+In a remote window, the workspace host's home may be on another machine.
+**Comonad Local** stores its own providers on the client in `~/.comonad-local/settings.json`.
+When a host sets `COMONAD_HOME`, its Comonad library paths start there in place of `~`.
 
-Expand **Compare values** under the scope selector to check the target file or chat and compare
-the values for this page. A setting follows **User → Workspace → Session**. For example, if
-User sets Read, Workspace sets Edit and this chat sets Plan, editing User shows Read while
-**Next turn** shows Plan. **Inherit** removes one override from the selected scope.
-In **Session**, **Clear this chat’s settings overrides…** lists and clears all overrides for
-the named chat. Messages and files are preserved. If the active chat changes during a
-confirmation, check the new title and try again.
+Expand **Compare values** to compare the selected layer and **Next turn**.
+A more specific layer wins in the order **User → Workspace → Session**.
+For example, if the three layers set Read, Edit and Plan respectively, editing User shows Read while the active chat still uses Plan.
+**Inherit** removes the selected override.
+In Session, **Clear this chat’s settings overrides…** lists the changes before clearing them and keeps messages and files.
+If you switched chats during confirmation, check the new title before retrying.
 
-**Session scope is for conversation behavior only.** It covers `model`, `reasoningEffort`,
-`contextWindow`, `contextForm`, `mode`, `approval`, `dangerousCommands`, `approvalResponse`,
-`network`, `sandboxMode`, `workingDirectory`, `commandTimeout`, `commandTimeoutOverride`,
-`denyReadPaths`, `planDirectory`, `budget`, `permissions`, `compactionHeadroom` and
-`compactionRetainPercent`. In Session, edit these on **Agent**, **Policies** and **Models**.
-Shared pages remain readable. Switch to **User** or **Workspace** to edit providers, routes,
-MCP servers, tools, prompts, subagents, plugins or display settings.
+**Session** supports the following keys on **Agent**, **Policies** and **Models**.
 
-Provider entries are the exception: they are a **per-id overlay**. The effective list is the user
-layer first, then the workspace layer; a workspace entry replaces the same id in place, and a new
-id appends. `null` disables that provider in the scope that declares it. **There are no built-in
-providers**: with two empty layers there is nothing to run until you add one. The Advanced JSON box
-edits the selected scope's raw layer, not the effective list; `{}` means no overrides in that layer.
+| Group | Keys |
+| --- | --- |
+| Model and context | `model`, `reasoningEffort`, `contextWindow`, `contextForm`, `compactionHeadroom`, `compactionRetainPercent` |
+| Permissions | `mode`, `approval`, `dangerousCommands`, `approvalResponse`, `network`, `sandboxMode`, `permissions`, `denyReadPaths` |
+| Execution | `workingDirectory`, `planDirectory`, `commandTimeout`, `commandTimeoutOverride`, `budget` |
 
-The chat composer and the plan card's **Build** save choices in **Session**. A new chat inherits
-the file defaults. A fork copies the source chat's overrides. The [provider wizard](/guide/models#add-a-provider)
-lets you choose whether to change the model while saving a provider. Use `/model` for this chat
-and `/model default` to change the inherited default.
+Composer controls and the plan card's **Build plan** save choices in Session.
+A new chat inherits the file defaults and a fork copies its source chat's overrides.
+Use `/model` for one chat and `/model default` for the inherited default.
+Shared settings such as providers and display options remain readable in Session.
+Switch to **User** or **Workspace** to change them.
 
 ### Saving and finding a setting
 
-- Model selection, display and policy controls save as you change them. A running turn keeps
-  the policy it started with. Changes apply on the next turn. Switching work mode keeps the
-  tool definitions stable for the session.
-- Provider and MCP editors, model routing, prompts and tool layouts have explicit Save buttons.
-  When leaving an unsaved editor in the panel, choose **Save and continue**,
-  **Discard changes** or **Keep editing**. A failed save leaves the draft open.
-  Edits made during a save still need saving. Save before closing or reloading the panel.
-- Use search to jump to a setting, including controls inside collapsed groups. Each page keeps
-  its scroll position. With the scope selector focused, use the arrow keys to switch scopes.
+Use search to reach a control inside a collapsed group.
+Each page remembers its scroll position.
+Use the arrow keys while the scope selector has focus to change scope.
 
-This page lists the keys you are likely to change. The Settings panel documents each control; the
-JSON files hold the same names.
+Model, display and policy selectors save immediately.
+The current turn keeps its original policy and the next turn uses the new values.
+Changing work mode keeps the model's tool definitions stable.
+The provider, MCP, routing, prompt and tool editors have explicit Save buttons.
+Before leaving an unsaved editor in the panel, choose **Save and continue**, **Discard changes** or **Keep editing**.
+A failed save preserves your draft.
+Save again if you edited it during a save, and save before closing or reloading the panel.
+
+### Edit a file directly
+
+Use a JSON object with bare keys in Comonad’s own settings file.
+For example, merge these fields into the existing object to set read-only defaults without changing your providers.
+
+```json
+{
+  "mode": "ro",
+  "sandboxMode": "workspace-read",
+  "network": false
+}
+```
+
+Run `/permissions` in the chat to check the next turn.
+If a file contains invalid JSON, Comonad reads that layer as empty, logs the error and backs up the malformed file before replacing it.
+Check **Comonad: Show Log** and repair the file before saving other changes.
 
 ## Model
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `model` | `auto` | `auto` prefers a local model with a key, then the first local model. With no local models it uses the workspace host. For a specific model use `local/<provider>[:<model>]` / `remote/<provider>[:<model>]`. A bare `provider[:model]` means the remote host. With no providers, `auto` is not runnable |
-| `providers` | `{}` | Remote-host providers: `{ "deepseek": { "base": "…", "model": "deepseek-flash" } }`. The key names the provider unless `"provider"` says otherwise. A workspace map is a per-id overlay; `null` disables an id in that scope. `keyEnv` (or `null` to clear it), `keySource`, paths, headers, options, retry and the `fallback` chain ride on the entry. `"wire"` pins one of the provider's API families; otherwise the model catalog's family selects it. `"timeouts": { "connectMs", "idleMs", "progressMs" }` overrides the liveness clocks. Keys are endpoint-scoped: a workspace key overrides the user key for the same endpoint; a missing workspace key falls back to the user key. Local providers use their own file below. See [Models](/guide/models) |
-| `modelRoutes` | absent | Per-purpose model overrides (`{compaction, softRoute, hook, dangerReview}`, each a scoped ref or `auto`). A `local/...` route runs on the local host; absent uses the chat's own model |
-| `reasoningEffort` | `auto` | Use `auto`, `none` (Off) when supported, or an available level. The saved preference stays in place if the model uses another level (`Max → High`). Settings → Models and the chat model menu both edit it |
-| `contextWindow` | `0` | Override the model's input window; `0` uses the provider. The menu offers the declared window and the fixed sizes below it. Settings → Models and the chat model menu both edit it |
+| `model` | `auto` | Prefer a local choice with credentials, then the first local choice, then the workspace host. Use `local/<provider>[:<model>]` or `remote/<provider>[:<model>]`. Unscoped IDs use the workspace host |
+| `providers` | `{}` | Workspace-host providers keyed by instance ID. Each entry needs `base` and `model`. Set an ID to `null` to disable it |
+| `modelRoutes` | `{}` | Set a model reference or `auto` per purpose (`compaction`, `softRoute`, `hook`, `dangerReview`). An omitted route uses the chat model |
+| `reasoningEffort` | `auto` | Use the provider default, `none` when Off is supported, or an available level. The saved preference survives a model-specific adjustment |
+| `contextWindow` | `0` | Override the input window in tokens. Zero uses the model window. Settings and the chat menu both offer window and reasoning controls |
 
-> Changing this value (or a provider's `thinkingDisplay`) mid-conversation invalidates the
-> endpoint's prompt cache for the next request. A cache write is the price of a new depth.
+Comonad ships provider presets but no configured provider.
+The workspace host merges `providers` by ID, starting with User.
+A Workspace entry replaces the entire matching entry in place or appends a new ID.
+In **Advanced JSON**, `{}` clears overrides for that layer.
+Each layer accepts up to 64 entries.
+The key identifies the provider definition unless the entry specifies `provider`.
+
+Use `keyEnv` for environment variable names (`null` clears the list) and `keySource` for the preferred credential source.
+Stored keys are scoped to endpoints.
+The Workspace key for the same endpoint takes precedence over User, falling back to User if missing.
+Legacy `profiles` and their keys are not migrated.
+Set paths, headers, options, retry, `fallback` and `timeouts` (`connectMs`, `idleMs`, `progressMs`) on the entry.
+Use `wire` to pin a protocol family when catalog-based routing does not fit.
+See [Models](/guide/models).
 
 ### Where a model's facts come from
 
-Window, output cap and thinking rungs are **not** copied into the client by hand when the endpoint
-publishes them. Three sources are folded **field by field**, highest first:
+For each field, Comonad checks these sources in order.
 
-1. `providers.<id>.models.<model>` — your own override on the entry.
-2. The endpoint's model listing — Anthropic's `/v1/models` returns the window, the output cap, the
-   effort rungs and the thinking types; Gemini's returns the two limits.
-3. The provider definition's built-in table — a curated fallback, used for what the listing does not
-   say (and for endpoints that list nothing).
+1. Your `providers.<id>.models.<model>` override.
+2. Metadata supplied by the endpoint, such as the window, output limit and supported reasoning levels.
+3. The provider definition's built-in fallback table.
 
-A field that is absent says nothing: an endpoint that mentions only "thinking is supported" does not
-erase the rungs a table spelled out. When the endpoint and the table disagree the endpoint wins, and
-the disagreement is written to the `Comonad` output channel rather than silently dropped.
-
-The menu distinguishes unknown support from a model that explicitly has no selectable effort levels. For unconfirmed models it identifies any levels inferred from
-the protocol. **Off** appears only when the model can disable reasoning.
-
-Legacy `profiles` arrays and old per-profile key ids are not read or migrated; provider entries live in `providers` and keys are endpoint-scoped.
-
-Local providers are configured by **Comonad Local** in its own file on your computer:
-`~/.comonad-local/settings.json`. They do not appear in the remote settings file. Model refs are
-scoped: `local/<provider>[:<model>]` or `remote/<provider>[:<model>]`; a bare provider id is the
-remote host.
+A missing field leaves the next source available.
+A listing can report reasoning support without replacing the level names in the fallback table.
+When the endpoint and fallback disagree, the endpoint wins and Comonad reports the discrepancy in its output channel.
+The menu marks inferred levels for unconfirmed models and shows **Off** only when supported.
+Changing reasoning options can affect prompt cache reuse depending on the endpoint.
 
 ### Provider presets
 
-Choose a preset in **Add provider…**. The wizard creates the entry when you confirm.
+Choose a preset in **Add provider…**.
+The wizard creates the entry when you confirm.
 The full table is in [Models](/guide/models#presets).
 
 ## Context compaction
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `compactionHeadroom` | `20000` | Summarize when fewer than this many tokens remain before the window is full; checked before every model request. `0` turns proactive compaction off. Capped at half the window |
-| `compactionRetainPercent` | `10` | Percent of the window kept verbatim after a summary; the newest turn is always kept |
+| `compactionHeadroom` | `20000` | Summarize before a request if fewer tokens remain than this threshold. Range 0–2,000,000, capped at half the window. Zero disables proactive compaction |
+| `compactionRetainPercent` | `10` | Keep this percentage of the window verbatim after summarizing (5–80). Always retain the newest turn |
 
 ## Chat display
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `displayForm` | `rendered` | `rendered`, `token` or `raw` for the whole transcript |
-| `contextForm` | `rendered` | What a chat sends back to the model |
+| `displayForm` | `rendered` | Display the transcript as `rendered`, `token` or `raw` |
+| `contextForm` | `rendered` | Choose the form sent back to the model from the same three options |
 | `toolCard` | `collapsed` | Tool card starts as `collapsed`, `preview` or `open` |
 | `autoCollapseProcess` | `false` | Fold thinking and successful tool calls under **Process** above a completed answer. Calls needing attention and plan cards stay visible |
-| `promptFoldLines` | `10` | Lines a long prompt keeps before it folds; **Show more** opens the rest. 3–40 |
+| `promptFoldLines` | `10` | Lines a long prompt keeps before it folds. **Show more** opens the rest. 3–40 |
 | `chatWindow` | `false` | Open the chat in its own floating window |
 | `excludeGitignoredFromReferences` | `true` | Leave files and folders matched by the workspace's `.gitignore` out of the `@` picker and folder overview. An explicit `@path` still resolves |
 | `excludeComonadFromReferences` | `true` | Leave the workspace's `.comonad` folder out of the `@` picker and folder overview |
-| `grepMaxHits` | `1000` | Default maximum matches returned by `grep_files`; a call may pass `max` to override it. 50–5000 |
+| `grepMaxHits` | `1000` | Default maximum matches returned by `grep_files` (50–5,000). A call can pass `max` to override it |
 
 ## Notifications
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `questionNotification` | `true` | Show a VS Code notification with an **Open Chat** action when a question waits for an answer and the chat panel is closed; the question stays pending either way |
+| `questionNotification` | `true` | Show a VS Code notification with an **Open Chat** action when a question waits for an answer and the chat panel is closed. The question stays pending either way |
 
 ## Policy and workspace
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `mode` | `sw` | Work mode: `chat`, `ro`, `sw`, `aw` or `plan`. The mode is a hard ceiling: the effective capability set can only narrow it |
-| `approval` | `manual` | Tool approval policy: `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept`, `universal_reject` |
-| `dangerousCommands` | `ask` | What a dangerous-command confirmation becomes: `ask` shows it, `allow` runs it, `llm_review` asks a separate one-shot LLM and falls back to you when that model declines or cannot answer |
-| `approvalResponse` | `ask` | Approval response policy: `ask` sends the request to a surface and fails closed; `never` denies without asking |
-| `network` | `false` | Network access policy: network tools and network inside the shell sandbox; loopback stays available |
-| `sandboxMode` | `workspace-write` | Sandbox mode: `workspace-read` (Workspace read), `read-only` (Read only), `workspace-write` (Workspace write), `no-sandbox` (No sandbox). Without an OS sandbox, only No sandbox is effective |
+| `mode` | `sw` | `chat` (Chat), `ro` (Read), `sw` (Edit), `aw` (Execute), `plan` (Plan). An unknown stored mode falls back to `ro` |
+| `approval` | `manual` | Unmatched calls use `manual`, `whitelist_accept`, `blacklist_reject`, `universal_accept` or `universal_reject` |
+| `dangerousCommands` | `ask` | When policy flags a dangerous command, `ask` requests confirmation, `allow` permits it and `llm_review` asks a separate model before falling back to confirmation |
+| `approvalResponse` | `ask` | `ask` requires a response and denies when no surface is available. `never` denies all confirmation requests |
+| `network` | `false` | Controls network tools and sandboxed shell networking. Local loopback remains available |
+| `sandboxMode` | `workspace-write` | See the five read and write scopes below |
 | `denyReadPaths` | `.env`, `**/.env` | Paths the file tools and sandbox refuse to read |
-| `scratchCleanup` | `on-open` | Sweep stale session scratch trees at startup (`on-open`) or only from `/clean` / the Settings button (`manual`) |
-| `scratchRetainDays` | `7` | Days a scratch tree may sit unused before a sweep removes it; `0` removes every stale tree |
+| `scratchCleanup` | `on-open` | Clean stale scratch trees on startup or select `manual` for `/clean` and the Settings button only |
+| `scratchRetainDays` | `7` | Days to retain idle scratch trees (0–365). Zero removes every stale tree |
 | `workingDirectory` | workspace root | Working directory for file and shell tools |
 | `planDirectory` | `.comonad/plans` | Workspace-relative folder for plan files |
 | `allowFullAccess` | `true` | Offer the Unrestricted preset |
 | `commandTimeout` | `60` | Fallback shell timeout in seconds |
 | `commandTimeoutOverride` | `false` | Always use that value and ignore the model's timeout |
-| `budget` | `{turns:0, tools:0, tokens:0, milliseconds:0}` | Four independent hard budgets for the main agent; `0` means no limit |
-| `budgetUsd` | `0` | Session cost alert in US dollars; `0` means no alert |
-| `subagentBudget` | `{turns:24, tools:100, tokens:0, milliseconds:0}` | Child budget under `subagentBudgetMode: custom`; a role or task can only tighten each dimension |
-| `subagentBudgetMode` | `inherit` | `inherit` copies the main agent's four limits; `custom` spends `subagentBudget` |
-| `subagentConcurrency` | `4` | Global cap on active worker/verifier children across all chats; 1..32 |
-| `orchestrationMode` | `model` | `model`: the Orchestrator delegates each batch; `auto`: the runtime starts ready nodes itself |
-| `backgroundNotifications` | `true` | Wake the main agent with a runtime task update when background work settles or pauses; off keeps updates in the inbox for the next user turn |
-| `permissions` | `{allow:[], ask:[], deny:[]}` | User rules; see [Safety](/guide/safety#_3-user-rules) |
-| `subagents` | `{}` | Per-role subagent grants: `files` (tracked file tools) and `test` (`run_shell_test`). Defaults come from the role table: `coder`, `tester`, `data-analyst` and `scientist` get both; `technical-writer` gets files; `math-researcher` gets test; every other built-in is read-only. |
+| `budget` | `{"turns":0, "tools":0, "tokens":0, "milliseconds":0}` | Independent limits on model requests, tool calls, tokens and elapsed time per root turn. Zero means unlimited |
+| `budgetUsd` | `0` | Session cost alert in USD. Zero disables the alert |
+| `permissions` | `{"allow":[], "ask":[], "deny":[]}` | User rules evaluated in order of deny, ask, allow before approval policy |
+
+### Sandbox modes
+
+| Value | Read scope | Write scope |
+| --- | --- | --- |
+| `workspace-read` | Workspace and system runtime | None |
+| `read-only` | Any readable path | None |
+| `workspace-only` | Workspace and system runtime | Workspace |
+| `workspace-write` | Any readable path | Workspace |
+| `no-sandbox` | No sandbox path limit | No sandbox path limit |
+
+Other checks still apply, including the tool's capability and explicit denied paths for file tools.
+When the editor host has no OS sandbox, only `no-sandbox` is effective.
+A read-only shell or a scratch-only test still requires an OS sandbox.
+Under `blacklist_reject`, calls with `rw`, `shell_test`, `shell_rw` or `rw_plan` are denied unless an earlier rule decides the call.
+See [Safety](/guide/safety) for rules and approvals.
 
 ## Graph
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `graph` | shipped `agent` loop | Mermaid source for the Graph plugin's named graphs; empty uses the shipped graph. Set it in the User or Workspace settings file. |
+| `graph` | shipped `agent` loop | Mermaid source for one or more graphs. Empty uses the shipped graph. Set it in the User or Workspace settings file |
 
-Only the default graph runs a turn; named graphs remain available to plugins through
-`ctx.graphs.get(id)`. See [Graphs](/guide/graphs).
+Only the default graph runs a turn.
+Plugins can retrieve other named graphs with `ctx.graphs.get(id)`.
+See [Graphs](/guide/graphs).
 
 ## Orchestrator and subagents
 
-`subagents` overrides the default grant of a role:
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `subagents` | `{}` | Override the built-in grants for individual roles |
+| `subagentBudgetMode` | `inherit` | Use the parent's four limits (`inherit`) or `subagentBudget` tightened by role (`custom`) |
+| `subagentBudget` | `{"turns":24, "tools":100, "tokens":0, "milliseconds":0}` | Child budget under `subagentBudgetMode: custom`. A role or task can only tighten each dimension |
+| `subagentConcurrency` | `4` | Global cap on active workers and verifiers across chats (1–32) |
+| `orchestrationMode` | `model` | `model` dispatches each batch explicitly. `auto` starts ready tasks as dependencies are accepted |
+| `backgroundNotifications` | `true` | Allow an idle chat to wake for settled or paused tasks. When off, updates stay in the inbox for the next user turn |
+
+`files` grants tracked file tools and `test` grants `run_shell_test`, subject to the parent's policy.
+The built-in `coder`, `tester`, `data-analyst` and `scientist` have both.
+`technical-writer` gets only `files` and `math-researcher` gets only `test`.
+Other built-in roles and custom roles start read-only.
+Explicit entries replace both switches for a role, so an omitted switch is off.
+
+For example, the following settings give `coder` both grants, `tester` only scratch tests and a [custom role](/guide/extend#subagent-roles) file access.
 
 ```json
 {
   "subagents": {
     "coder": { "files": true, "test": true },
-    "tester": { "files": true, "test": true },
+    "tester": { "files": false, "test": true },
     "technical-writer": { "files": true },
-    "my-writer": { "files": true }
+    "writer": { "files": true }
   }
 }
 ```
 
-Read-only tools are always available.
-`files` and `test` are the only grants.
-Policy inheritance, budgets and notification turns are documented in
-[Safety](/guide/safety#orchestrator-and-subagents) and [Orchestration](/guide/orchestration).
-The keys themselves are in the policy table above.
+Read-only calls still require a matching capability, an enabled tool and an approval decision that permits the call.
+See [Orchestration](/guide/orchestration) for limits, scheduling and verification.
 
 ## MCP
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `mcpServers` | `{}` | Map of server id to `{ command, args, env }` or `{ url, headers }`. Optional fields: `enabled`, `capability`, `writeTools`, `exclude`, `overrides`, `timeoutMs`. See [Extending](/guide/extend#mcp) |
+| `mcpServers` | `{}` | Map of server ID to `{ command, args, env }` or `{ url, headers }`. Optional fields include `enabled`, `capability`, `writeTools`, `exclude`, `overrides`, `timeoutMs`. See [Extending](/guide/extend#mcp) |
 
 A Workspace `mcpServers` value replaces the **entire** User list, including when it is `{}`.
-To start from inherited servers, use **Copy User list to Workspace…**. Review the draft for
-environment values and HTTP headers before saving to the workspace file. **Use User server list**
-removes the Workspace override.
+To start from inherited servers, use **Copy User list to Workspace…**.
+Review the draft for environment values and HTTP headers before saving to the workspace file.
+**Use User server list** removes the Workspace override.
 
-The form preserves extra fields in **Advanced JSON** when you edit one setting. Check the
-fields listed for removal before changing transport. If a save succeeds but the server fails
-to start, check **Running servers** and click **Reload** to retry the saved active list.
+The form preserves extra fields in **Advanced JSON** when you edit one setting.
+Check the fields listed for removal before changing transport.
+If a save succeeds but the server fails to start, check **Running servers** and click **Reload** to retry the saved active list.
 Reload keeps unsaved edits in the panel.
+
+## Prompts and tools
+
+| Key | Default | Purpose |
+| --- | --- | --- |
+| `prompts` | Built-in block order | Array of `{id, enabled, prefix}`. Change the static introduction or turn a block off. Unlisted blocks are appended with their default text |
+| `toolPrompts` | `[]` | Array of `{name, enabled}`. Unlisted tools follow in alphabetical order. Unavailable plugins keep their saved position and switch |
+
+Use **Settings → Prompts** to inspect the assembled messages and **Tools** to check the tool list.
+An enabled tool still passes through the [execution policy](/reference/tools).
 
 ## Skills
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `skills` | `true` | Put the skill metadata index in the system prompt. It gates the index only: `$name` mentions and the `skill` tool keep working with it off. To remove those too, turn off the `tools-skill` or `catalog` row in `cordis.yml` |
-| `instructions` | `true` | Load project instructions (`COMONAD.md`, `AGENTS.md`, `.comonad/instructions.md`) into the prompt |
-| `memory` | `true` | Load agent-owned `MEMORY.md` into the prompt |
+| `skills` | `true` | Include the skill metadata index in the system prompt when the `skill` tool is available. Disabling the index leaves the tool and explicit skill picks available |
+| `instructions` | `true` | Include trusted project instructions (`COMONAD.md`, `AGENTS.md`, `.comonad/instructions.md`) in the prompt |
+| `memory` | `true` | Include the agent's `MEMORY.md` in the prompt |
 
-The four skill roots are fixed; there is no per-source toggle. See [Skills](/guide/skills).
+Comonad checks four sources, each with user and project locations.
+See [Skills](/guide/skills).
 
 ## Checkpoints
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `checkpoints` | `true` | Journal every file the agent writes |
+| `checkpoints` | `true` | Journal edits made through tracked file tools. Shell writes are outside this journal |
 
-The `checkpoints` setting journals file-tool writes.
 Turning off the `checkpoints` plugin row removes the service and the review commands with it.
 See [Checkpoints](/guide/checkpoints).
 
@@ -223,16 +273,18 @@ See [Checkpoints](/guide/checkpoints).
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `excludeComonadFromReview` | `true` | Leave files under the workspace's `.comonad` folder out of the pending list, the Review tab and Keep All / Undo All. They stay pending in the journal and come back when this is off; `Comonad: Review Changed File` still opens one explicitly. A custom `planDirectory` outside `.comonad` is not hidden |
+| `excludeComonadFromReview` | `true` | Leave files under the workspace's `.comonad` folder out of the pending list, the Review tab and Keep All / Undo All. They stay pending in the journal and come back when this is off. `Comonad: Review Changed File` still opens one explicitly. A custom `planDirectory` outside `.comonad` is not hidden |
 
 ## Tokenizers
 
 | Key | Default | Purpose |
 | --- | --- | --- |
-| `tokenizerDir` | empty | A local tokenizer folder (`src/tokenizers` layout) for the tokenizer files it ships; downloaded and cached tokenizers are used otherwise |
+| `tokenizerDir` | empty | Path to a local checkout containing `src/tokenizers` |
 
-Tokenizers make token counts exact for the context budget, compaction and `/context`. Models with a
-published tokenizer are downloaded on first use; OpenAI-family models use `tiktoken`'s encodings.
+OpenAI-family models use `tiktoken` encodings.
+For other supported models, Comonad uses a locally supplied file or caches a published tokenizer on first use when network access permits.
+While loading, offline without a cached file or without a matching tokenizer, Comonad estimates from byte length.
+Treat the counts in `/context` as estimates in those cases.
 
 ## Next
 

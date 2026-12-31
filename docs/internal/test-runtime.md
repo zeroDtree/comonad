@@ -1,10 +1,12 @@
-# Test runtime: the sandbox broker
+# Testing nested VS Code sessions
 
-The outer runtime applies the OS sandbox. A test shell runs inside one,
-so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one-way, and a second
-`apply` returns `EPERM`. The nested editor suite delegates to the capability broker in the outer extension host.
+Use this guide for the opt-in tests that launch VS Code inside a test shell.
+For ordinary extension, browser and paired tests, follow [build and test](../development.md).
+The outer runtime already applies an OS sandbox.
+On macOS a second sandbox application can fail with `EPERM`.
+The nested editor suite asks the outer host's capability broker to launch a separate constrained process.
 
-## Pieces
+## What runs where
 
 - `packages/harness/src/lib/scratch.ts` gives every session a short private scratch tree outside the
   workspace (`/private/tmp/comonad-<hash>` on macOS, `/tmp/...` on Linux). The length matters: VS Code
@@ -16,25 +18,26 @@ so a nested Comonad cannot call `sandbox-exec` itself: macOS makes a sandbox one
   request and the outer capability. The broker can only tighten; a request wider than the outer
   sandbox is `BrokerCapabilityDenied`.
 - `packages/harness/src/lib/broker-client.ts` is the nested side:
-  `COMONAD_BROKER_SOCKET`/`TOKEN` in the environment makes `run_shell*` ask the host instead of
+  `COMONAD_BROKER_SOCKET` and `COMONAD_BROKER_TOKEN` in the environment make `run_shell*` ask the host instead of
   calling `sandbox-exec`.
 - `scripts/broker-vscode` is a transparent launcher. `apps/vscode/.vscode-test.mjs` points
   `useInstallation` at it when a broker endpoint exists; the real VS Code is spawned by the broker
   with the scratch-write profile (install read-only, `ud`/`ext`/test copy writable).
 
-## A VS Code test run inside a test shell
+## How the nested suite runs
 
-1. Copy the repository into `$COMONAD_SCRATCH/repo` (or a subdirectory); keep `node_modules` a
-   read-only link to the host.
-2. Run `pnpm --filter comonad test` from the copy.
-   `apps/vscode/.vscode-test.mjs` finds the host
-   install through `COMONAD_WORKSPACE` (or `COMONAD_VSCODE_EXECUTABLE`), creates
-   `$COMONAD_SCRATCH/ud` and `ext`, checks the socket path length, and points `useInstallation` at
-   `scripts/broker-vscode`.
-3. The wrapper forwards the launch to the broker. The real VS Code runs as a child of the extension
-   host, not of the test shell, so it gets a fresh sandbox.
-4. The extension under test sees the child broker token. Its `run_shell*` calls are checked against
-   the VS Code profile; it can write the test copy and its own scratch, never the host workspace.
+Use the [broker tests](../../apps/vscode/src/test/broker.test.ts) to prepare the test copy.
+The test cases control the scratch directory and pass the capability to the child.
+
+1. The outer suite prepares a short private scratch path and copies the required application, package, plugin and test files there.
+   It excludes personal configuration, dependencies and test installations from the copy.
+2. The nested extension reuses the compiled test bundle and links to the outer editor dependencies.
+   The child test launcher clears `COMONAD_RUN_NESTED_E2E` to prevent recursion.
+3. The [editor test configuration](../../apps/vscode/.vscode-test.mjs) checks the socket path length and creates `ud`, `ext` and an isolated home underneath the scratch directory.
+   It chooses the executable via `COMONAD_VSCODE_EXECUTABLE` or the available host installation.
+4. The wrapper forwards the launch to the broker.
+   The child may write the test copy and its own scratch.
+   The original workspace and installation remain outside that write scope.
 
 ## Failure modes
 
@@ -71,4 +74,5 @@ Then verify the rest of the test matrix.
   nested `run_shell` can write the test copy while a write to the host workspace is refused.
 - Parallel subagents have separate sockets, tokens and scratch trees; a token from one session must
   not authenticate on another session's socket.
-- The profile must be checked with real `sandbox-exec`, not only broker unit tests.
+- Verify the profile with the platform sandbox and report skipped checks separately.
+  Record the OS, editor build and whether the broker launched a child in the test report.

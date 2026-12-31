@@ -1,5 +1,8 @@
 # Comonad 聊天与设置 UI 评审及优化计划
 
+> 这是实施前的检查清单。复核当前界面请对照[聊天](../zh/guide/chat.md)、[模型配置](../zh/guide/models.md)和[设置参考](../zh/reference/settings.md)。
+> 重跑交互测试可按[开发指南](../zh/development.md)准备无头浏览器。
+
 基于 `1.3.1`，提交 `3d61bce`，2026-12-31。
 本文保留实施前的复现结果，代码行号对应上述基线。请结合[实施与验收记录](./ui-implementation.md)和[两套参考产品的设计取舍](./ui-reference-review.md)查看目前的行为。
 [打开离线布局草图](./ui-layout-preview.html) 可切换场景、宽度和明暗主题。

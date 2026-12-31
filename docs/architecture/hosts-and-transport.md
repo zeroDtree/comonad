@@ -20,6 +20,24 @@ An explicit `local/` request requires a bridge.
 For a remote CLI run, use [`comonad-ssh`](/guide/cli#use-a-model-on-the-ssh-client) and select `--model local/lab:example`.
 Open the [remote guide](/guide/remote) for VS Code window placement.
 
+### What the model menu waits for
+
+`ModelHost.availableModels` checks up to four providers concurrently per menu refresh.
+It restores configured order before publishing choices so the fastest endpoint cannot change `auto` selection.
+Only the latest menu revision can replace the stored labels.
+
+`ModelCatalog` caches a successful listing in memory for ten minutes by default.
+The provider ID and a fingerprint of the endpoint, protocol, credential, headers, options and model rules identify a listing.
+Matching requests share a pending fetch.
+Cancelling one consumer leaves other readers connected.
+A late reply cannot replace a newer result after refresh or invalidation.
+
+A credential check for an explicit runtime provider can resolve the key without fetching the full menu.
+`auto` waits for the initial local catalog so it can honor local preference.
+Some gateways also need model metadata to select a wire protocol for inference.
+A visible model name alone cannot confirm that a real inference request will succeed.
+See [performance](/guide/performance) for how to separate menu latency and time to first text.
+
 ## Model RPC v3
 
 `packages/protocol` defines the protocol version and the `model.v1`, `model.streaming` and `model.complete` capabilities.
@@ -32,6 +50,12 @@ The shared RPC server in `packages/model-host` binds uploads and streams to thei
 It enforces 16 MiB per request, up to 256 KiB per upload chunk and at most eight simultaneous streams per connection.
 It also bounds pending events, total streamed bytes and active requests across clients.
 The provider runtime still owns protocol-specific retries and usage accounting.
+
+The bridge negotiates with `bridge.hello` before exchanging model messages.
+For large requests, `model.open` and `model.chunk` transfer the payload before `model.start`.
+The client drains events with `model.next` and can stop the stream with `model.cancel`.
+An empty queue can wait up to one second, but a new event wakes the reader immediately.
+The full limits live in `packages/protocol/src/capabilities.ts`.
 
 | Condition | Action |
 | --- | --- |
@@ -58,6 +82,17 @@ Use the same remote working directory and repeat only the grants you still inten
 The remote client receives prompts and replies, plus a short-lived ability to consume model service.
 Only use hosts you trust with those data and that cost.
 The installed CLI integration test exercises real OpenSSH forwarding against a temporary server.
+
+### Diagnose a bridge failure
+
+| Observation | Check |
+| --- | --- |
+| No handshake | Extension placement and versions for VS Code, or noninteractive SSH login and reverse forwarding for the CLI |
+| Connected but no usable model | Verify the provider on the host named by the model reference. The SSH service reads only local user providers |
+| Interrupted after dispatch | Inspect the remote session and pause outcome before considering `--resume` |
+
+`--fallback-model` is optional and only applies to eligible bridge failures where the request was never sent.
+It names a runtime provider on the workspace host, where a different credential and data policy may apply.
 
 ## Other protocols
 

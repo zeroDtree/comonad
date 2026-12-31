@@ -8,11 +8,11 @@
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zeroDtree/comonad-vscode-extension.git"
+    "url": "git+https://github.com/zeroDtree/comonad.git"
   },
-  "homepage": "https://github.com/zeroDtree/comonad-vscode-extension#readme",
+  "homepage": "https://github.com/zeroDtree/comonad#readme",
   "bugs": {
-    "url": "https://github.com/zeroDtree/comonad-vscode-extension/issues"
+    "url": "https://github.com/zeroDtree/comonad/issues"
   },
   "engines": {
     "vscode": "^1.137.0"

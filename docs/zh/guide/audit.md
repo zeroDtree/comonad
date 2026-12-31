@@ -1,12 +1,33 @@
 # 决策轨迹
 
-每个进入运行时策略管线的工具调用都会留下一条授权记录。它不会复制一份策略：每层只写一个不可变的
-决策节点，终态事件引用结束本次调用的节点。审计时从终态的 `trace_head_id` 出发，沿 `parent_id`
-一路回溯到根节点。
+如果某个工具被拒绝，或未经询问就执行了，可以用决策轨迹查看当时生效的规则。
+终态事件说明调用有没有进入执行阶段，执行是否成功还要看工具返回的结果。
+
+## 重建一个调用
+
+1. 在 VS Code 聊天中发送 `/audit`，列出最近 20 条终态事件。
+   按工具名和时间找到这次调用，复制 **call id**。
+2. 把该 ID 填入 `/audit <call_id>` 并发送。
+   请使用 Comonad 分配的 ID，它与模型服务商的调用 ID 不同。
+   也可以运行 **Comonad: Show Decision Trace**，选择事件后在 Markdown 标签页查看轨迹。
+3. 核对会话和回合，先看最后一步的决定，再回看之前的检查。
+
+| 轨迹中的记录 | 优先检查 |
+| --- | --- |
+| `capability` → `deny` | 工作模式、委派权限、工作目录或宿主可用的沙箱 |
+| `network` → `deny` | 网络访问策略 |
+| `rules` → `allow`，没有 `approval` 步骤 | 命中的放行规则优先于默认审批策略 |
+| `response` → `deny` | 请求遭拒、没有可用的审批方，或设置了 `approvalResponse: never` |
+| 出现 `dispatch_started`，随后工具报告失败 | 工具输出与执行环境 |
+
+如果知道挂起调用的 ID，可以用 `/audit <call_id>` 查看已经写入的步骤。
+**Terminal: none (suspended or incomplete)** 表示还没有终态事件。
+最近记录列表只显示已有终态事件的调用。
 
 ## 记录结构
 
-一个节点就是某一层的决定：
+每个节点记录一层检查的决定。
+以下示例简写了 ID。
 
 ```json
 {
@@ -26,21 +47,21 @@
 | 字段 | 含义 |
 | --- | --- |
 | `node_id` | 节点唯一标识 |
-| `parent_id` | 前一个节点；根节点为 `null` |
-| `call_id` | 审计用调用 id（UUID，不是供应商的 call id） |
+| `parent_id` | 前一个节点，根节点为 `null` |
+| `call_id` | Comonad 分配的调用 ID（UUID） |
 | `layer` | `capability`、`network`、`rules`、`approval`、`danger-review`、`response`、`sandbox`、`hook` 或 `plugin`。见[安全](/zh/guide/safety) |
 | `decision` | `allow`、`ask`、`deny` 或 `no_match` |
 | `matched_rule` | 命中的用户规则或策略项；没有则为 `""` |
 | `policy_revision` | 本次决定所使用的有效策略版本 |
-| `reason` | 简短的人类可读说明 |
+| `reason` | 简短的原因说明（可选） |
 
-只有实际到达的层才会出现。deny 规则在 `rules` 结束；能力不足在 `capability` 结束；allow 规则不会
-产生 `approval` 节点。由独立 LLM 复核的危险确认会在 approval response 之前留下 `danger-review`
-节点（复核直接放行时则取代它）。
+拒绝发生在哪一层，决策链就在哪一层结束。
+交给独立模型复核的危险命令会产生 `danger-review` 节点。
+若复核直接放行，便无需后续审批响应。
 
 ## 终态事件
 
-每个调用恰好一个终态事件：
+每次调用最多有一条终态事件。
 
 ```json
 {
@@ -57,68 +78,44 @@
 }
 ```
 
-- `denied` —— 调用没有执行。具体原因在 `reason`（`deny rule`、`approval denied`、`hook`、
-  `plugin`、`batch rejected`、`stopped before dispatch` 等）。
-- `dispatch_started` —— 调用进入执行；`trace_head_id` 指向 sandbox 节点。
+- `denied` 表示调用没有执行。原因写在 `reason` 里，例如规则拒绝、审批未通过、Hook 或插件拦截、整批拒绝或执行前被停止。
+- `dispatch_started` 表示进入执行阶段。此时 `trace_head_id` 指向沙箱节点。
 
-终态事件不复制策略事实。用 `/audit <call_id>` 或 **Comonad: Show Decision Trace** 重建路径。
+手动重建时，先找到 `trace_head_id` 指向的节点，沿 `parent_id` 回溯到值为 `null` 的根节点，再按相反顺序阅读。
 
 ## 存储位置
 
-```text
-<storage>/audit/decisions/YYYY-MM-DD.jsonl
-```
+以下路径相对于工作区扩展的全局存储目录，或 CLI 独立使用的状态目录。
 
-每行一个 JSON 对象，三种记录共用一个文件：
+| 路径 | 内容 |
+| --- | --- |
+| `audit/decisions/YYYY-MM-DD.jsonl` | 策略快照（`policy`）、决策节点（`node`）和终态事件（`event`） |
+| `audit/YYYY-MM-DD.jsonl` | 消息、工具参数和结果、回合结束等活动。工具记录的 `trace_id` 对应决策日志的 `call_id`。 |
 
-- `policy` —— `policy_revision` 对应的完整 `PolicySnapshot`，每个进程内每个 revision 写一次
-  （进程重启后可能写一份相同副本；重建时使用任意一份）；
-- `node` —— 一个决策节点；
-- `event` —— 一个终态事件。
-
-一个调用的所有节点写入它开始当天的文件，即使终态跨过午夜。原有
-`audit/YYYY-MM-DD.jsonl` 仍记录用户消息、工具参数/结果和回合结束；其中的工具记录带 `trace_id`
-（即同一个 `call_id`），两套日志可以关联。决策文件是按天追加的日志；请按自己的保留策略归档或删除
-旧日期。
+每行是一个 JSON 对象。
+即使跨过午夜，调用的决策记录也保留在开始当天的文件中。
+同一进程对每个策略版本只写一次快照。
+归档时请一并保留包含相关快照的文件，后续日期的节点可能引用较早的快照。
 
 ## 策略版本
 
-revision 是有效策略的短 SHA-256：
-
-- Work mode、有效能力集合和委派工具白名单；
-- Network access、Tool approval、危险命令策略、Approval response 和 Sandbox mode；
-- 三个用户规则列表，按实际生效顺序；
-- deny-read 路径，排序后。
-
-任何一项变化都会改变 revision。规则文件只改空白不会改变 revision，因为 revision 基于解析后的规则。
-快照记录让审计在设置变更后仍能说明 revision 当时代表什么。
-
-## 重建一个调用
-
-在聊天中运行：
-
-```text
-/audit                 # 最近 20 条终态事件
-/audit <call_id>       # 一个调用的完整路径
-```
-
-或在命令面板运行 **Comonad: Show Decision Trace**，选择最近终态，以 Markdown 文档打开完整路径。
-文档按顺序列出每个节点、终态、供应商 call id、会话/回合和策略快照。
-
-因审批挂起的调用在回答或停止之前没有终态；`/audit` 会显示已写入的节点并注明 **no terminal**。
+`policy_revision` 取实际生效的策略快照的 SHA-256 摘要前 16 个十六进制字符。
+快照包含工作模式、生效的能力、委派工具列表、网络、审批、危险命令、响应与沙箱策略，以及按生效顺序排列的规则和排序后的禁止读取路径。
+即使设置后来发生变化，也可以用快照解释当时的决定。
 
 ## 不记录什么
 
-- 工具参数和输出。它们仍在原有审计日志中，通过 `trace_id` 关联。
-- 提示词、模型回复和密钥。
-- 插件内部状态。`tools/pre-execute` 的拒绝记为 `plugin` 节点；`PreToolUse` 拦截记为 `hook` 节点。
+决策记录省略完整提示词、模型回复、工具参数和结果，以及插件内部状态。
+`PreToolUse` 的拦截会留下 `hook` 节点，`tools/pre-execute` 的拒绝会留下 `plugin` 节点。
+规则、路径、主机名和原因仍可能暴露项目信息。
+分享前请检查并遮盖敏感内容，尤其要注意一起附上的活动日志。
 
 ## 失败行为
 
-写入轨迹是尽力而为：存储目录不可写时只记一条日志，绝不让回合失败。损坏的 JSONL 行会被跳过，
-文件其余部分仍可读取。
+轨迹写入失败时，Comonad 会报告存储问题，当前回合可以继续。
+读取时会跳过损坏的 JSON 行，因此仅凭缺少某个步骤无法断定操作从未执行。
 
 ## 下一步
 
 - [安全](/zh/guide/safety) —— 轨迹所记录的层
-- [设置](/zh/reference/settings) —— revision 所命名的策略值
+- [设置](/zh/reference/settings) —— 策略快照中的设置值

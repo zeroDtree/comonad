@@ -1,6 +1,7 @@
 # Security and trust
 
-Start with `comonad run --json` in an untrusted workspace.
+Check `comonad config show` for the workspace and trust state before sending your first prompt.
+Try `comonad run --json "Describe this directory"` in a small, untrusted project.
 Review project settings, providers, hooks, MCP commands and plugins before granting trust.
 A prompt and the context included in a model call go to the selected provider.
 A restriction on network tools does not make model inference offline.
@@ -25,6 +26,29 @@ File tools still work under the workspace policy.
 The journal covers file-tool edits.
 Review shell effects separately with version control.
 
+### What each host can grant
+
+| Context | Upper bound before session policy and approval checks |
+| --- | --- |
+| Untrusted CLI workspace | A limited set of read, search, planning and calculation tools. Workspace settings are ignored |
+| Trusted interactive terminal | File writes can be offered for approval. Shell and network still require separate grants |
+| Trusted JSON, piped CLI or ACP | File edits require `--allow-write`. Shell tools require `--allow-shell`. Network tools require `--allow-network` |
+| VS Code workspace extension | VS Code Workspace Trust, work mode, tool policy and the selected sandbox mode apply on the workspace host |
+
+The [five sandbox modes](/guide/safety) distinguish workspace and wider reads, workspace writes and unrestricted access.
+`workspace-only` confines both reads and writes to the workspace.
+`workspace-write` allows wider reads while restricting writes to the workspace.
+Without an OS sandbox the workspace extension locks the selection to `no-sandbox`.
+The CLI keeps file restrictions and removes shell capabilities.
+
+The CLI applies `workspace-read` or `workspace-only` as a maximum scope, intersected with the session policy.
+It adds the user library, the workspace's `.comonad` directory and `.env` paths to its read exclusions.
+These restrictions are implemented in `apps/cli/src/host/node.ts` and `packages/harness/src/contracts/access.ts`.
+
+A remembered POSIX trust grant binds the canonical path, device, inode and directory birth time.
+Replacing a checkout may require a fresh review and grant.
+Use `comonad config untrust --cwd DIR` to revoke an existing grant, then restart long-running clients to reload their policy.
+
 ## Credentials
 
 | Location | Credential source |
@@ -33,7 +57,9 @@ Review shell effects separately with version control.
 | CLI provider | Environment first by default, then `~/.comonad/credentials/` |
 | SSH client-side provider | Local CLI settings and credentials, with a one-use authenticated connection to the remote runtime |
 
-A provider's explicit `keySource` takes precedence.
+An explicit `keySource` selects the preferred credential when both are available.
+The other source remains a fallback.
+After removing a stored key, check for a matching environment variable and other providers sharing that base URL.
 CLI credentials are ordinary **unencrypted** owner-only files on POSIX.
 Each file must have mode `0600`, a single hard link and the current owner.
 New private directories use `0700`.
@@ -62,6 +88,15 @@ They can read process memory, environment variables and files accessible to the 
 Module shims let a plugin share service classes.
 They provide no isolation.
 User-installed plugins and the local SSH client configuration must be trusted independently of the project.
+
+## Review a permission change
+
+Use one test workspace and a separate private `COMONAD_HOME`.
+Test an untrusted invocation, a trusted invocation with the intended flag and a resumed session with the flag removed.
+Check the actual file or process effect as well as the tool result.
+Editor approvals can remember a proposed rule for the current chat.
+[ACP](./acp) confirmations grant one call.
+In unattended CLI runs a request needing an answer is denied.
 
 ## Verification
 

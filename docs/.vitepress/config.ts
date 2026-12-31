@@ -1,14 +1,91 @@
 import { defineConfig } from 'vitepress'
 
-const GITHUB = 'https://github.com/zeroDtree/comonad-vscode-extension'
+const github = 'https://github.com/zeroDtree/comonad'
+// The published site's mount point is independent of the source repository name.
+const base = '/comonad-vscode-extension/'
+
+type Label = [string, string]
+type Section = { label: Label, pages: [string, ...Label][] }
+const sections: Section[] = [
+  {
+    label: ['Start here', '开始使用'],
+    pages: [
+      ['guide/quickstart', 'Your first chat', '第一次对话'],
+      ['guide/cli', 'Terminal and scripts', '终端与脚本'],
+      ['guide/models', 'Connect a model', '连接模型'],
+      ['guide/remote', 'Remote workspaces', '远程工作区'],
+    ],
+  },
+  {
+    label: ['Daily work', '日常使用'],
+    pages: [
+      ['guide/chat', 'Chat and history', '聊天与历史'],
+      ['guide/context', 'Context and compaction', '上下文与压缩'],
+      ['guide/safety', 'Permissions and sandbox', '权限与沙箱'],
+      ['guide/checkpoints', 'Review and undo edits', '审查与撤销改动'],
+      ['guide/audit', 'Trace a tool decision', '查询工具决策'],
+    ],
+  },
+  {
+    label: ['Customize', '自定义与编排'],
+    pages: [
+      ['guide/skills', 'Skills', '技能'],
+      ['guide/extend', 'Plugins, hooks and MCP', '插件、钩子与 MCP'],
+      ['guide/orchestration', 'Tasks and subagents', '任务与子代理'],
+      ['guide/graphs', 'How a turn runs', '一轮对话如何执行'],
+    ],
+  },
+  {
+    label: ['Look up a detail', '参考与排障'],
+    pages: [
+      ['reference/commands', 'Commands', '命令'],
+      ['reference/tools', 'Tools', '工具'],
+      ['reference/settings', 'Settings', '设置'],
+      ['guide/troubleshooting', 'Troubleshooting', '故障排查'],
+      ['guide/performance', 'Performance', '性能与测量'],
+    ],
+  },
+  {
+    label: ['Develop and integrate', '开发与集成'],
+    pages: [
+      ['development', 'Build and test', '构建与测试'],
+      ['architecture/overview', 'Architecture', '架构总览'],
+      ['architecture/harness', 'Harness lifecycle', '内核运行流程'],
+      ['architecture/hosts-and-transport', 'Hosts and transport', '宿主与传输'],
+      ['architecture/security', 'Security and trust', '安全与信任'],
+      ['architecture/acp', 'Agent Client Protocol', 'ACP 客户端协议'],
+      ['architecture/migration', 'Migration and recovery', '迁移与恢复'],
+    ],
+  },
+]
+
+function navigation(zh: boolean) {
+  const root = zh ? '/zh/' : '/'
+  return {
+    nav: [
+      { text: zh ? '入门' : 'Get started', link: root + 'guide/quickstart' },
+      { text: zh ? '参考' : 'Reference', link: root + 'reference/commands', activeMatch: '^' + root + 'reference/' },
+      { text: zh ? '排障' : 'Troubleshooting', link: root + 'guide/troubleshooting' },
+      { text: zh ? '开发' : 'Develop', link: root + 'development', activeMatch: '^' + root + '(development|architecture/)' },
+      { text: 'GitHub', link: github },
+    ],
+    sidebar: sections.map(({ label, pages }) => ({
+      text: label[zh ? 1 : 0],
+      items: pages.map(([path, en, cn]) => ({ text: zh ? cn : en, link: root + path })),
+    })),
+  }
+}
 
 export default defineConfig({
   title: 'Comonad',
-  description: 'A coding agent for VS Code and the terminal with a shared, auditable runtime',
-  base: '/comonad-vscode-extension/',
+  description: 'Use your own model in VS Code, the terminal or an ACP client. Control tool access and review file changes.',
+  base,
   lastUpdated: true,
   srcExclude: ['internal/**'],
-  head: [['meta', { name: 'theme-color', content: '#0f1116' }]],
+  head: [
+    ['meta', { name: 'theme-color', content: '#202530' }],
+    ['link', { rel: 'icon', type: 'image/png', href: base + 'icon.png' }],
+  ],
   markdown: {
     config(md) {
       const fence = md.renderer.rules.fence!
@@ -28,10 +105,7 @@ export default defineConfig({
     },
   },
   themeConfig: {
-    editLink: {
-      pattern: 'https://github.com/zeroDtree/comonad-vscode-extension/edit/main/docs/:path',
-      text: 'Edit this page',
-    },
+    logo: { src: '/icon.png', alt: '' },
     search: {
       provider: 'local',
       options: {
@@ -41,7 +115,7 @@ export default defineConfig({
               button: { buttonText: '搜索文档', buttonAriaLabel: '搜索文档' },
               modal: {
                 displayDetails: '显示详细列表',
-                noResultsText: '无法找到相关结果',
+                noResultsText: '找不到相关结果',
                 resetButtonTitle: '清除查询条件',
                 footer: { selectText: '选择', navigateText: '切换', closeText: '关闭' },
               },
@@ -55,114 +129,24 @@ export default defineConfig({
     root: {
       label: 'English',
       lang: 'en-US',
-      description: 'A coding agent for VS Code and the terminal with a shared, auditable runtime',
-      themeConfig: {
-        nav: [
-          { text: 'Guide', link: '/guide/chat' },
-          { text: 'Reference', link: '/reference/commands' },
-          { text: 'GitHub', link: GITHUB },
-        ],
-        outline: { label: 'On this page' },
-        sidebar: [
-          {
-            text: 'Guide',
-            items: [
-              { text: 'Overview', link: '/' },
-              { text: 'Chat', link: '/guide/chat' },
-              { text: 'Terminal and CLI', link: '/guide/cli' },
-              { text: 'Models', link: '/guide/models' },
-              { text: 'Safety', link: '/guide/safety' },
-              { text: 'Decision trace', link: '/guide/audit' },
-              { text: 'Context', link: '/guide/context' },
-              { text: 'Graphs', link: '/guide/graphs' },
-              { text: 'Orchestration', link: '/guide/orchestration' },
-              { text: 'Checkpoints and review', link: '/guide/checkpoints' },
-              { text: 'Skills', link: '/guide/skills' },
-              { text: 'Extending', link: '/guide/extend' },
-              { text: 'Remote and containers', link: '/guide/remote' },
-            ],
-          },
-          {
-            text: 'Reference',
-            items: [
-              { text: 'Commands', link: '/reference/commands' },
-              { text: 'Tools', link: '/reference/tools' },
-              { text: 'Settings', link: '/reference/settings' },
-            ],
-          },
-          {
-            text: 'Development',
-            items: [
-              { text: 'Build and test', link: '/development' },
-              { text: 'Architecture', link: '/architecture/overview' },
-              { text: 'Harness lifecycle', link: '/architecture/harness' },
-              { text: 'Hosts and transport', link: '/architecture/hosts-and-transport' },
-              { text: 'Security and trust', link: '/architecture/security' },
-              { text: 'Agent Client Protocol', link: '/architecture/acp' },
-              { text: 'Migration and recovery', link: '/architecture/migration' },
-            ],
-          },
-        ],
-      },
+      themeConfig: { ...navigation(false), outline: { label: 'On this page' } },
     },
     zh: {
-      label: '中文',
+      label: '简体中文',
       lang: 'zh-CN',
-      description: '在 VS Code 和终端中使用同一套可审计的 Agent 内核',
+      description: '在 VS Code、终端或 ACP 客户端使用自己的模型，控制工具权限，逐处审查代码改动。',
       themeConfig: {
-        nav: [
-          { text: '指南', link: '/zh/guide/chat' },
-          { text: '参考', link: '/zh/reference/commands' },
-          { text: 'GitHub', link: GITHUB },
-        ],
+        ...navigation(true),
         outline: { label: '本页目录' },
         docFooter: { prev: '上一页', next: '下一页' },
+        lastUpdated: { text: '最后更新' },
         returnToTopLabel: '返回顶部',
         sidebarMenuLabel: '菜单',
         darkModeSwitchLabel: '外观',
         lightModeSwitchTitle: '切换到浅色模式',
         darkModeSwitchTitle: '切换到深色模式',
         langMenuLabel: '切换语言',
-        sidebar: [
-          {
-            text: '指南',
-            items: [
-              { text: '概览', link: '/zh/' },
-              { text: '聊天', link: '/zh/guide/chat' },
-              { text: '终端与 CLI', link: '/zh/guide/cli' },
-              { text: '模型', link: '/zh/guide/models' },
-              { text: '安全', link: '/zh/guide/safety' },
-              { text: '决策轨迹', link: '/zh/guide/audit' },
-              { text: '上下文', link: '/zh/guide/context' },
-              { text: '图', link: '/zh/guide/graphs' },
-              { text: '编排', link: '/zh/guide/orchestration' },
-              { text: '检查点与审查', link: '/zh/guide/checkpoints' },
-              { text: 'Skills', link: '/zh/guide/skills' },
-              { text: '扩展', link: '/zh/guide/extend' },
-              { text: '远程与容器', link: '/zh/guide/remote' },
-            ],
-          },
-          {
-            text: '参考',
-            items: [
-              { text: '命令', link: '/zh/reference/commands' },
-              { text: '工具', link: '/zh/reference/tools' },
-              { text: '设置', link: '/zh/reference/settings' },
-            ],
-          },
-          {
-            text: '开发',
-            items: [
-              { text: '构建与测试', link: '/zh/development' },
-              { text: '架构总览', link: '/zh/architecture/overview' },
-              { text: 'Harness 生命周期', link: '/zh/architecture/harness' },
-              { text: '宿主与传输', link: '/zh/architecture/hosts-and-transport' },
-              { text: '安全与信任', link: '/zh/architecture/security' },
-              { text: 'Agent Client Protocol', link: '/zh/architecture/acp' },
-              { text: '迁移与恢复', link: '/zh/architecture/migration' },
-            ],
-          },
-        ],
+        skipToContentLabel: '跳到正文',
       },
     },
   },

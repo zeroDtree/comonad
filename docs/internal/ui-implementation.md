@@ -1,5 +1,8 @@
 # Comonad 聊天与设置界面实施记录
 
+> 本记录对应界面改造阶段。后续提交 `1205b4d` 引入历史索引、按需加载和流式首段调度。
+> 最新操作见[聊天指南](../zh/guide/chat.md)，分项计时见[性能测量](../zh/guide/performance.md)。
+
 2026-12-31，基线为 `3d61bce`。本文对应[原评审的十项改进](./ui-optimization-plan.md)。[参考设计评审](./ui-reference-review.md)另列出从 DeepSeek Harness 和 SillyTavern 观察到的做法、已采用部分和后续实验。
 
 修改覆盖 VS Code 工作区扩展、Comonad Local、共享模型和设置服务。保留现有配置文件、命令与授权范围。界面沿用 VS Code 字体、主题和原有语言，设置搜索补充中英文别名。未改变已安装扩展或发布版本。

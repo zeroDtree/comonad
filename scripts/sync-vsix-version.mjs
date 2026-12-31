@@ -15,7 +15,7 @@ const documents = [
 	'apps/cli/package.json',
 	'packaging/comonad-extension-pack/package.json',
 ];
-const snippets = ['README.md', 'apps/vscode/README.md', 'docs/index.md', 'docs/zh/index.md', 'apps/cli/README.md'];
+const snippets = ['README.md', 'README.zh-CN.md', 'apps/vscode/README.md', 'apps/vscode/README.zh-CN.md', 'docs/index.md', 'docs/zh/index.md', 'apps/cli/README.md'];
 const archive = /\b(comonad(?:-local|-cli)?-)(\d+\.\d+\.\d+)(\.(?:vsix|tgz))\b/g;
 const files = [...documents, ...snippets].map(file => ({ file, text: readFileSync(join(root, file), 'utf8') }));
 const current = JSON.parse(files[0].text).version;

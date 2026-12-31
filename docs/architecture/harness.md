@@ -26,6 +26,18 @@ The CLI supplies a narrower tool policy and terminal or ACP event handlers.
 Dispose stops active turns and releases the root plugin tree.
 Repeated calls await the same shutdown.
 
+### Initialization and shutdown
+
+The Harness catalog discovers skills, subagent roles and custom slash commands from disk.
+A provider's [model listing](./hosts-and-transport) has a separate lifecycle.
+For embedded tests, use `pluginFiles: false` with explicit `rows` to register enabled rows without loading plugin files.
+Bind a `modelTransport` only when a client-side model host is available.
+
+Close the application in `finally`.
+The agent stops its active turns before Cordis releases services.
+Startup failures also dispose the partial tree.
+This cleanup lets another client claim saved work.
+
 ## Session operations
 
 - Use `createSession()` for a new draft.
@@ -38,6 +50,27 @@ Repeated calls await the same shutdown.
   Resuming a paused turn is an explicit user decision.
 - Use `listSessions(directory, workspace)` for read-only history.
   It skips plugin initialization, recovery and store maintenance.
+
+## History and search
+
+The VS Code workspace host points the optional `sessionHistoryFile` field at `.session-history-v1` beside the sessions directory.
+`SessionHistory` in `packages/harness/src/services/session-history.ts` maintains this private index.
+It stores file identities and small summaries for visible roots, including titles, workspace paths, message counts and pause or recovery flags.
+Child and unused files only need an identity stamp.
+The index omits transcripts and grants, but titles and paths can still be sensitive.
+
+| Operation | How much work it does |
+| --- | --- |
+| First scan | Read documents and yield between files after about 6 ms of work so other events can run |
+| Later scans | Check the directory and file stamps, re-read changed entries and drop missing ones |
+| Open or recover | Check the actual document, parent and workspace before selecting or scheduling it |
+| Search | Filter by workspace before loading text, check cancellation between documents and stop at the page limit |
+| Stream | Route fragments by active session ID without reading a document for each fragment |
+
+The time budget bounds a batch between files, so a large individual file can take longer.
+A missing or unreadable index costs a new scan.
+Cache writes are coalesced and a failed cache write does not invalidate a saved session.
+The CLI and ACP read their own store through `listSessions`.
 
 ## Single writer
 
@@ -55,6 +88,12 @@ The database coordinates writers on **one machine**.
 Use a local filesystem.
 Do not point multiple machines at one network share or run an older writer against a live upgraded store.
 See [migration and recovery](./migration).
+
+File revision checks protect against a second kind of race.
+A document read records the identity of its open file descriptor.
+For recent changes the store also retains a content digest to distinguish replacements inside the same filesystem clock tick.
+Passive repaints may reuse the displayed document by file stamp while leaving stricter checks pending for the next active read or write.
+A stale writer must reopen the current document instead of overwriting it.
 
 ## Public entry points
 

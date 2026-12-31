@@ -1,7 +1,6 @@
 # Comonad 路线图（内部）
 
-> **内部文档。** 不是用户文档，不随文档站发布。已发布的行为以 [CHANGELOG](../../CHANGELOG.md) 和代码为准；
-> 本文只记录尚未完成的方向，状态标记可能滞后，不作为功能承诺。
+> 候选方向不代表交付承诺。当前功能见[使用指南](../zh/index.md)，发布记录见 [CHANGELOG](../../CHANGELOG.md)，历史验收见[工程索引](./index.md)。
 
 ## 定位
 
@@ -18,6 +17,7 @@ Comonad 以 `packages/harness` 为共享内核，分别服务 VS Code、交互�
   文件工具、Shell、变更记录和沙箱仍在工作区一侧执行。
 - 公式和 PDF 插件分别在 `plugins/math/`、`plugins/pdf/` 独立构建。
   插件与服务商集成的权限要求见[安全说明](../zh/architecture/security.md)。
+- 工作区扩展使用会话摘要索引，正文搜索可取消。模型菜单按需加载，首段流式输出单独调度。见[性能测量](../zh/guide/performance.md)。
 
 ## 后续路线
 
@@ -40,7 +40,7 @@ Comonad 以 `packages/harness` 为共享内核，分别服务 VS Code、交互�
 
 - [ ] 沙箱升级：因沙箱受限失败时，经用户批准后以更高权限重试，绝不自动升级。
 - [ ] Prompt Injection 防护：外部内容与子代理输出的指令形态扫描与标记。
-- [ ] Auto-review：低风险操作自动批准，高风险仍询问。
+- [ ] 评估危险命令单次模型复核以外的自动审批范围与审计方式。
 - [ ] 企业托管策略：managed settings、锁定模式/沙箱/模型白名单。
 - [ ] 数据策略：禁读模板、出网域名白名单、敏感信息脱敏。
 
@@ -54,7 +54,7 @@ Comonad 以 `packages/harness` 为共享内核，分别服务 VS Code、交互�
 
 ### 上下文与记忆
 
-- [ ] 渐进式加载：Skills/规则按需进入上下文，控制常驻 token。
+- [ ] 在现有技能按需读取的基础上，评估规则分批加载对上下文预算的影响。
 - [ ] 记忆作用域：user / project / local；子代理独立记忆。
 - [ ] 引用溯源：回答标注使用了哪些上下文元素。
 - [ ] 团队共享知识库。
@@ -87,5 +87,6 @@ Comonad 以 `packages/harness` 为共享内核，分别服务 VS Code、交互�
 ## 参考
 
 - Claude Code：<https://code.claude.com/docs>
-- Codex：<https://learn.chatgpt.com>
+- [Codex](https://github.com/openai/codex)
+- [Antigravity CLI](https://github.com/google-antigravity/antigravity-cli)
 - SillyTavern：<https://github.com/SillyTavern/SillyTavern>

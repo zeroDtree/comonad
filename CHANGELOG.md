@@ -1,8 +1,35 @@
-# Change Log
+# Changelog
 
-All notable changes to the "comonad" extension will be documented in this file.
+## Unreleased
 
-Check [Keep a Changelog](http://keepachangelog.com/) for recommendations on how to structure this file.
+These changes describe the current source tree.
+The versioned sections below record earlier releases.
+
+### Added
+
+- The terminal client supports interactive chats, one-shot runs with JSON Lines, ACP v1 and an SSH model bridge.
+  VS Code and the CLI use the same agent runtime and keep separate histories.
+- The chat composer keeps per-chat drafts within an open view.
+  Recent Chats searches titles and messages, filters by workspace and offers Rename, Fork and Delete.
+- The provider wizard separates the request host, saved provider and chat model.
+  Settings search spans tabs and protects unsaved edits during navigation.
+
+### Changed
+
+- Approval cards preview a proposed rule and show which calls it covers.
+  Remembering a rule applies to the current chat.
+- Session ownership checks protect writes across clients.
+  A request with an unknown outcome pauses for an explicit retry.
+- Math and PDF plugins build independently and retain their installed IDs.
+- CLI shell tools and Git inspection require a usable OS sandbox.
+  Workspace trust and per-invocation grants limit access.
+
+### Performance
+
+- VS Code reuses a private history index, reads message bodies on demand and cancels superseded searches.
+- The editor avoids repeated sandbox discovery on slow search paths and avoids opening a session file for each streamed fragment.
+- Model listings share pending requests, hidden settings panels defer work and the first text fragment bypasses the usual batching delay.
+  See the [measurement conditions and results](docs/guide/performance.md).
 
 ## [1.3.1] — 2026-12-26
 

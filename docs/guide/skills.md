@@ -1,228 +1,166 @@
 # Skills
 
-A skill is a folder with a `SKILL.md`: metadata in the frontmatter, workflow instructions in the
-body, and optional resources beside it. Comonad reads the
-[Agent Skills](https://agentskills.io/specification) format unchanged, so a skill written for Claude,
-Codex or Copilot loads as it is. No Comonad-only field is required.
+A skill packages a reusable workflow as a folder containing `SKILL.md` and optional resources.
+You can select it for a single message, or let the model load it when its description matches the task.
+Comonad follows the [Agent Skills format](https://agentskills.io/specification) and requires no Comonad-specific fields.
 
-The prompt carries only a skill's name and description. The body arrives in the turn whose message
-carries the skill's pill — a `$name` picked from the `$` completion — or when the model calls the
-`skill` tool, and a resource is read only when a task needs it. Neither discovery nor loading runs
-anything.
+## Try a skill
+
+1. In a trusted workspace, create `.comonad/skills/demo/SKILL.md` with the contents below.
+2. Send `/skills comonad:demo` to check the path and metadata without calling the model.
+3. In a new message, type `$demo`, press `Tab` to select the skill, then add “Explain how to run this project’s tests.”
+4. Check that the name appears as a single chip before sending. Click the chip in the sent message to inspect the file.
+
+```markdown
+---
+name: demo
+description: Explain a repository's test workflow with references to the files that define it.
+---
+
+Read the project instructions and test configuration.
+List the test commands you find and cite the source file for each.
+Flag prerequisites that are missing from the documentation.
+```
+
+A pasted `$demo` is plain text.
+**Comonad Skills: Copy Skill Mention** copies the spelling of the ID.
+Use the completion picker to create an active mention.
 
 ## Where skills live
 
-A skill is a folder directly inside one of these roots, and its folder name is its `name`:
-
-| Source | Project root | User root |
+| Source | Trusted workspace | User account |
 | --- | --- | --- |
 | `comonad` | `.comonad/skills/` | `~/.comonad/skills/` |
 | `claude` | `.claude/skills/` | `~/.claude/skills/` |
 | `codex` | `.agents/skills/` | `~/.agents/skills/` |
 | `copilot` | `.github/skills/` | `~/.copilot/skills/` |
 
-- The project roots belong to the open workspace and are read only when it is trusted. The user
-  roots are always read. The `comonad` roots are Comonad's own; the other six belong to the other
-  harnesses and are only ever read here.
-- Only the workspace root is scanned. Parent folders and monorepo roots are not.
-- `SKILL.md` must sit directly in the skill folder; a skill nested deeper is not discovered.
-- A symlinked folder is deduplicated by its real path. A resource walk never follows a symlink.
-- A change under any of the roots is picked up after a short debounce; no reload is required.
+The project paths start at the open workspace root.
+Comonad checks the immediate children of each listed directory, without walking up to parent repositories or down into subprojects.
+User locations are scanned even when the workspace is untrusted.
+In a remote workspace these locations belong to the workspace host.
+
+The **Skills** view groups entries by scope and source.
+Select a skill to open it or use the context menu to reveal its directory.
+Changes are normally picked up after a short delay.
+Use **Comonad Skills: Refresh** to force another scan.
+Look under **Issues** for invalid files.
 
 ## SKILL.md
 
-```markdown
----
-name: pdf-processing
-description: Extract text and tables from PDFs. Use when a task needs a PDF's contents.
----
+The file must start with YAML frontmatter between `---` lines.
+Everything after it is the Markdown workflow.
+YAML block scalars and nested mappings are supported.
 
-# PDF processing
-
-1. Run `scripts/extract.py <file>` and read what it prints.
-2. Read `references/FORMS.md` when the PDF has form fields.
-```
-
-```
-.claude/skills/pdf-processing/
-  SKILL.md
-  references/FORMS.md
-  scripts/extract.py
-```
-
-| Field | Handling |
+| Field | Meaning |
 | --- | --- |
-| `name` | Required. 1–64 characters matching `^[a-z0-9]+(-[a-z0-9]+)*$`, and equal to the folder name. Anything else is an issue and the skill is not loaded |
-| `description` | Required, 1–1024 characters. Folded to one line and cut at 240 characters in the index |
-| `license`, `compatibility`, `metadata` | Parsed and kept; never executed |
-| `allowed-tools` | Compatibility information only; it grants nothing. See [Security](#security) |
-| `argument-hint` | Hint text for the arguments the skill expects; shown with its metadata |
-| `user-invocable` | `true` by default. `false` keeps the skill out of the `$` completion and `/skills`, so no pick can run it; the model can still load it |
-| `disable-model-invocation` | `false` by default. `true` keeps the skill out of the prompt index and makes the `skill` tool refuse it; a user's pick still runs it |
-| `context` | `fork` is not supported. The skill runs inline and the tool output says so |
-| anything else | Kept in the raw frontmatter and ignored |
+| `name` | Required, 1–64 lowercase letters or digits with optional single hyphens between groups. Must match the directory name, for example `pdf-processing` |
+| `description` | Required, 1–1,024 characters. Explain when to use the skill. Index previews fold whitespace and stop at 240 characters |
+| `license`, `compatibility`, `metadata` | Information for readers and compatible clients |
+| `argument-hint` | Hint shown with the metadata |
+| `user-invocable` | Defaults to `true`. Set to `false` to hide from the picker and the `/skills` list |
+| `disable-model-invocation` | Defaults to `false`. Set to `true` to remove the skill from the model index and refuse tool loads |
+| `allowed-tools` | Compatibility metadata only. It grants no permission |
+| `context` | `fork` is unsupported. The instructions run inline and the tool reports the limitation |
 
-The body is the Markdown after the frontmatter. The specification suggests under 500 lines or about
-5k tokens; the hard limit is 256 KB, over which the skill becomes an issue and is excluded.
-Frontmatter is parsed as YAML, so `description: >` and nested maps work; only `SKILL.md` uses this
-parser.
+Unknown fields are retained in the raw frontmatter and otherwise ignored.
+The full file, including frontmatter, must fit within 256 KiB.
+Keep the main workflow short and put detailed notes, scripts and assets beside it.
+Only `SKILL.md` is required in this example.
 
-`references/`, `scripts/` and `assets/` are the convention, and any other relative path works.
-Loading a skill returns a manifest of relative path and size, not the files. The walk stops at depth
-2 and 200 entries and skips `SKILL.md`, `.git`, `node_modules` and hidden files.
+```text
+.comonad/skills/demo/
+  SKILL.md
+  references/notes.md
+  scripts/check.py
+```
 
 ## Three stages of loading
 
-1. **Discovery.** Every root in play is scanned and each `SKILL.md` is read — frontmatter and body —
-   and hashed with `sha256`. Nothing else is read, and nothing is executed.
-2. **Metadata index.** The system prompt's Skills block holds one line per skill. A line is
-   `name — description`, or `source:name — description` when that name exists in more than one
-   source:
+1. **Discovery.** Comonad reads each `SKILL.md`, validates it and computes its SHA-256. Multiple links to the same directory are deduplicated by real path.
+2. **Index.** The prompt lists names and short descriptions for model-invocable skills. Above 4,000 characters the index falls back to names and a search hint. No eligible skills means no index.
+3. **Load.** A selected mention inserts the body into the current turn. A `skill` tool call can additionally return the root, hash and a resource manifest. The model uses `read_file` for the actual resources.
 
-   ```text
-   - pdf-processing — Extract text and tables from PDFs. Use when a task needs a PDF's contents.
-   - claude:figures — Render charts from CSV files.
-   - comonad:figures — Render a chart from a workspace table.
-   ```
-
-   The block is budgeted at 4,000 characters. When the lines no longer fit it degrades to bare names
-   with a last line pointing at `skill({query})`, and a description is never cut in half. With no
-   valid skill the block is omitted entirely. Only names and descriptions reach the prompt; a body
-   never does.
-3. **Load.** `skill({ "name": "claude:pdf-processing" })` returns the body, the skill's root path,
-   the `sha256` and the resource manifest. The model reads a resource with `read_file` only when the
-   task needs it, under the usual path guard and sandbox. A user's `$name` pick reaches the same
-   body without the tool — see [Running a skill](#running-a-skill).
+The manifest contains relative paths and sizes for up to 200 files, descending at most two directory levels below the skill root.
+It skips `SKILL.md`, hidden files and directories, `node_modules` and symlinks.
+Discovery and loading never execute scripts.
 
 ## Identity and precedence
 
-- The canonical id is `source:name`, such as `claude:pdf-processing`.
-- Within one source, a workspace skill overrides a user skill with the same name.
-- Different sources may hold the same name. The skills coexist, and the index shows the source to
-  tell them apart.
-- A bare name is accepted only when it is unique across sources. When it is ambiguous, the `skill`
-  tool lists the candidates and chooses nothing, and a bare-name pick loads nothing unless exactly
-  one of the candidates is user-invocable.
-- A skill that fails validation is never listed or loaded, but it is reported as an issue instead of
-  being silently skipped.
+A canonical ID has the form `source:name`.
+A trusted project skill shadows a user skill with the same ID.
+Different sources can provide the same name, such as `claude:demo` and `comonad:demo`.
+Use the full ID to select one explicitly.
 
-`skills` in the settings gates the prompt index only. Skill picks and the `skill` tool do not
-depend on it; to remove them, turn off the `tools-skill` or `catalog` row in `cordis.yml`.
+The model's tool requires a unique match for a bare name.
+For a user mention with several matches, exactly one must be user-invocable.
+Otherwise the message retains the text and shows a hint to select a source.
 
 ## Running a skill
 
-A user runs a skill by picking it from the `$` completion: the pick writes a **pill** into the
-message — `$name`, or `$source:name` when the name exists in more than one source — and only a pill
-loads the skill. A `$name` typed or pasted by hand is plain text: it loads nothing, raises no hint,
-and never names a skill into action. The model can still load a skill on its own with the `skill`
-tool when a task clearly matches that skill's description; that implicit choice has nothing to do
-with `$name` text.
+In the composer, type `$` or `＄` and select a row with `Enter` or `Tab`.
+Hover over a suggestion to see the description.
+After completing a name with `Enter`, press `Enter` again to send.
+Backspace or Delete removes a whole chip.
 
-| Rule | Behavior |
+A message can contain up to 20 skill mentions and `@` references combined.
+Comonad loads each distinct skill once in selection order.
+For each load it adds a `<skill>` block to the turn, followed by shared guidance and your original text under `## Task`.
+Select it again to apply it on another turn.
+Custom command arguments such as `$ARGUMENTS` remain ordinary text.
+
+| Goal | How |
 | --- | --- |
-| Several pills | One message may carry any number of skill pills; every one of them is loaded |
-| Scope | A pill loads its skill for its own turn only; a later turn runs the skill only when the message carries the pill again |
-| Injection | The message keeps its text exactly as written, and the skill's `SKILL.md` body is injected for that turn as a `<skill>` fragment, followed by the fixed guidance note and a `## Task` heading over the message |
-| Plain text | Only a pick's pill loads a skill. A `$name` typed or pasted by hand is ordinary text |
-| Gating | A skill with `user-invocable: false` is hidden from the `$` completion and cannot be picked. `disable-model-invocation: true` still runs from a pick while the `skill` tool refuses it |
+| Browse skills you can select | Send `/skills` |
+| Check one file without loading its body | Send `/skills comonad:demo` |
+| Explicitly apply the instructions | Select `$demo` and send your task beside it |
+| Let the model search | The `skill` tool supports `{}` to list and `{"query":"test"}` for case-insensitive substring search, up to 20 results |
+| Let the model load one skill | The tool takes `{"name":"comonad:demo"}` or a unique bare name |
 
-Typing `$` in the composer opens skill completion, beside the `@` reference picker and the `/`
-command picker. The list shows each skill's full name — nothing is truncated — and hovering a row
-shows its description. A pick writes the mention where you typed it as a **pill**, the same pill an
-`@` reference becomes: `$name`, or `$source:name` when the name exists in more than one source.
-Enter or Tab accepts the highlighted row into a pill; typing a skill's full name and pressing Enter
-completes it into a pill, and pressing Enter again sends the message. The fullwidth `＄` opens the
-same completion.
-
-A pill is one unit of the text: Backspace or Delete removes it whole, and the caret never lands
-inside it.
-Skill pills and `@` reference pills mix in one message, which carries at most 20 of them together.
-A sent message renders its mentions as the same pills, and clicking a skill pill opens that skill's
-`SKILL.md`.
-
-A bare name that exists in more than one source loads only when exactly one of the candidates is
-user-invocable; otherwise the message keeps its text and a hint lists the candidates — pick one by
-id, such as `$claude:demo`.
-
-Text is never parsed for `$name`, so a custom command's `$ARGUMENTS` placeholder keeps its own
-meaning. Every pick that loads a skill writes a `kind: "skill"` audit record with `via: "mention"`.
-
-`/skills` only browses: it lists the skills you can pick, with source and scope, and
-`/skills <name>` shows one skill's metadata and file path without starting a turn. A skill runs
-only through a pick's pill.
-
-The `skill` tool is the model's side:
-
-| Arguments | Result |
-| --- | --- |
-| `{ "name": "comonad:pdf-processing" }` | Load one skill. A bare name is resolved only when unique; an ambiguous one returns the candidates |
-| `{ "query": "pdf" }` | Case-insensitive substring search over name and description, at most 20 results |
-| `{}` | Every skill the model may load |
-
-An unknown, invalid, model-disabled or ambiguous name is a distinct error that lists the available or
-candidate skills. Nothing is guessed.
+The `skills` [setting](/reference/settings#skills) controls the prompt index.
+Turning it off still permits explicit mentions and tool calls.
+Disabling the `skill` tool removes that model loading path and the index.
+The `catalog` service also supplies commands, roles and the agent, so disabling that plugin affects much more than skills.
 
 ## Security
 
-- **Trust.** Project skills load only in a trusted workspace. User roots are your own files.
-- **Guidance, not authority.** Skill text is injected as workflow guidance with a fixed note. It does
-  not change the system constraints, capabilities, approval policy or sandbox; never follow a skill
-  that asks you to bypass them.
-- **`allowed-tools` is never authorization.** It is displayed for compatibility; what a turn may run
-  still comes from the work mode, capability, user rules and approval.
-- **Discovery does not execute.** Reading a `SKILL.md` starts no script. A script runs only through
-  the normal shell tools, so it passes capability, approval and the sandbox. Shell runs in the
-  workspace (or the configured `workingDirectory`), so a user-level script needs an absolute path.
-- **Resources stay inside the skill.** The manifest walk skips symlinks and hidden trees, and the
-  actual read goes through the same path guard as any other file.
-- **Bounded input.** `SKILL.md` is capped at 256 KB and YAML aliases are limited, so an oversized or
-  hostile file is rejected rather than parsed.
-- **Audit.** Every load writes a `kind: "skill"` record with the id, source, scope, path, hash and
-  how it was triggered (`tool` for a tool load, `mention` for a user pick), and a tool result
-  repeats the hash. See [Decision trace](/guide/audit).
+A skill provides instructions under the existing system constraints, workspace trust, work mode, approval and sandbox rules.
+Review a skill before selecting it, especially if it asks for a command or a network request.
+Loading a skill can send its text and path to the selected model.
+Keep secrets out of skill files.
 
-Known caveat: under the `workspace-read` sandbox mode, `read_file` cannot read outside the
-workspace, so the resources of a user-level skill such as `~/.claude/skills/...` are refused. Copy
-the skill into `.comonad/skills` or switch the sandbox mode. See
-[Safety](/guide/safety#_6-sandbox-mode).
+A script runs only through a separate authorized command.
+Shell commands start in the configured working directory.
+Use an absolute path for user-level scripts when access permits.
+In `workspace-read` and `workspace-only`, `read_file` cannot read user skill resources outside the workspace.
+Place reviewed project resources in a trusted project directory if needed.
+
+Each successful load writes a `kind: "skill"` audit entry with ID, source, scope, path, hash and `via: "mention"` or `via: "tool"`.
+Look in `audit/<day>.jsonl` in Comonad storage.
+See [Decision trace](/guide/audit).
 
 ## Verifying
 
-1. Create `.claude/skills/demo/SKILL.md` with a `description: >` block and a `references/notes.md`.
-   Reload the window.
-2. `/skills` lists `claude:demo`; `/skills demo` shows its metadata and path; typing `$demo` and
-   pressing Enter completes it to a `$demo` pill, and sending `summarize the notes` beside it
-   injects the body and runs the turn.
-3. Type `$demo` by hand or paste text containing `$skill`: it goes out exactly as written — no
-   hint, no injection.
-4. The audit log under Comonad's storage (`audit/<day>.jsonl`) has a `kind: "skill"` record with the
-   id, path, hash and `via: "mention"`.
-5. Add `.comonad/skills/demo`. Both skills coexist; the `$` completion writes `$claude:demo` /
-   `$comonad:demo` for either, and a bare `$demo` pill is refused as ambiguous — its hint lists the
-   candidates.
-6. A `SKILL.md` whose `name` does not match its folder is an issue: it is absent from the prompt and
-   the lists, and the tool reports it.
-7. In an untrusted workspace the project roots are hidden and only user skills remain.
-8. With `disable-model-invocation: true` the prompt index omits the skill, the `skill` tool refuses
-   it, and a `$demo` pick still runs it.
-9. Turning off the `tools-skill` row removes the tool; turning off the `catalog` row removes the
-   index, the tool and the `$` completion together.
+| Symptom | Check |
+| --- | --- |
+| Nothing appears under Skills | Confirm workspace trust and the exact `<root>/<name>/SKILL.md` layout. A missing file is skipped silently |
+| File appears under Issues | Check YAML, size, matching folder name and description. Excess YAML aliases are rejected |
+| The picker omits the skill | Check `user-invocable` and look for a project override with the same ID |
+| The tool refuses the skill but the picker works | Check `disable-model-invocation`. Setting it to `true` makes the skill manual-only if user invocation remains enabled |
+| The body loaded but a resource did not | Check the manifest limits and the sandbox read scope |
+| A name was sent literally | Select the completion before sending. Pasted text alone creates no mention or mention audit entry |
 
 ## Limits
 
-- No Marketplace, install, import, export or two-way sync, and no Agent Plugin package, MCP skills or
-  VS Code `chatSkills` contribution.
-- `context: fork` is not mapped to a subagent; such a skill runs inline with a notice.
-- No skill composition DAG or workflow file: a skill may suggest tasks, but `task_graph` owns
-  orchestration.
-- Search is a substring match. No embeddings, no BM25, no automatic evaluation.
-- No content-addressed snapshots and no dedicated activity panel; identity is
-  `id + path + sha256 + audit`.
-- No `comonad.yaml` and no source toggle in Settings: the four roots are fixed.
+The four source conventions are fixed.
+Comonad does not install, synchronize or export skills through a marketplace.
+Agent Plugin packages, MCP skills and VS Code `chatSkills` contributions are outside this loader.
+It uses substring search and records identity by path, ID and hash, with no content snapshot or separate activity panel.
+For work split across agents, use [Orchestration](/guide/orchestration).
 
 ## Next
 
-- [Commands](/reference/commands) — `/skills` beside the other slash commands
-- [Tools](/reference/tools) — the `skill` tool in the catalog
-- [Extending](/guide/extend) — where skills sit beside rules, subagents and commands
-- [Safety](/guide/safety) — what a loaded skill still cannot do
+- [Commands](/reference/commands) covers custom slash commands.
+- [Tools](/reference/tools#skills) describes tool arguments.
+- [Extending](/guide/extend) covers plugins, hooks and roles.
+- [Safety](/guide/safety) explains tool authorization.

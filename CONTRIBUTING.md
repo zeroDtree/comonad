@@ -1,4 +1,6 @@
-# Contributing
+# Contributing to Comonad
+
+[Build and test](docs/development.md) · [中文开发指南](docs/zh/development.md) · [Engineering records](docs/internal/index.md)
 
 The VS Code workspace extension and the CLI share a headless Harness.
 The local VS Code extension and the SSH service share a model host.
@@ -19,7 +21,23 @@ Run `node apps/cli/dist/comonad.cjs --help` for the terminal.
 Set `COMONAD_HOME` to an empty directory outside the checkout when experimenting with settings or models.
 Use the built-in fixtures in tests and keep personal credentials out of test processes.
 
-## Checks
+## Choose the checks for your change
+
+Build dependencies with `pnpm build:deps` before a focused check.
+Use a fixture for external services, especially when exercising failure and cancellation paths.
+
+| Change | First check |
+| --- | --- |
+| Agent, tools and session storage | `pnpm --filter @comonad/harness test` |
+| Provider definitions or routing | `pnpm --filter @comonad/model test` |
+| Local settings and credentials | `pnpm --filter comonad-local test` |
+| RPC and dispatch | `pnpm --filter @comonad/protocol --filter @comonad/model-host test` |
+| Terminal, SSH and ACP | `pnpm --filter @comonad/cli test` |
+| Editor commands and decisions | `pnpm --filter comonad test` |
+| Chat and settings UI | `pnpm build:editor`, then [run the browser checks](docs/development.md#optional-browser-checks) |
+| Guides and install examples | [Build and check the documentation](#documentation) |
+
+For runtime or packaging changes, run the full checks from the repository root.
 
 ```sh
 pnpm check-types
@@ -36,9 +54,9 @@ pnpm test:installed-vsix
 
 Use `xvfb-run -a` for editor commands on headless Linux.
 The [development guide](docs/development.md) covers the optional OpenSSH test and mixed-version upgrades.
-Use `pnpm build:deps` before a focused package check.
 The installed tests use temporary profiles.
-Only `bash scripts/reinstall.sh` without `--build-only` installs extensions into your editor.
+The archive commands above build and test in isolation.
+Use `pnpm reinstall` only when you want to install both extensions in your own editor.
 
 ## Code
 
@@ -58,6 +76,7 @@ Only `bash scripts/reinstall.sh` without `--build-only` installs extensions into
 - Co-locate tests with their package.
   Exercise editor-only behavior in `apps/vscode/src/test/`.
   Changes to policy, session ownership, protocol messages and credential handling need regression tests.
+  For performance changes, assert file reads or network calls as well as [measuring latency](docs/guide/performance.md).
 
 ## Testing in a sandbox
 
@@ -65,58 +84,55 @@ Use the [test runtime guide](docs/internal/test-runtime.md) for a nested extensi
 Run nested tests from a scratch copy, with the broker applying the narrower sandbox profile.
 Keep the host repository and reference checkouts outside the writable tree.
 
-## Docs
+## Documentation
 
-The public docs are VitePress pages under `docs/`. English is the root locale; `docs/zh/` is the
-Chinese translation. `docs/internal/` is excluded from the site.
+Keep a landing page short and put detailed instructions in the guide that owns the behavior.
+The extension's Marketplace description comes from the copies in `apps/vscode/`.
+Make the same edit in both languages and sync the copies from the repository root.
+
+```sh
+cp README.md apps/vscode/README.md
+cp README.zh-CN.md apps/vscode/README.zh-CN.md
+node scripts/sync-vsix-version.mjs --check
+```
+
+| Topic | Source |
+| --- | --- |
+| Installation and first run | Root and package READMEs, [quickstart](docs/guide/quickstart.md) |
+| Workflows, models, permissions and troubleshooting | `docs/guide/` |
+| Commands, settings and tools | `docs/reference/` |
+| Runtime and integrations | `docs/architecture/` and `docs/development.md` |
+| Experiments and implementation records | [Internal index](docs/internal/index.md) |
+| Changes since the last release | The unreleased section in [CHANGELOG.md](CHANGELOG.md) |
+
+Every public page has a counterpart at the same relative path under `docs/zh/`.
+Add topics to the shared navigation in `docs/.vitepress/config.ts`.
+Use one H1, sentence-case headings, short paragraphs and language tags on fenced examples.
+Keep identifiers and UI labels exact.
+Show the action, expected result and a recovery step where useful.
+Use Mermaid for flows and explain the outcome in text.
+Check inbound links when renaming a heading.
+
+Use Node.js 22 for the docs workspace and its own npm lockfile.
 
 ```sh
 cd docs
 npm ci
-npm run dev
 npm run build
+npm run preview
 ```
 
-When changing user-visible behavior, update the page that owns it — not the README. The README is a
-landing page and should stay short.
-
-The root `README.md` and `apps/vscode/README.md` must stay identical. The Marketplace listing
-uses the package copy.
-
-| Topic | Page |
-| --- | --- |
-| Terminal and JSON Lines | `docs/guide/cli.md` |
-| Runtime, transports and migration | `docs/architecture/` |
-| Chat UI | `docs/guide/chat.md` |
-| Providers, wires, local bridge | `docs/guide/models.md` |
-| Policy, sandbox, presets | `docs/guide/safety.md` |
-| Decision records | `docs/guide/audit.md` |
-| Context and compaction | `docs/guide/context.md` |
-| Turn graph | `docs/guide/graphs.md` |
-| Task graph and roles | `docs/guide/orchestration.md` |
-| Journal and review | `docs/guide/checkpoints.md` |
-| Skills | `docs/guide/skills.md` |
-| Plugins, hooks, MCP | `docs/guide/extend.md` |
-| Remote hosts | `docs/guide/remote.md` |
-| Commands, tools, settings keys | `docs/reference/` |
-
-`docs/zh/` is the Chinese translation of the same pages.
-
-### Style
-
-- One idea per paragraph; one sentence per line in the source.
-- Sentence-case headings; one H1 per page.
-- Backticks for identifiers, commands, settings and paths.
-- Fenced code blocks carry a language.
-- Tables for choices and defaults; avoid long bullet-essays.
-- Explain a concept once and link to it elsewhere.
-- No screenshots for now; Mermaid diagrams are welcome when they clarify a flow.
-- Keep internal notes and status checklists in `docs/internal/`.
+Use `npm run dev` while editing.
+The production build checks language pairs, local links, assets and fragment targets.
+Verify the changed pages in a narrow viewport and in dark mode.
+Check search results, navigation, code samples and diagrams.
+The site excludes `docs/internal/` and serves files from `docs/public/` directly.
+Keep secrets, raw session data and private traces out of both the repository and the build.
 
 ## Pull requests
 
 - Keep one change per PR. Include the user-visible effect and the test that covers it.
-- Run `pnpm -r check-types`, `pnpm -r lint` and `pnpm test` before pushing.
+- Run `git diff --check` and report the checks you ran, including any environment-specific gaps.
 - Do not commit generated bundles or `docs/.vitepress/dist`.
 
 ## License

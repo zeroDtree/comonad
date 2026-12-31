@@ -1,25 +1,37 @@
 # Comonad Local Model Host
 
-This is the local companion extension for Comonad.
-It runs on the machine that shows the VS Code window (`extensionKind: ui`) and owns local model providers.
+Use this extension to reach a server on your laptop from a remote VS Code workspace.
+The [Comonad Extension Pack](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack) installs both extensions.
+**Comonad Agent** runs tools beside your files.
+**Comonad Local Model Host** sends model requests from the computer displaying VS Code.
+Prompts and replies cross the VS Code connection.
 
-- Provider configuration: `~/.comonad-local/settings.json`
-- API keys: this extension's VS Code `SecretStorage`
-- Model HTTP/SSE: sent from this machine
-- Remote `comonad` calls it through `comonad.local.rpc` using `model.*` methods
+## Connect a local provider
 
-Use **Comonad Local: Open Model Settings** to add, edit, probe and delete local providers, and **Set Model API Key** to store a key locally.
-Reopening the command reuses the same tab. Switching providers, adding one or reloading prompts you to save, discard or keep editing. Save before closing the tab or reloading VS Code. Drafts stay in the open editor and are never written to webview preferences.
+1. Run **Comonad Local: Open Model Settings** and select **Add provider**.
+2. Enter an ID such as `lab`, select a preset or protocol, check the **Base URL** from this computer and click **Save**.
+3. Select **Set key** for VS Code SecretStorage, or enter environment variable names separated by commas and choose the preferred key source.
+   Save any configuration changes.
+4. Use **List models** to fetch suggestions without sending a chat.
+   Pick a **Default model** or type an ID and save.
+   The default applies when the model ID is omitted.
+5. Run **Comonad: Open Chat** and choose the model under **Local**.
+   Provider `lab` and model `example` appear as `local/lab:example`.
 
-Save or revert a changed URL before managing credentials. Providers at the same endpoint share one stored key. Canceling the password prompt or leaving it blank keeps that key. **Forget key** removes it after confirmation. To try several environment variables in order, enter their names separated by commas.
+## Troubleshoot the connection
 
-**List models** fetches the catalog without sending a chat request. You can enter a model ID manually if listing fails. Use the arrow keys and Enter to choose a suggestion, or Escape to close the list.
-The **Default model** field is used when a provider is selected without an explicit model; it does not hide the provider's other models.
-The remote model menu shows these providers as `local/<provider>:<model>`.
-Remote providers use `remote/<provider>` or their legacy unscoped id.
+| Symptom | Check |
+| --- | --- |
+| No local models | Run **Comonad Local: Show Status** to check activation and provider count. Then run **Comonad: Reconnect Local Model Host** in the workspace window. |
+| Key controls unavailable | Save the provider first. After editing its URL, save or use **Revert URL**. |
+| An environment key is missing | Check the preferred key source and the environment of the local VS Code process. |
+| Configuration changed on disk | Copy important edits before reloading. Save before closing the tab or reloading VS Code. |
 
-The recommended install is the **Comonad Extension Pack** (`zeroDtree.comonad-extension-pack`), which installs both halves.
-Install this extension on the client when a remote window should keep keys and model traffic on your computer.
-The workspace extension `zeroDtree.comonad` still has to be installed on the remote.
+Local providers sharing an endpoint share its stored key.
+Canceling the password prompt or leaving it blank preserves the stored key.
+**Forget key** removes it after confirmation.
+An environment variable can still supply a credential.
 
-See the [main README](https://github.com/zeroDtree/comonad-vscode-extension#readme) and the [Models guide](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html).
+The local configuration file is `~/.comonad-local/settings.json`.
+Workspace settings and CLI credentials are separate.
+See the [model guide](https://blog.zerodtree.com/comonad-vscode-extension/guide/models.html) and [source repository](https://github.com/zeroDtree/comonad).
