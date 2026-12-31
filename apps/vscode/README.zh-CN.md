@@ -38,6 +38,7 @@ Shell 命令造成的改动请另用版本控制工具检查。
 ## 从当前源码运行 CLI
 
 下文介绍当前源码中的 CLI、ACP 和编辑器功能，商店版的功能可能不同。
+[GitHub Releases](https://github.com/zeroDtree/comonad/releases) 中 v1.3.1 及更早版本只提供编辑器扩展，CLI 需从源码构建。
 在仓库根目录使用 Node.js 24 和 pnpm 11.9.0 构建安装包。
 
 ```sh

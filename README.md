@@ -39,6 +39,7 @@ Check shell edits separately with your version control system.
 
 The CLI, ACP adapter and newer editor features described here come from this source tree.
 A Marketplace installation can differ.
+The VSIX files for v1.3.1 and earlier on [GitHub Releases](https://github.com/zeroDtree/comonad/releases) predate the CLI.
 Use Node.js 24 and pnpm 11.9.0 to build from the repository root.
 
 ```sh

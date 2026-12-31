@@ -101,7 +101,7 @@ plugins/math/                                  源码，按 manifest.name 确定
 
 - 构建端只扫描 `plugins/*/package.json`，按声明发现插件。缺失名称、ID 重复、声明损坏或必需资源缺失均使构建失败。新增合规插件不需要改写构建脚本中的名称列表。
 - 保留 `cordis.yml` 中的 `./plugins/<id>/dist/index.js`、`~/.comonad/plugins/.defaults.json` 和第三方插件记录。
-- 现有[安装界面](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/ui/settings-panel.ts#L257)和[插件服务](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/plugins.ts#L509)都可能按目录名生成 ID。开发时从以原 ID 命名的暂存目录安装，发行版从扩展内对应目录安装，均显式传入原 ID。用户手动选中这两个源码目录时提示选择构建产物，避免生成 `math`、`pdf` 重复项或复制开发依赖。第三方插件保留原有安装规则。
+- 现有[安装界面](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/ui/settings-panel.ts#L257)和[插件服务](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/plugins.ts#L509)都可能按目录名生成 ID。开发时从以原 ID 命名的暂存目录安装，发行版从扩展内对应目录安装，均显式传入原 ID。用户手动选中这两个源码目录时提示选择构建产物，避免生成 `math`、`pdf` 重复项或复制开发依赖。第三方插件保留原有安装规则。
 - 宿主按能力装载插件。CLI 缺少 `chatWebview` 时跳过公式插件，PDF 仅在提供 `references` 且用户明确启用时加载。保留已知内置行 ID，缺少宿主能力时标明原因，避免将旧 UI 行解释成外部包名。
 - 每个插件单独打包。`cordis`、`schemastery`、`vscode` 由宿主按能力提供并在插件构建中标为 external。验证同一宿主内服务和插件共享 Cordis 实例。
 
@@ -148,12 +148,12 @@ flowchart TB
 
 | 现状与证据 | 迁移要求 |
 |---|---|
-| [测试夹具](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/harness.ts#L27) 手工挂载服务，仍经 checkpoints、local-model-client 引入 VS Code | M2a 用普通 Node 启动真实服务树 |
-| [测试构建入口](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/esbuild.js#L299) 漏列 `plan-rules.test.ts` 与 `provider-layers.test.ts` 共 12 项。此前用 Node 单独运行 6 份文件，95 项通过 | M0 先记录原状，再补齐发现机制。95 项仅为抽样 |
-| [双扩展握手测试](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/local-extension.test.ts#L7) 在本机扩展缺席时直接返回 | M0 将双扩展测试独立列入 CI 并强制检查两端 |
-| [会话存储](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/sessions.ts#L1245) 初次访问会清理并修改历史记录，[恢复流程](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/runs.ts#L1488) 还会重排任务、重放结算和唤醒通知 | M2c 区分只读访问与持有所有权的恢复 |
-| [工具策略](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/lib/policy.ts#L572) 可直接允许写入，`approvalResponse: never` 只拒绝已经进入审批的请求 | M3 在能力层限制非交互权限 |
-| [模型配置](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad-model/src/config/resolve.ts#L35) 默认优先已存密钥，[MCP](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/mcp.ts#L47) 和 [Hooks](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/hooks.ts#L359) 子进程可继承环境变量 | M3 明确凭据来源并验证子进程隔离、输出脱敏 |
+| [测试夹具](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/harness.ts#L27) 手工挂载服务，仍经 checkpoints、local-model-client 引入 VS Code | M2a 用普通 Node 启动真实服务树 |
+| [测试构建入口](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/esbuild.js#L299) 漏列 `plan-rules.test.ts` 与 `provider-layers.test.ts` 共 12 项。此前用 Node 单独运行 6 份文件，95 项通过 | M0 先记录原状，再补齐发现机制。95 项仅为抽样 |
+| [双扩展握手测试](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/local-extension.test.ts#L7) 在本机扩展缺席时直接返回 | M0 将双扩展测试独立列入 CI 并强制检查两端 |
+| [会话存储](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/sessions.ts#L1245) 初次访问会清理并修改历史记录，[恢复流程](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/runs.ts#L1488) 还会重排任务、重放结算和唤醒通知 | M2c 区分只读访问与持有所有权的恢复 |
+| [工具策略](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/lib/policy.ts#L572) 可直接允许写入，`approvalResponse: never` 只拒绝已经进入审批的请求 | M3 在能力层限制非交互权限 |
+| [模型配置](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad-model/src/config/resolve.ts#L35) 默认优先已存密钥，[MCP](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/mcp.ts#L47) 和 [Hooks](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/hooks.ts#L359) 子进程可继承环境变量 | M3 明确凭据来源并验证子进程隔离、输出脱敏 |
 
 ## 4. 首轮实施与验收
 
@@ -165,7 +165,7 @@ flowchart TB
 
 1. 保全目标仓库尚未跟踪的 `plan.md` 和 `.gitignore`，检查目标分支、远端和工作区。固定源提交，从本地参考仓库以 `--no-tags` 获取 `main`，核对 SHA 后建立目标主线，合并忽略规则并恢复计划。若目标已有新提交，保留双方历史，禁止强制覆盖。
 2. 原主线共 20 个提交，33 个标签中仅 5 个可从 `main` 到达。另行归档全部引用并验证可恢复。新主线不推旧标签。M0 后旧仓仅处理紧急修复，逐项同步至新主线。
-3. 导入后先将 [publish.yml](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/.github/workflows/publish.yml) 和文档部署改为手动构建，禁用 Marketplace、GitHub Release 和 Pages 的写入步骤，移除不需要的写权限。保留普通 CI。限制 [clean-vsix.mjs](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/scripts/clean-vsix.mjs#L8) 只清理指定制品目录。
+3. 导入后先将 [publish.yml](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/.github/workflows/publish.yml) 和文档部署改为手动构建，禁用 Marketplace、GitHub Release 和 Pages 的写入步骤，移除不需要的写权限。保留普通 CI。限制 [clean-vsix.mjs](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/scripts/clean-vsix.mjs#L8) 只清理指定制品目录。
 4. 在独立检出和临时用户目录中执行下列检查。沿用 CI 的 Node 24、pnpm 11.9.0 和文档站 Node 22。无显示环境的 Linux 用 `xvfb-run -a` 运行 VS Code 测试。
 
 ```sh
@@ -191,9 +191,9 @@ pnpm package:extension-pack
 
 - 按第 2 节移动两个应用和两个插件。保持 `zeroDtree.comonad`、`zeroDtree.comonad-local`、`zeroDtree.comonad-extension-pack` 以及两个插件原包名。更新工作区匹配规则，重新生成锁文件的 importers 和链接，复核无意外依赖升级。
 - 调整两个应用的 `tsconfig`、类型检查与 lint 脚本、Webview 配置、`vscode-test.pair.mjs`、调试任务、CI、打包、版本同步和清理脚本。更新 README 两份副本、CONTRIBUTING 和中英文开发文档。保留用户配置示例中的运行时路径。
-- 修改 [esbuild.js](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/esbuild.js#L18) 的插件发现路径，保持 `syncBundledPlugins` 输出到 `apps/vscode/packages/<id>/`。验证开发、watch、测试和生产构建都能找到插件。保留模型边界测试读取的 `packages/comonad-model` 源及其暂存逻辑，直到 M2b 迁出测试。
+- 修改 [esbuild.js](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/esbuild.js#L18) 的插件发现路径，保持 `syncBundledPlugins` 输出到 `apps/vscode/packages/<id>/`。验证开发、watch、测试和生产构建都能找到插件。保留模型边界测试读取的 `packages/comonad-model` 源及其暂存逻辑，直到 M2b 迁出测试。
 - 同步 `.gitignore`、`eslint.config.mjs`、`scripts/check-source-artifacts.mjs` 对三个工作区根目录的覆盖。忽略生成的插件包、`math.js`、KaTeX 样式与字体，继续跟踪 `plugins/math/resources/math.css` 等源资源。
-- 区分测试访问的对象。读[源码清单](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/extension.test.ts#L11831)的用例改到 `plugins/`，读[扩展内插件](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/extension.test.ts#L12112)的用例保留原路径。禁止全仓替换 `packages/`。
+- 区分测试访问的对象。读[源码清单](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/extension.test.ts#L11831)的用例改到 `plugins/`，读[扩展内插件](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/test/extension.test.ts#L12112)的用例保留原路径。禁止全仓替换 `packages/`。
 
 **通过条件**　从不含 `ref-pkgs/` 与旧产物的干净检出完成构建，三份 VSIX 文件清单和公开配置与 M0 一致。额外验证以下场景。
 
@@ -253,7 +253,7 @@ M4a 和 M5 都依赖 M3，可独立开展。M4b 依赖 M4a。客户端协议验�
 ### M4a　模型路由、传输与本机执行
 
 - 沿用 M2a 的 `HostTransport`，引入内部 `hostId`，保留 `local/...`、`remote/...`、无前缀和 `auto` 的选择语义。模型 RPC 维持 `PROTOCOL_VERSION = 3`，通过能力协商处理可选功能。
-- 当前[运行端](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/model.ts#L237)直接创建 `ModelRuntime`，[本机扩展](https://github.com/zeroDtree/comonad-vscode-extension/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad-local/src/model/local-host.ts#L49)使用 `ModelHost`。先对齐路由、取消、重试、用量及静默补全的契约测试，再将重复逻辑收敛到共享实现。
+- 当前[运行端](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad/src/services/model.ts#L237)直接创建 `ModelRuntime`，[本机扩展](https://github.com/zeroDtree/comonad/blob/40cde0d6deaf7e2ea71e359f822395dea998da3c/packages/comonad-local/src/model/local-host.ts#L49)使用 `ModelHost`。先对齐路由、取消、重试、用量及静默补全的契约测试，再将重复逻辑收敛到共享实现。
 - 为文件和 Shell 提供窄的 `ExecutionHost` 与本机实现。授权、路径检查、沙箱、变更记录仍在强制执行路径上。
 - 断连后限时等待，再暂停并允许恢复。只有明确配置时才使用备用模型。请求超时或执行结果未知时禁止自动重发。
 
