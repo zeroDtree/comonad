@@ -37,11 +37,11 @@ Check shell edits separately with your version control system.
 
 ## Install the CLI
 
-Use Node.js 24 on macOS or Linux. Download `comonad-cli-1.3.1.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/zeroDtree/comonad/releases/latest) into an empty directory.
+Use Node.js 24 on macOS or Linux. Download `comonad-cli-1.4.0.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/zeroDtree/comonad/releases/latest) into an empty directory.
 Run these commands there to verify the archive and install it under your home directory.
 
 ```sh
-pkg=comonad-cli-1.3.1.tgz
+pkg=comonad-cli-1.4.0.tgz
 grep -F "  $pkg" SHA256SUMS | shasum -a 256 -c - &&
   npm install --global --prefix "$HOME/.local" --ignore-scripts "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"
@@ -74,8 +74,8 @@ From the repository root, install both VSIX files from the same local build.
 Save drafts and finish running turns before reloading the window.
 
 ```sh
-code --install-extension ./dist/release/comonad-1.3.1.vsix --force
-code --install-extension ./dist/release/comonad-local-1.3.1.vsix --force
+code --install-extension ./dist/release/comonad-1.4.0.vsix --force
+code --install-extension ./dist/release/comonad-local-1.4.0.vsix --force
 ```
 
 Run **Developer: Reload Window**.

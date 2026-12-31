@@ -7,11 +7,11 @@ Terminal and ACP sessions use the same history, separate from VS Code.
 ## Install the CLI
 
 Use Node.js 22.16 or later in the 22.x line, or Node.js 24 or newer, with `node:sqlite` enabled.
-Download `comonad-cli-1.3.1.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/zeroDtree/comonad/releases/latest) into an empty directory.
+Download `comonad-cli-1.4.0.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/zeroDtree/comonad/releases/latest) into an empty directory.
 On macOS or Linux, run the following commands in that directory.
 
 ```sh
-pkg=comonad-cli-1.3.1.tgz
+pkg=comonad-cli-1.4.0.tgz
 grep -F "  $pkg" SHA256SUMS | shasum -a 256 -c - &&
   npm install --global --prefix "$HOME/.local" --ignore-scripts "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"

@@ -37,11 +37,11 @@ Shell 命令造成的改动请另用版本控制工具检查。
 
 ## 安装 CLI
 
-在 macOS 或 Linux 上准备好 Node.js 24。从同一个 [GitHub 发布版本](https://github.com/zeroDtree/comonad/releases/latest) 下载 `comonad-cli-1.3.1.tgz` 和 `SHA256SUMS`，放入空目录。
+在 macOS 或 Linux 上准备好 Node.js 24。从同一个 [GitHub 发布版本](https://github.com/zeroDtree/comonad/releases/latest) 下载 `comonad-cli-1.4.0.tgz` 和 `SHA256SUMS`，放入空目录。
 进入该目录，校验安装包并将 CLI 装到自己的用户目录。
 
 ```sh
-pkg=comonad-cli-1.3.1.tgz
+pkg=comonad-cli-1.4.0.tgz
 grep -F "  $pkg" SHA256SUMS | shasum -a 256 -c - &&
   npm install --global --prefix "$HOME/.local" --ignore-scripts "./$pkg"
 export PATH="$HOME/.local/bin:$PATH"
@@ -73,8 +73,8 @@ CLI 默认不信任新工作区，`run` 默认只读。
 重新加载窗口前，请保存草稿并等待当前任务结束。
 
 ```sh
-code --install-extension ./dist/release/comonad-1.3.1.vsix --force
-code --install-extension ./dist/release/comonad-local-1.3.1.vsix --force
+code --install-extension ./dist/release/comonad-1.4.0.vsix --force
+code --install-extension ./dist/release/comonad-local-1.4.0.vsix --force
 ```
 
 运行 **Developer: Reload Window**。
