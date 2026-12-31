@@ -132,16 +132,22 @@ export class Model extends Service {
 		const keys: KeyProvider = {
 			keyFor: async (baseURL, _providerId, origin) => {
 				const user = await this.ctx.host.secret(providerSecretKey(baseURL));
+				this.ctx.log.redactor.add(user);
 				const workspace = this.ctx.host.workspace();
 				if (origin === 'workspace' && workspace) {
 					const scoped = await this.ctx.host.secret(workspaceProviderSecretKey(workspace, baseURL));
 					if (scoped) {
+						this.ctx.log.redactor.add(scoped);
 						return scoped;
 					}
 				}
 				return user || undefined;
 			},
-			env: (name) => this.ctx.host.env(name) || undefined,
+			env: (name) => {
+				const value = this.ctx.host.env(name);
+				this.ctx.log.redactor.add(value);
+				return value || undefined;
+			},
 		};
 		this.runtimeHost = new ModelHost({
 			keys,

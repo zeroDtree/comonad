@@ -345,6 +345,10 @@ export class Mcp extends Service {
 		if (lifetime.signal.aborted) {
 			return;
 		}
+		const host = this.ctx.get('host');
+		if (host?.access && !(host.access.mcp && host.trusted())) {
+			return;
+		}
 		for (const [name, settings] of Object.entries(this.ctx.settings.get().mcpServers)) {
 			if (settings.enabled !== false) {
 				this.state.set(name, { settings, tools: 0 });

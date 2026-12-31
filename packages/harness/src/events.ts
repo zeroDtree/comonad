@@ -17,6 +17,7 @@ declare module 'cordis' {
 		'agent/reasoning'(ref: TurnRef, text: string): void;
 		'agent/tool-delta'(ref: TurnRef, call: ToolCall): void;
 		'agent/tool-start'(ref: TurnRef, call: ToolCall): void;
+		'agent/tool-denied'(ref: TurnRef, call: ToolCall, reason: string): void;
 		'agent/tool-result'(ref: TurnRef, call: ToolCall, output: string, images?: ImagePart[]): void;
 		/** The turn's resolved references and prompt attachments, before the first model step. */
 		'agent/attachments'(ref: TurnRef, attachments: AttachmentPart[]): void;

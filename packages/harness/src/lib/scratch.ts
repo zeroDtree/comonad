@@ -106,12 +106,12 @@ function legacyScratch(workspace: string, rootSessionId: string, sessionId?: str
  * gets a direct subdirectory so parallel tests do not collide. The path is stable for the life of the
  * extension host and, because it is derived from the workspace and root session, across reloads too.
  */
-export function scratchDirectory(workspace: string, rootSessionId: string, sessionId?: string): string | undefined {
+export function scratchDirectory(workspace: string, rootSessionId: string, sessionId?: string, storage?: string): string | undefined {
 	const realWorkspace = workspace.trim() ? realPathFor(workspace) : '';
 	if (!realWorkspace) {
 		return undefined;
 	}
-	const key = `${realWorkspace}\0${rootSessionId}\0${sessionId ?? ''}`;
+	const key = `${storage ?? ''}\0${realWorkspace}\0${rootSessionId}\0${sessionId ?? ''}`;
 	const cached = chosen.get(key);
 	if (cached) {
 		return cached;
@@ -129,7 +129,10 @@ export function scratchDirectory(workspace: string, rootSessionId: string, sessi
 			return dir;
 		}
 	}
-	const base = shortBase();
+	const base = storage ? privateDir(storage) : shortBase();
+	if (storage && !base) {
+		return undefined;
+	}
 	if (!base) {
 		// Windows has no test shell to feed; keep the historical layout for callers that only read it.
 		const legacy = legacyScratch(realWorkspace, rootSessionId, sessionId);
@@ -144,7 +147,7 @@ export function scratchDirectory(workspace: string, rootSessionId: string, sessi
 		return undefined;
 	}
 	const leaf = sessionId && sessionId !== rootSessionId ? sessionId.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64) : '';
-	const dir = leaf ? privateDir(join(root, leaf)) : root;
+	const dir = leaf ? privateDir(join(root, leaf === '.' || leaf === '..' ? '_' : leaf)) : root;
 	if (!dir) {
 		return undefined;
 	}

@@ -143,6 +143,9 @@ export class Hooks extends Service {
 	load(): HookConfig {
 		const merged: HookConfig = {};
 		const host = this.ctx.host;
+		if (host.access && !(host.access.hooks && host.trusted())) {
+			return merged;
+		}
 		const files = [join(host.storage.root, 'hooks.json')];
 		if (host.trusted() && host.workspace()) {
 			files.push(join(host.workspace(), '.comonad', 'hooks.json'));

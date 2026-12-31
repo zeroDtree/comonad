@@ -25,7 +25,7 @@ export class Scratch extends Service {
 	/** Remove stale scratch trees; called by an explicit clean. */
 	clean(options: Pick<ScratchSweepOptions, 'all' | 'dryRun'> = {}): ScratchSweepResult {
 		const config = this.ctx.settings.get();
-		return sweepScratch({ retainDays: config.scratchRetainDays, ...options });
+		return sweepScratch({ base: this.ctx.host.scratchRoot, retainDays: config.scratchRetainDays, ...options });
 	}
 
 	private onOpen(): void {
@@ -34,7 +34,7 @@ export class Scratch extends Service {
 			if (config.scratchCleanup !== 'on-open') {
 				return;
 			}
-			const result = sweepScratch({ retainDays: config.scratchRetainDays });
+			const result = sweepScratch({ base: this.ctx.host.scratchRoot, retainDays: config.scratchRetainDays });
 			if (result.removed > 0) {
 				this.ctx.log.message(`scratch: removed ${result.removed} stale trees`);
 			}

@@ -20,7 +20,7 @@ import { mcpPlugin } from './services/mcp';
 import { orchestratorPlugin } from './services/orchestrator';
 import { runsPlugin } from './services/runs';
 import { pluginHost, type PluginRow } from './services/plugins';
-import { sessionsPlugin } from './services/sessions';
+import { inWorkspace, sessionsPlugin, type Session } from './services/sessions';
 import { settingsPlugin } from './services/settings';
 import { scratchPlugin } from './services/scratch';
 import { tasksPlugin } from './services/tasks';
@@ -162,6 +162,14 @@ export interface HarnessOptions {
 
 export interface Harness {
 	readonly ctx: Context;
+	createSession(id?: string): Session;
+	openSession(id: string, options?: { recover?: boolean }): Promise<Session>;
+	runTurn: Context['agent']['runTurn'];
+	resume: Context['agent']['resume'];
+	stop: Context['agent']['stop'];
+	fork: Context['sessions']['fork'];
+	promptPreview: Context['agent']['promptPreview'];
+	contextReport: Context['agent']['contextReport'];
 	dispose(): Promise<void>;
 }
 
@@ -191,14 +199,40 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
 		await Promise.all(active.map((row) => child.plugin(plugins[row.name ?? row.id], row.config)));
 	});
 	let closing: Promise<void> | undefined;
-	const dispose = () => closing ??= Promise.resolve(root.dispose()).then(() => undefined);
+	const dispose = () => closing ??= (async () => {
+		try {
+			await ctx.get('agent')?.stopAll();
+		} finally {
+			await root.dispose();
+		}
+	})();
 	try {
 		await root;
 		if (!ctx.get('host') || !ctx.get('settings')) {
 			throw new Error('Harness initialization failed while binding host services');
 		}
 		await Promise.all([ctx.get('catalog')?.ready, ctx.get('mcp')?.reload()]);
-		return { ctx, dispose };
+		return {
+			ctx,
+			createSession: id => ctx.sessions.create(ctx.agent.policyFor(), id),
+			async openSession(id, { recover = false } = {}) {
+				const session = ctx.sessions.require(id);
+				if (session.parentId || session.subagent || !inWorkspace(session, ctx.host.workspace())) {
+					throw new Error(`Session ${id} is not a root in this workspace`);
+				}
+				if (recover) {
+					await ctx.runs.recover(id);
+				}
+				return ctx.sessions.claim(id);
+			},
+			runTurn: input => ctx.agent.runTurn(input),
+			resume: (id, options) => ctx.agent.resume(id, options),
+			stop: id => ctx.agent.stop(id),
+			fork: id => ctx.sessions.fork(id),
+			promptPreview: id => ctx.agent.promptPreview(id),
+			contextReport: id => ctx.agent.contextReport(id),
+			dispose,
+		};
 	} catch (error) {
 		await dispose();
 		throw error;

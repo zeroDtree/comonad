@@ -2,10 +2,12 @@
 import './events';
 export { SecretRedactor } from './lib/redaction';
 export { type HostTransport, HostTransportMissingError } from './contracts/host-transport';
+export type { HostAccess } from './contracts/access';
 export { type Host, hostStorage } from './contracts/host';
 export { CORE_PLUGINS, CORE_ROWS, createHarness, type Harness, type HarnessOptions, type PluginRow } from './create-harness';
 export {
 	type Approval,
+	type Capability,
 	type ApprovalDecision,
 	type ApprovalResponse,
 	type AttachmentPart,

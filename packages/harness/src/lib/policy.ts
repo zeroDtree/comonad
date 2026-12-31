@@ -66,6 +66,7 @@ export const APPROVAL_RESPONSE_LABELS: Record<ApprovalResponse, string> = {
 export const SANDBOX_LABELS: Record<SandboxMode, string> = {
 	'workspace-read': 'Workspace read — read the workspace and system runtime, write nothing',
 	'read-only': 'Read only — read anywhere, write nothing',
+	'workspace-only': 'Workspace only — confine reads and writes to the workspace',
 	'workspace-write': 'Workspace write — write inside the workspace, read anywhere',
 	'no-sandbox': 'No sandbox — read and write anywhere (careful)',
 };

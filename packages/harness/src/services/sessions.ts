@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { constrainPolicy } from '../contracts/access';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -1416,6 +1417,10 @@ export class Sessions extends Service {
 
 	/** A root chat on a host with no OS sandbox runs as No sandbox, whatever the file still says. */
 	private honorHostSandbox(session: Session): void {
+		if (this.ctx.host.access) {
+			session.policy = constrainPolicy(this.ctx.host, session.policy);
+			return;
+		}
 		if (session.parentId || session.subagent) {
 			return;
 		}

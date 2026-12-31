@@ -334,7 +334,7 @@ export function checkBrokerRequest(cap: BrokerCapability, req: BrokerRequest): B
 		if (write === 'all') {
 			mode = 'no-sandbox';
 		} else if (write === 'workspace') {
-			mode = 'workspace-write';
+			mode = cap.read === 'workspace' || sandboxReads(req.mode) === 'workspace' ? 'workspace-only' : 'workspace-write';
 		} else if (cap.read === 'all' && (req.mode === 'read-only' || req.mode === 'workspace-read')) {
 			// Preserve a narrower read promise when the outer scope can afford it.
 			mode = req.mode;

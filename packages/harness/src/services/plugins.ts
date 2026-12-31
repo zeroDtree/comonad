@@ -599,6 +599,9 @@ export class Plugins extends Service {
 
 	/** The project's `cordis.yml` — where `set` writes, and where a workspace's own rows live. */
 	get projectFile(): string {
+		if (this.ctx.host.access && !this.ctx.host.access.projectPlugins) {
+			return '';
+		}
 		const workspace = this.ctx.host.workspace();
 		return workspace ? join(workspace, '.comonad', 'cordis.yml') : '';
 	}

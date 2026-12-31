@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { constrainPolicy } from '../contracts/access';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -238,6 +239,7 @@ export interface TurnResult {
 	/** A session cursor awaits an explicit decision before another request is sent. */
 	paused?: ModelPause['outcome'];
 	failed?: boolean;
+	denied?: boolean;
 	sessionId: string;
 	text: string;
 	/** The turn ended because the user stopped it, not because the model or a hook finished. */
@@ -281,6 +283,7 @@ interface CompactionGuard {
 }
 
 interface RunState {
+	denied?: boolean;
 	ref: TurnRef;
 	sessionId: string;
 	/** The chat whose journal, provenance and review collect this run's writes. */
@@ -568,7 +571,7 @@ export class Agent extends Service {
 
 	/** Snapshot of the current settings (global, or one chat's Session scope) as a session policy. */
 	policyFor(session?: Session): SessionPolicy {
-		return policyFromConfig(this.ctx.settings.get(session));
+		return constrainPolicy(this.ctx.host, policyFromConfig(this.ctx.settings.get(session)));
 	}
 
 	/** The live session of a running turn, for code that must see what the turn has written so far. */
@@ -621,6 +624,14 @@ export class Agent extends Service {
 		this.turns.set(session.id, turn);
 		this.ctx.emit('agent/turn-start', ref, text);
 		return turn;
+	}
+
+	async stopAll(): Promise<void> {
+		const turns = [...this.turns.values()];
+		for (const turn of turns) {
+			turn.controller.abort();
+		}
+		await Promise.all(turns.map(turn => turn.done));
 	}
 
 	/** Aborts a low-priority notification turn so a user prompt can take the chat. */
@@ -800,7 +811,7 @@ export class Agent extends Service {
 				if (this.ctx.host.sandboxKind() === 'none') {
 					policy.sandboxMode = 'no-sandbox';
 				}
-				session.policy = policy;
+				session.policy = constrainPolicy(this.ctx.host, policy);
 			}
 			if (session.modelContext && !this.ctx.sessions.verifyModelContext(session)) {
 				this.notice(ref, 'The stored summary no longer matches the chat; it was dropped from the model context.');
@@ -1315,7 +1326,7 @@ export class Agent extends Service {
 			if (turn.signal.aborted) {
 				return { sessionId, text: '', stopped: true };
 			}
-			state.policy = session.policy;
+			state.policy = constrainPolicy(this.ctx.host, session.policy);
 			state.ref.surface = options.surface ?? state.ref.surface;
 			this.ctx.sessions.verifyModelContext(session);
 			// A manual summary may have moved the model context while the turn was suspended. Rebuild
@@ -2294,7 +2305,7 @@ export class Agent extends Service {
 				}
 			}
 			this.finish(session, state);
-			return { sessionId: session.id, text: lastAssistant(state.transcript)?.content ?? '' };
+			return { sessionId: session.id, text: lastAssistant(state.transcript)?.content ?? '', ...(state.denied ? { denied: true } : {}) };
 		} catch (error) {
 			if (signal.aborted) {
 				return this.aborted(session, state);
@@ -2755,6 +2766,10 @@ export class Agent extends Service {
 
 		nodes.set('agent.reject', async (state) => {
 			const reason = `Rejected: ${state.gateReason || 'policy'}`;
+			state.denied = true;
+			for (const call of state.toolCalls) {
+				this.ctx.emit('agent/tool-denied', state.ref, call, reason);
+			}
 			const messages = state.toolCalls.map((call): Message => ({ role: 'tool', toolCallId: call.id, content: reason, at: Date.now() }));
 			return {
 				...state,
@@ -3054,7 +3069,7 @@ export class Agent extends Service {
 			}
 			// The session scratch is the AI's own, so a workspace-writable shell may delete under it
 			// without asking.
-			const scratch = workspace.trim() ? scratchDirectory(workspace, state.rootSessionId) : undefined;
+			const scratch = workspace.trim() ? scratchDirectory(workspace, state.rootSessionId, undefined, this.ctx.host.scratchRoot) : undefined;
 			const inTree = (root: string | undefined, target: string): boolean =>
 				Boolean(root && (resolve(target) === resolve(root) || insideRealWorkspace(root, target)));
 			const result = evaluatePolicy({
@@ -3225,7 +3240,7 @@ export class Agent extends Service {
 		if (!next) {
 			return;
 		}
-		state.policy = next;
+		state.policy = constrainPolicy(this.ctx.host, next);
 		state.filter = { allow: next.tools ?? [] };
 	}
 
@@ -3242,7 +3257,7 @@ export class Agent extends Service {
 		if (revision === session.policyRevision) {
 			return undefined;
 		}
-		session.policy = next;
+		session.policy = constrainPolicy(this.ctx.host, next);
 		session.policyRevision = revision;
 		this.ctx.sessions.save(session);
 		this.ctx.emit('subagent/changed', session.id);
@@ -3485,7 +3500,7 @@ export class Agent extends Service {
 						},
 			// One scratch root per chat; each child gets its own subtree so parallel tests do not collide.
 			scratchDirectory: state.policy.workingDirectory.trim()
-				? scratchDirectory(state.policy.workingDirectory, state.rootSessionId, state.sessionId)
+				? scratchDirectory(state.policy.workingDirectory, state.rootSessionId, state.sessionId, this.ctx.host.scratchRoot)
 				: undefined,
 			broker: this.ctx.broker,
 			resolveReference: (path, options) => this.ctx.references.resolvePath(path, scopeOf(state.policy), signal, options),

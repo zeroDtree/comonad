@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import { constrainPolicy, hostAllows } from '../contracts/access';
 import { Service, type Context, type Plugin } from 'cordis';
 import { verifyAuthorization } from '../lib/authorization';
 import { abortable } from '../lib/cancel';
@@ -133,7 +134,8 @@ export class Tools extends Service {
 	 */
 	layout(): { tool: ToolSpec; enabled: boolean }[] {
 		const entries = this.ctx.get('settings')?.get().toolPrompts ?? [];
-		return mergeToolLayout(this.all(), entries);
+		const host = this.ctx.get('host');
+		return mergeToolLayout(this.all(), entries).map(entry => hostAllows(host, entry.tool) ? entry : { ...entry, enabled: false });
 	}
 
 	/** Whether the Tools tab's switch lets this tool be offered. A tool not in the layout is on. */
@@ -173,6 +175,10 @@ export class Tools extends Service {
 
 	async invoke(call: ToolCall, ctx: ToolContext): Promise<ToolOutcome> {
 		ctx.signal.throwIfAborted();
+		const host = this.ctx.get('host');
+		if (host?.access) {
+			ctx = { ...ctx, policy: constrainPolicy(host, ctx.policy) };
+		}
 		// A second-line refusal is a policy decision too, even though the gate above normally
 		// catches it first. Record it so a direct or resumed dispatch never loses the reason.
 		const refuseTrace = (theme: 'capability' | 'network' | 'authorization', reason: string, matchedRule: string): void => {

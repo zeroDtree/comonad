@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
+import type { HostAccess } from './access';
 import { join } from 'node:path';
 import type { SecretRedactor } from '../lib/redaction';
 import type { SandboxKind } from '../lib/sandbox';
@@ -23,6 +24,8 @@ export interface HostStorage {
 
 export interface Host {
 	readonly storage: HostStorage;
+	readonly access?: HostAccess;
+	readonly scratchRoot?: string;
 	/** Share one credential registry between host output and harness logs. */
 	readonly redactor?: SecretRedactor;
 	/** Optional host assets, bundled plugin sources and host-owned writable plugin state. */

@@ -19,16 +19,17 @@ export { sanitizedEnv };
  * - `workspace-read`: the workspace (and the system runtime a command needs) is readable, nothing
  *   is writable, and other files outside the workspace are not readable.
  * - `read-only`: the disk is readable, nothing is writable.
+ * - `workspace-only`: confine both reads and writes to the workspace.
  * - `workspace-write`: the workspace is writable, the rest of the disk is read-only.
  * - `no-sandbox`: no file restriction. A writable call with network on runs unconfined.
  */
-export type SandboxMode = 'workspace-read' | 'read-only' | 'workspace-write' | 'no-sandbox';
+export type SandboxMode = 'workspace-read' | 'read-only' | 'workspace-only' | 'workspace-write' | 'no-sandbox';
 
 export const DEFAULT_SANDBOX_MODE: SandboxMode = 'workspace-write';
 
 /** The mode a settings file or a session names, or the default for a value the gate does not know. */
 export function asSandboxMode(value: unknown, fallback: SandboxMode = DEFAULT_SANDBOX_MODE): SandboxMode {
-	return value === 'workspace-read' || value === 'read-only' || value === 'workspace-write' || value === 'no-sandbox'
+	return value === 'workspace-read' || value === 'workspace-only' || value === 'read-only' || value === 'workspace-write' || value === 'no-sandbox'
 		? value
 		: fallback;
 }
@@ -52,7 +53,7 @@ export function sandboxModeSelectable(mode: SandboxMode, kind: SandboxKind): boo
 
 /** Which reads the mode allows: the workspace alone, or the whole disk. */
 export function sandboxReads(mode: SandboxMode): 'workspace' | 'all' {
-	return mode === 'workspace-read' ? 'workspace' : 'all';
+	return mode === 'workspace-read' || mode === 'workspace-only' ? 'workspace' : 'all';
 }
 
 /** Which writes the mode itself allows, before a tool narrows its own scope. */
@@ -60,7 +61,7 @@ export function sandboxWrites(mode: SandboxMode): 'none' | 'workspace' | 'all' {
 	if (mode === 'workspace-read' || mode === 'read-only') {
 		return 'none';
 	}
-	return mode === 'workspace-write' ? 'workspace' : 'all';
+	return mode === 'workspace-write' || mode === 'workspace-only' ? 'workspace' : 'all';
 }
 
 /** Whether a sandbox mode permits any write at all. */

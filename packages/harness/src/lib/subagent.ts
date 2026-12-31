@@ -46,9 +46,7 @@ export function meetSandboxMode(left: SandboxMode, right: SandboxMode): SandboxM
 				? 'workspace'
 				: 'all';
 	if (read === 'workspace') {
-		// There is no mode with workspace-only reads and a writable workspace; workspace-read is the
-		// stricter representable result.
-		return 'workspace-read';
+		return write === 'none' ? 'workspace-read' : 'workspace-only';
 	}
 	return write === 'none' ? 'read-only' : write === 'workspace' ? 'workspace-write' : 'no-sandbox';
 }
