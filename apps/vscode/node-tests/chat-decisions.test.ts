@@ -55,7 +55,8 @@ function fixture() {
 	const ask = (kind: 'approval' | 'question', details: object) =>
 		listeners.get(kind + '/request')!({ sessionId: 'first', surface: 'panel', ...details });
 	const latest = (type: string, panel = 0) => messages[panel]!.findLast(message => message.type === type);
-	return { receive, ask, latest, activate: (chat: string) => { active = chat; } };
+	const emit = (event: string, ...args: any[]) => listeners.get(event)?.(...args);
+	return { receive, ask, latest, emit, activate: (chat: string) => { active = chat; } };
 }
 
 const approval = (): ApprovalRequest => ({
@@ -90,6 +91,18 @@ test('a decision belongs to the visible chat, resolves once and retires both pan
 	assert.equal(await result, 'always');
 	assert.equal(latest('approval-withdraw', 1)?.decision, 'always');
 	assert.deepEqual(latest('decision-counts')?.waiting, {});
+});
+
+test('a failed wake shows its error only in the chat it belongs to', () => {
+	const { emit, latest, activate } = fixture();
+	emit('runs/wake-failed', 'first', 'Error: fetch failed');
+	assert.equal(latest('notice')?.text, 'Error: fetch failed');
+	assert.equal(latest('notice', 1)?.text, 'Error: fetch failed', 'both views of the active chat report it');
+	activate('another');
+	emit('runs/wake-failed', 'first', 'Error: stale chat');
+	assert.equal(latest('notice')?.text, 'Error: fetch failed', 'an inactive chat posts nothing');
+	emit('runs/wake-failed', 'another', 'Error: visible chat');
+	assert.equal(latest('notice')?.text, 'Error: visible chat', 'the newly active chat receives its own error');
 });
 
 test('a background question shares counts only, and an abort drops its pending entry', async () => {

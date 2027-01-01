@@ -44,6 +44,8 @@ declare module 'cordis' {
 		'runs/changed'(sessionId: string): void;
 		/** A node reached a state worth a UI notice. */
 		'runs/notification'(sessionId: string, notification: { nodeId: string; kind: string; summary: string }): void;
+		/** A notification wake turn failed; its notices stay unread and auto wake-ups wait for the next user prompt. */
+		'runs/wake-failed'(sessionId: string, message: string): void;
 		/** A chat was deleted; durable jobs owned by it must stop. */
 		'sessions/deleted'(id: string): void;
 		/** Waterfall: surfaces answer for their own `surface` id and delegate the rest. */

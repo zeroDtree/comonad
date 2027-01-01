@@ -7,7 +7,7 @@ import { createTestKernel, useFakeModel, waitFor, type FakeModel, type TestKerne
 import { BUILTIN_ROLES } from '../src/lib/agents';
 import { COMONAD_BLOCK } from '../src/lib/blocks';
 import { clampResumeBudget } from '../src/lib/budget';
-import { STOPPED_BY_USER } from '../src/lib/runs';
+import { CLAIM_RELEASED, STOPPED_BY_USER } from '../src/lib/runs';
 import { sandboxAvailable } from '../src/lib/sandbox';
 import { toolset } from '../src/services/tools';
 import { reconcileTaskGraph, taskChildrenOf, type TaskBoard } from '../src/lib/task-graph';
@@ -1336,6 +1336,81 @@ suite('Orchestrator task loop', () => {
 			assert.strictEqual(readFileSync(join(workspace, 'notify.txt'), 'utf8'), 'notify\n');
 		} finally {
 			release();
+			await kernel.dispose();
+		}
+	});
+
+	test('a failed notification wake surfaces the error, keeps the notice and waits for a prompt', async () => {
+		const kernel = await createTestKernel({ config: { orchestrationMode: 'auto' }, notificationDelayMs: NOTIFY_DELAY });
+		const failures: string[] = [];
+		let wakes = 0;
+		try {
+			kernel.ctx.on('runs/wake-failed', (_sessionId, message) => failures.push(message));
+			useFakeModel(kernel, {
+				name: 'wake-failure',
+				async chat(request) {
+					const system = request.messages.find((message) => message.role === 'system')?.content ?? '';
+					if (system.includes('You are the general-purpose subagent of Comonad')) {
+						return reply(JSON.stringify({
+							status: 'ok',
+							summary: 'looked around',
+							evidence: [{ kind: 'note', text: 'checked' }],
+							acceptance: [{ id: 'a1', met: true }],
+						}));
+					}
+					const lastUser = request.messages.filter((message) => message.role === 'user').at(-1);
+					if (lastUser?.content.includes('[automated runtime event]')) {
+						wakes += 1;
+						throw new Error('fetch failed: Client network socket disconnected before secure TLS connection was established');
+					}
+					const last = rootStep(request);
+					if (!last) {
+						return reply('', [{
+							id: 'plan-wake-failure',
+							name: 'task_graph',
+							arguments: JSON.stringify({
+								objective: 'wake failure',
+								mode: 'auto',
+								nodes: [{
+									id: 'a',
+									title: 'Look around',
+									role: 'general-purpose',
+									objective: 'Look around.',
+									acceptance: [{ id: 'a1', description: 'looked', check: 'evidence' }],
+								}],
+							}),
+						}]);
+					}
+					return reply('done');
+				},
+			});
+			await kernel.ctx.plugin(orchestrateTools);
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'start', surface: 'test' });
+			await waitFor('the failed wake turn', () => failures.length > 0, { timeoutMs: 2_000 });
+
+			assert.equal(wakes, 1, 'the wake turn ran once');
+			assert.match(failures[0]!, /fetch failed.*secure TLS/, 'the failure reaches the chat');
+			const after = kernel.ctx.sessions.active()!;
+			assert.equal(after.orchestration?.notificationsPaused, true, 'automatic wakes pause until a prompt');
+			assert.equal(after.orchestration?.notificationTurns, 0, 'the failed wake did not spend the wake budget');
+			const item = after.inbox?.find((entry) => entry.nodeId === 'a');
+			assert.ok(item, 'the settled notice stays in the inbox');
+			assert.equal(item.readAt, undefined, 'and is not marked read');
+			assert.equal(item.claimedAt, CLAIM_RELEASED, 'its claim is released for the next turn');
+			assert.ok(
+				after.transcript.some((message) => message.synthetic === true && message.notice),
+				'the wake prompt already written to the transcript is kept',
+			);
+
+			await quiet(kernel);
+			assert.equal(wakes, 1, 'a failed wake does not loop automatically');
+
+			await kernel.ctx.agent.runTurn({ sessionId: kernel.sessionId, text: 'continue', surface: 'test' });
+			const resumed = kernel.ctx.sessions.active()!;
+			assert.equal(wakes, 1, 'the user prompt does not replay the wake turn');
+			assert.equal(resumed.orchestration?.notificationsPaused, false, 'the user prompt clears the pause');
+			assert.ok(resumed.inbox?.find((entry) => entry.nodeId === 'a')?.readAt, 'the user turn consumes the notice');
+		} finally {
 			await kernel.dispose();
 		}
 	});

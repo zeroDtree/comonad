@@ -1739,6 +1739,14 @@ export function chatPanel(ctx: Context): void {
 			publishTaskGraph(ctx.sessions.displayActive(), board);
 		}
 	});
+	// A wake turn that failed cannot throw an error into the guest (it runs on the `system`
+	// surface); say it in the chat the wake belonged to, after the turn-end repaint above.
+	ctx.on('runs/wake-failed', (sessionId, text) => {
+		if (!ctx.sessions.isActive(sessionId)) {
+			return;
+		}
+		postForSession(sessionId, { type: 'notice', text });
+	});
 	// A watched subagent gained a step, finished or failed: repaint the open overlay only.
 	ctx.on('subagent/changed', (id) => {
 		// A resumed child reuses its session, so the finished metadata cached for it is stale.

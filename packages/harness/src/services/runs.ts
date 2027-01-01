@@ -1324,6 +1324,11 @@ export class Runs extends Service {
 		if (this.disposed || this.deleted.has(rootSessionId) || !this.ctx.settings.get().backgroundNotifications) {
 			return;
 		}
+		// A failed wake waits for the next user prompt; a timer that would only bounce off
+		// pumpNotifications' pause guard is not needed.
+		if (this.session(rootSessionId)?.orchestration?.notificationsPaused) {
+			return;
+		}
 		const previous = this.notificationTimers.get(rootSessionId);
 		if (previous) {
 			clearTimeout(previous);
@@ -1406,7 +1411,12 @@ export class Runs extends Service {
 			});
 			const current = this.ctx.sessions.get(rootSessionId) ?? session;
 			const ids = new Set(unread.map((item) => item.id));
-			if (result.promptKept === false || result.stopped) {
+			if (result.failed) {
+				// The wake turn could not finish (for example the model endpoint was unreachable):
+				// keep the update in the inbox, report the error and wait for the user's next prompt
+				// instead of silently consuming it or hammering the failing endpoint.
+				this.failNotificationWake(rootSessionId, current, unread, result.text || 'background task update failed');
+			} else if (result.promptKept === false || result.stopped) {
 				// Release, don't drop: the user took the chat, so the notice must be claimable again.
 				// 0 is durable across the save merge; undefined would be restored to the old timestamp.
 				for (const item of current.inbox ?? []) {
@@ -1430,15 +1440,7 @@ export class Runs extends Service {
 				return;
 			}
 			const current = this.ctx.sessions.get(rootSessionId) ?? session;
-			const ids = new Set(unread.map((item) => item.id));
-			for (const item of current.inbox ?? []) {
-				if (ids.has(item.id)) {
-					item.claimedAt = CLAIM_RELEASED;
-				}
-			}
-			this.rollbackNotificationTurn(current);
-			this.save(current);
-			this.ctx.log.message(`task notification: ${error instanceof Error ? error.message : String(error)}`);
+			this.failNotificationWake(rootSessionId, current, unread, error instanceof Error ? error.message : String(error));
 		} finally {
 			this.notifying.delete(rootSessionId);
 			this.emit(rootSessionId);
@@ -1480,6 +1482,37 @@ export class Runs extends Service {
 		}
 		session.orchestration = { ...session.orchestration, notificationsPaused: true };
 		this.save(session);
+	}
+
+	/**
+	 * A wake turn that failed must not consume the updates it could not finish, and a failing
+	 * endpoint must not be hammered by the debounce: release the claims, roll the wake budget back,
+	 * pause automatic wake-ups until the user's next prompt, and surface the error to the chat.
+	 * The part of the turn already written to the transcript stays there for the next turn.
+	 */
+	private failNotificationWake(
+		rootSessionId: string,
+		session: Session,
+		unread: readonly RunNotification[],
+		error: string,
+	): void {
+		const timer = this.notificationTimers.get(rootSessionId);
+		if (timer) {
+			clearTimeout(timer);
+			this.notificationTimers.delete(rootSessionId);
+		}
+		const ids = new Set(unread.map((item) => item.id));
+		for (const item of session.inbox ?? []) {
+			if (ids.has(item.id)) {
+				item.claimedAt = CLAIM_RELEASED;
+			}
+		}
+		this.rollbackNotificationTurn(session);
+		session.orchestration = { ...session.orchestration, notificationsPaused: true };
+		this.save(session);
+		const message = error.startsWith('Error:') ? error : `Error: ${error}`;
+		this.ctx.log.message(`task notification: ${error}`);
+		this.ctx.emit('runs/wake-failed', rootSessionId, message);
 	}
 
 	private clearNotificationsPause(rootSessionId: string): void {

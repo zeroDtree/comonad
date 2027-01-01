@@ -82,6 +82,33 @@ suite('liveness clocks', () => {
 		}
 	});
 
+	test('a TLS handshake closed before it is secure is not-sent and retryable', async () => {
+		const original = globalThis.fetch;
+		try {
+			globalThis.fetch = async () => {
+				throw new TypeError('fetch failed', {
+					cause: Object.assign(
+						new Error('Client network socket disconnected before secure TLS connection was established'),
+						{ code: 'ECONNRESET' },
+					),
+				});
+			};
+			await assert.rejects(
+				new HttpTransport().send({
+					url: 'https://example.test/v1/chat/completions',
+					method: 'POST',
+					headers: {},
+					body: '{}',
+					signal: new AbortController().signal,
+					ctx: ctxOf(),
+				}),
+				(error: unknown) => error instanceof ModelError && error.outcome === 'not-sent' && error.retryable === true,
+			);
+		} finally {
+			globalThis.fetch = original;
+		}
+	});
+
 	test('no response headers within connectMs is timeout(connect), not aborted', async () => {
 		const original = globalThis.fetch;
 		globalThis.fetch = ((_url: string, init?: RequestInit) =>

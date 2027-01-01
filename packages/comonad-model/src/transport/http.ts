@@ -119,7 +119,17 @@ export class HttpTransport implements Transport {
 		// A socket reset, even before response headers, provides no such guarantee.
 		const cause = error instanceof Error ? error.cause : undefined;
 		const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined;
-		const notSent = code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN';
+		const causeMessage = cause instanceof Error
+			? cause.message
+			: cause && typeof cause === 'object' && 'message' in cause && typeof cause.message === 'string'
+				? cause.message
+				: '';
+		// A TLS handshake the peer closed before the secure channel existed cannot have carried
+		// request bytes either, so the same logical call may safely be sent again. Node words this
+		// specific case "Client network socket disconnected before secure TLS connection was
+		// established"; any other reset (e.g. "read ECONNRESET") still stays `unknown`.
+		const tlsHandshakeUnfinished = /before secure TLS connection was established/i.test(causeMessage);
+		const notSent = code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN' || tlsHandshakeUnfinished;
 		return toTransportError(error, notSent ? 'not-sent' : 'unknown');
 	}
 }

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A failed background notification turn now reports its error in the chat, keeps its updates in the inbox and waits for the next user prompt instead of stopping silently.
+- A TLS handshake cut off before the secure connection is established is classified as not sent and retried once.
+
 ## [1.4.0] — 2026-12-31
 
 Install the [VS Code extension pack](https://marketplace.visualstudio.com/items?itemName=zeroDtree.comonad-extension-pack)

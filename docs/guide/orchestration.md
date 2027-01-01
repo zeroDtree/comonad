@@ -88,6 +88,7 @@ With `backgroundNotifications` on, an idle chat can start a notification turn to
 Expand the notification card to inspect the tasks.
 Your next prompt takes priority over a notification turn.
 With notifications off, the inbox waits for your next turn.
+If a notification turn fails, the chat reports the error, the updates stay in the inbox, and automatic wake-ups wait for your next message.
 
 ### How a task passes
 
