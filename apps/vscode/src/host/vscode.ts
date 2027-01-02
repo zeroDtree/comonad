@@ -9,7 +9,7 @@ import {
 	type SettingsScope,
 	writeSettings,
 } from '@comonad/harness/host';
-import { type Host, hostStorage } from '@comonad/harness';
+import { type Capability, type Host, type HostAccess, hostStorage } from '@comonad/harness';
 import { chmodSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -126,6 +126,38 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 	// Both panels can ask for the same key in the same frame. Only share outstanding
 	// reads. A completed lookup, a write or a change from another window ends sharing.
 	const reading = new Map<string, Promise<string | undefined>>();
+	/**
+	 * The capability ceiling for this window. Harness policy is always read through this, so an
+	 * untrusted folder or a workspace setting cannot widen what the editor instance may do:
+	 * writes need a trusted workspace, shell capabilities need a usable OS sandbox, and the
+	 * user's library and `.env` files stay unreadable even when a session asks for more.
+	 */
+	const access = (): HostAccess => {
+		const capabilities: Capability[] = ['ro', 'ro_plan'];
+		if (trusted()) {
+			capabilities.push('rw', 'rw_plan');
+		}
+		if (hostSandbox() !== 'none') {
+			capabilities.push('shell_ro', 'shell_test');
+			if (trusted()) {
+				capabilities.push('shell_rw');
+			}
+		}
+		const denyReadPaths = [join(home(), '.comonad'), '.env', '**/.env'];
+		if (workspace()) {
+			denyReadPaths.push(join(workspace(), '.comonad'));
+		}
+		return {
+			capabilities,
+			network: trusted(),
+			denyReadPaths,
+			hooks: true,
+			mcp: true,
+			projectPlugins: true,
+			allows: () => true,
+		};
+	};
+
 	const secret = (id: string): Promise<string | undefined> => {
 		const pending = reading.get(id);
 		if (pending) {
@@ -155,6 +187,7 @@ export function createVSCodeHost(ctx: Context, extension: vscode.ExtensionContex
 		home,
 		workspace,
 		trusted,
+		get access() { return access(); },
 		config: readConfig,
 		settingsRevision: () => revision,
 		layers: () => {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
 	closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync,
 	renameSync, rmSync, statSync, writeFileSync,
@@ -110,6 +110,63 @@ export class PrivateFiles {
 
 	trusted(workspace: string): boolean {
 		return this.read('trust', digest(workspace)) === identity(workspace);
+	}
+
+	/**
+	 * The signing secret for the local web session cookie. It is an ordinary owner-only
+	 * 0600 record under the state directory, created on first use. On Windows the file
+	 * permissions cannot be verified here, so the secret lives for this process only.
+	 */
+	webCookieSecret(): Buffer {
+		if (process.platform === 'win32') {
+			return randomBytes(32);
+		}
+		const dir = join(this.library, 'state');
+		if (!owned(this.library, true) || !owned(dir, true)) {
+			throw new Error('The state directory is unavailable.');
+		}
+		const file = join(dir, 'web-cookie.key');
+		for (let attempt = 0; attempt < 2; attempt++) {
+			let fd: number;
+			try {
+				fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+					throw error;
+				}
+				const secret = randomBytes(32);
+				try {
+					fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+				} catch (createError) {
+					if ((createError as NodeJS.ErrnoException).code === 'EEXIST') {
+						continue;
+					}
+					throw createError;
+				}
+				try {
+					writeFileSync(fd, secret.toString('base64url') + '\n');
+					fsyncSync(fd);
+				} finally {
+					closeSync(fd);
+				}
+				return secret;
+			}
+			try {
+				const info = fstatSync(fd);
+				if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.()
+					|| (info.mode & 0o777) !== 0o600 || info.size > 4096) {
+					throw new Error('The web cookie key must be an ordinary owner-only file with mode 0600.');
+				}
+				const secret = Buffer.from(readFileSync(fd, 'utf8').trim(), 'base64url');
+				if (secret.length < 32) {
+					throw new Error('The web cookie key is invalid. Remove it to generate a new one.');
+				}
+				return secret;
+			} finally {
+				closeSync(fd);
+			}
+		}
+		throw new Error('Cannot create the web cookie key.');
 	}
 
 	trust(workspace: string, grant: boolean): void {

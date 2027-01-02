@@ -2,7 +2,7 @@
 import { writeOutput } from '../output/stdio';
 import { join } from 'node:path';
 import { bundledPlugins, readRows } from '@comonad/harness/host';
-import { NodeHost, NodePaths, startHarness } from '../host/node';
+import { NodeHost, NodePaths, startHarness } from '@comonad/host-node';
 import { plain } from '../output/terminal';
 import { UsageError } from './config';
 

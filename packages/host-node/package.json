@@ -1,0 +1,33 @@
+{
+	"name": "@comonad/host-node",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Comonad Node host: workspace paths, private files and access policies.",
+	"license": "AGPL-3.0-only",
+	"dependencies": {
+		"@comonad/harness": "workspace:*",
+		"@comonad/model": "workspace:*",
+		"@comonad/model-host": "workspace:*"
+	},
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"files": [
+		"dist",
+		"src"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json && node build.mjs",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src",
+		"package": "npm run build"
+	},
+	"devDependencies": {
+		"esbuild": "^0.28.1"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	}
+}

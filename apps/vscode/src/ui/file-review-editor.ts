@@ -5,9 +5,10 @@ import { existsSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { fileReviewIdle, fileReviewState } from '../shared/file-review-model';
-import type { FileReviewChange, FileReviewHostMessage, FileReviewState } from '../shared/file-review-protocol';
-import { findHunk } from '../shared/review-model';
+import { fileReviewDocument as renderFileReviewDocument } from '@comonad/ui-chat/host/file-review-document';
+import { fileReviewIdle, fileReviewState } from '@comonad/ui-chat/shared/file-review-model';
+import type { FileReviewChange, FileReviewHostMessage, FileReviewState } from '@comonad/ui-chat/shared/file-review-protocol';
+import { findHunk } from '@comonad/ui-chat/shared/review-model';
 import { keepHunkAction, undoHunkAction } from './hunk-actions';
 import { explainDirty, journalPending, journalScope, SHELL_NOTE, undoPaths, unsavedPaths, type JournalScope } from './journal-actions';
 import { registerCommand } from './register';
@@ -38,51 +39,15 @@ const REFRESH_MS = 150;
  */
 const MAX_TEXT = 4_000_000;
 
-/** A URI written into an HTML attribute; webview URIs can contain characters that would close it. */
-function escapeAttribute(text: string): string {
-	return text
-		.replaceAll('&', '&amp;')
-		.replaceAll('"', '&quot;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll("'", '&#39;');
-}
-
 export function fileReviewDocument(webview: vscode.Webview, extensionUri: vscode.Uri): string {
 	const nonce = randomBytes(16).toString('base64');
 	const uri = (file: string): string => String(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', file)));
-	const script = uri('file-review.js');
-	const style = uri('file-review.css');
-	return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource};" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<link rel="stylesheet" href="${escapeAttribute(style)}" />
-</head>
-<body>
-<header id="fr-top">
-	<span id="fr-path"></span>
-	<span id="fr-badges"></span>
-	<span class="fr-spacer"></span>
-	<span id="fr-actions">
-		<button id="fr-next" type="button" title="Jump to the next change (F8)" aria-keyshortcuts="F8" disabled>Next Change</button>
-		<button id="fr-auto" type="button" aria-pressed="true" title="Jump to the next change after Keep or Undo">Auto Jump</button>
-		<button id="fr-open" type="button">Open in Editor</button>
-		<button id="fr-diff" type="button">Open Diff</button>
-		<button id="fr-undo" type="button">Undo File</button>
-		<button id="fr-keep" type="button">Keep File</button>
-	</span>
-</header>
-<main id="fr-main">
-	<div id="fr-empty" hidden></div>
-	<div id="fr-editor"></div>
-</main>
-<div id="fr-notice" role="status" aria-live="polite" hidden></div>
-<script nonce="${nonce}" src="${escapeAttribute(script)}"></script>
-</body>
-</html>`;
+	return renderFileReviewDocument({
+		nonce,
+		cspSource: webview.cspSource,
+		script: uri('file-review.js'),
+		style: uri('file-review.css'),
+	});
 }
 
 /** The workspace-relative path of a file URI, with forward slashes; `undefined` when outside. */

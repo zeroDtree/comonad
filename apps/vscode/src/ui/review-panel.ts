@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ChangedOutsideError, describe, DirtyEditorError, type FileChange, isInside } from '@comonad/harness/host';
+import { fileSummary, findHunk, reviewState } from '@comonad/ui-chat/shared/review-model';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { fileSummary, findHunk, reviewState } from '../shared/review-model';
-import type { ReviewHostMessage, ReviewState } from '../shared/review-protocol';
+import { reviewDocument as renderReviewDocument } from '@comonad/ui-chat/host/review-document';
+import type { ReviewHostMessage, ReviewState } from '@comonad/ui-chat/shared/review-protocol';
 import { keepHunkAction, undoHunkAction } from './hunk-actions';
 import { explainDirty, journalPending, journalScope, SHELL_NOTE, undoPaths, unsavedPaths, type JournalScope } from './journal-actions';
 import { registerCommand } from './register';
@@ -26,67 +27,15 @@ const TITLE = 'Comonad · Review Changes';
 const REFRESH_MS = 150;
 const DIRTY_MS = 200;
 
-/** A URI written into an HTML attribute; webview URIs can contain characters that would close it. */
-function escapeAttribute(text: string): string {
-	return text
-		.replaceAll('&', '&amp;')
-		.replaceAll('"', '&quot;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll("'", '&#39;');
-}
-
 export function reviewDocument(webview: vscode.Webview, extensionUri: vscode.Uri): string {
 	const nonce = randomBytes(16).toString('base64');
 	const uri = (file: string): string => String(webview.asWebviewUri(vscode.Uri.joinPath(extensionUri, 'resources', file)));
-	const script = uri('review.js');
-	const style = uri('review.css');
-	return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:; font-src ${webview.cspSource};" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<link rel="stylesheet" href="${escapeAttribute(style)}" />
-</head>
-<body>
-<header id="rv-top">
-	<div id="rv-summary"></div>
-	<div id="rv-actions">
-		<button id="rv-files-toggle" type="button" class="rv-ghost" aria-pressed="true" title="Show or hide the file list">Files</button>
-		<button id="rv-wrap" type="button" class="rv-ghost" aria-pressed="false" title="Wrap long lines">Wrap</button>
-		<button id="rv-undo-all" type="button" class="rv-ghost">Undo All</button>
-		<button id="rv-keep-all" type="button" class="rv-primary">Keep All</button>
-	</div>
-</header>
-<div id="rv-body">
-	<nav id="rv-files" aria-label="Pending files">
-		<div id="rv-files-head">
-			<span id="rv-files-title">Files</span>
-			<span id="rv-files-count"></span>
-		</div>
-		<div id="rv-file-list"></div>
-		<div id="rv-note"></div>
-	</nav>
-	<main id="rv-main">
-		<div id="rv-file-head" hidden>
-			<button id="rv-prev" type="button" class="rv-ghost" title="Previous file">‹</button>
-			<button id="rv-next" type="button" class="rv-ghost" title="Next file">›</button>
-			<button id="rv-path" type="button" class="rv-link"></button>
-			<span id="rv-badges"></span>
-			<span class="rv-spacer"></span>
-			<button id="rv-open-diff" type="button" class="rv-ghost" hidden>Open Diff</button>
-			<button id="rv-undo-file" type="button" class="rv-ghost">Undo File</button>
-			<button id="rv-keep-file" type="button" class="rv-primary">Keep File</button>
-		</div>
-		<div id="rv-empty" hidden></div>
-		<div id="rv-hunks"></div>
-	</main>
-</div>
-<div id="rv-notice" role="status" aria-live="polite" hidden></div>
-<script nonce="${nonce}" src="${escapeAttribute(script)}"></script>
-</body>
-</html>`;
+	return renderReviewDocument({
+		nonce,
+		cspSource: webview.cspSource,
+		script: uri('review.js'),
+		style: uri('review.css'),
+	});
 }
 
 export function reviewPanel(ctx: Context): void {

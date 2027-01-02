@@ -9,7 +9,8 @@ import { listSessions } from '@comonad/harness';
 import { version } from '../package.json';
 import { configure, inputText, UsageError } from './commands/config';
 import { conversation } from './commands/turn';
-import { NodeHost, NodePaths, type NodeOptions } from './host/node';
+import { webCommand } from './commands/web';
+import { NodeHost, NodePaths, type NodeOptions } from '@comonad/host-node';
 import { plain } from './output/terminal';
 import { EXIT } from './output/turn';
 
@@ -18,6 +19,7 @@ const HELP = `Comonad ${version}
   comonad acp                                    Agent Client Protocol v1 over stdio
   comonad run [--json] [--session ID] PROMPT      Read stdin when PROMPT is absent
   comonad chat [--session ID]                     Interactive terminal
+  comonad web [--no-open] [--port N] [--host ADDR]  Local web client for this workspace
   comonad session list [--json]                   Read this workspace's history
   comonad session resume ID [PROMPT] [--json]     Open a specific conversation
   comonad model list [--json]                     List configured models offline
@@ -32,6 +34,13 @@ const HELP = `Comonad ${version}
 
   --cwd DIR            Workspace (defaults to the current directory)
   --model ID           Provider, provider:model or local/provider:model
+  --no-open            (web) Print the URL without opening a browser
+  --read-only          (web) Keep approvals and questions in the terminal only
+  --host ADDR          (web) Loopback address literal to bind (default 127.0.0.1)
+  --trusted-host H[:P] (web) Also admit this Host authority, for a proxy or tunnel
+  --tls-cert FILE      (web) PEM certificate chain for an HTTPS listener
+  --tls-key FILE       (web) PEM private key for the certificate
+  --port N             (web, model serve) Listener port; 0 lets the OS choose
   --trust              Trust this workspace for one invocation
   --bridge-stdin       Read the one-time bridge record for run or session resume
   --bridge-port N      Override the loopback port on the receiving side
@@ -62,6 +71,12 @@ function parse() {
 				'key-env': { type: 'string' },
 				trust: { type: 'boolean' },
 				port: { type: 'string' },
+				host: { type: 'string' },
+				'no-open': { type: 'boolean' },
+				'read-only': { type: 'boolean' },
+				'trusted-host': { type: 'string', multiple: true },
+				'tls-cert': { type: 'string' },
+				'tls-key': { type: 'string' },
 				'bootstrap-fd': { type: 'string' },
 				'bridge-stdin': { type: 'boolean' },
 				'bridge-port': { type: 'string' },
@@ -113,9 +128,30 @@ async function main(controller: AbortController): Promise<number> {
 		mcp: values['allow-mcp'],
 		hooks: values['allow-hooks'],
 		plugins: values['allow-plugins'],
-		interactive: tty && (chat || resume || command === 'run'),
+		interactive: tty && (chat || resume || command === 'run' || command === 'web'),
 		notify: text => process.stderr.write(plain(text) + '\n'),
 	};
+	if (command === 'web') {
+		if (args.length || values.json || values.session !== undefined) {
+			throw new UsageError('Web uses its own session list. Use --cwd to choose the workspace.');
+		}
+		const port = values.port === undefined ? 0 : Number(values.port);
+		if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
+			throw new UsageError('Expected --port as an integer between 0 and 65535.');
+		}
+		if (!!values['tls-cert'] !== !!values['tls-key']) {
+			throw new UsageError('Pass both --tls-cert and --tls-key, or neither.');
+		}
+		return webCommand(options, {
+			noOpen: !!values['no-open'],
+			readOnly: !!values['read-only'],
+			port,
+			host: values.host,
+			trustedHosts: values['trusted-host'],
+			tlsCert: values['tls-cert'],
+			tlsKey: values['tls-key'],
+		}, controller);
+	}
 	if (command === 'acp') {
 		if (args.length || values.json || values.session !== undefined) {
 			throw new UsageError('ACP uses its own sessions and JSON-RPC messages over stdio.');

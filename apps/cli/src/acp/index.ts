@@ -10,7 +10,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { listSessions, type Harness, type Session } from '@comonad/harness';
 import { version } from '../../package.json';
-import { NodeHost, startHarness, type NodeOptions } from '../host/node';
+import { NodeHost, startHarness, type NodeOptions } from '@comonad/host-node';
 import { capabilities, extension, pending, requireIdle, review, reviewParams, sessionParam, taskGraph } from './extensions';
 import { readPrompt } from './prompt';
 import { Updates } from './updates';

@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Desktop-specific visual refinement layer loaded AFTER base @comonad/ui-chat stylesheets.
+ * Gives Comonad Desktop a centered, airy, modern macOS-grade layout without altering VS Code. */
+
+:root {
+	--cm-desktop-max: 780px;
+	--cm-desktop-pad-x: max(24px, calc((100% - var(--cm-desktop-max)) / 2));
+	--cm-desktop-shadow: 0 6px 24px rgba(15, 23, 42, 0.08);
+	--cm-desktop-shadow-focus: 0 10px 32px rgba(15, 23, 42, 0.13);
+	--cm-desktop-card-bg: #f8f9fb;
+	--cm-desktop-card-border: rgba(15, 23, 42, 0.09);
+	--cm-desktop-pill-bg: rgba(15, 23, 42, 0.04);
+	--cm-desktop-pill-hover: rgba(15, 23, 42, 0.08);
+}
+
+:root[data-theme="dark"],
+body.vscode-dark {
+	--cm-desktop-shadow: 0 10px 32px rgba(0, 0, 0, 0.34);
+	--cm-desktop-shadow-focus: 0 14px 40px rgba(0, 0, 0, 0.45);
+	--cm-desktop-card-bg: #1c1e24;
+	--cm-desktop-card-border: rgba(255, 255, 255, 0.09);
+	--cm-desktop-pill-bg: rgba(255, 255, 255, 0.05);
+	--cm-desktop-pill-hover: rgba(255, 255, 255, 0.1);
+}
+
+html,
+body {
+	font-size: 13.5px;
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+}
+
+/* ------------------------------------------------------------ Chat transcript column */
+
+#messages {
+	padding: 28px var(--cm-desktop-pad-x) 16px;
+	line-height: 1.6;
+	scrollbar-gutter: stable;
+}
+
+/* Gracefully center the empty-state welcome hero in the canvas */
+#messages:has(> .msg.welcome:only-child) {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	padding-bottom: 48px;
+}
+
+.msg.welcome {
+	width: 100%;
+	max-width: 560px;
+	gap: 12px;
+	padding: 24px 26px;
+	border-radius: 16px;
+	border: 1px solid var(--cm-desktop-card-border);
+	background: var(--cm-desktop-card-bg);
+	box-shadow: var(--cm-desktop-shadow);
+}
+
+.msg.welcome h2 {
+	font-size: 19px;
+	font-weight: 600;
+	letter-spacing: -0.015em;
+}
+
+.welcome-workspace {
+	padding: 7px 10px;
+	border-radius: 8px;
+	background: var(--cm-desktop-pill-bg);
+}
+
+.welcome-keys {
+	gap: 6px 16px;
+	font-size: 12px;
+}
+
+.msg.welcome code {
+	border-radius: 5px;
+	padding: 1.5px 6px;
+	font-size: 11.5px;
+}
+
+/* Comfortable message spacing & modern user bubbles */
+.msg.user .bubble {
+	border-radius: 14px;
+	padding: 10px 15px;
+	border-color: var(--cm-desktop-card-border);
+}
+
+/* Theme-aware code blocks so syntax tokens stay legible in both Light and Dark modes */
+.codeblock {
+	border-radius: 10px;
+	background: var(--vscode-textCodeBlock-background);
+	border-color: var(--cm-desktop-card-border);
+}
+
+.codehead {
+	padding: 5px 12px;
+	background: var(--cm-desktop-pill-bg);
+	border-bottom-color: var(--cm-desktop-card-border);
+	color: var(--vscode-descriptionForeground);
+	opacity: 1;
+}
+
+/* ------------------------------------------------------------ Centered elevated composer */
+
+footer {
+	border-top: 0;
+	padding: 8px var(--cm-desktop-pad-x) 20px;
+	background: linear-gradient(to top, var(--vscode-editor-background) 80%, transparent);
+}
+
+#composer-shell {
+	width: 100%;
+}
+
+#editor {
+	border-radius: 16px;
+	border: 1px solid var(--cm-desktop-card-border);
+	background: var(--cm-desktop-card-bg);
+	box-shadow: var(--cm-desktop-shadow);
+	transition: border-color 140ms ease, box-shadow 140ms ease;
+	padding: 2px 2px 0;
+}
+
+#editor:focus-within {
+	border-color: rgba(37, 99, 235, 0.42);
+	box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.14), var(--cm-desktop-shadow-focus);
+}
+
+:root[data-theme="dark"] #editor:focus-within,
+body.vscode-dark #editor:focus-within {
+	border-color: rgba(255, 255, 255, 0.22);
+	box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06), var(--cm-desktop-shadow-focus);
+}
+
+#input .cm-content {
+	min-height: 46px;
+	padding: 12px 14px 6px;
+	font-size: 14px;
+	line-height: 1.55;
+}
+
+#controls {
+	padding: 4px 10px 9px;
+	gap: 8px;
+}
+
+#controls .pill-trigger {
+	border-radius: 999px;
+	padding: 3px 10px;
+	font-size: 12px;
+	border-color: transparent;
+	background: var(--cm-desktop-pill-bg);
+	transition: background 120ms ease, border-color 120ms ease;
+}
+
+#controls .pill-trigger:hover {
+	background: var(--cm-desktop-pill-hover);
+}
+
+#send,
+#stop {
+	border-radius: 10px;
+	padding: 5px 15px;
+	font-size: 12.5px;
+	font-weight: 500;
+	min-height: 30px;
+}
+
+#pills {
+	margin-top: 9px;
+	padding: 0 4px;
+	gap: 6px;
+}
+
+#pills .pill-trigger {
+	border-radius: 999px;
+	padding: 3px 10px;
+	font-size: 11.5px;
+	border-color: transparent;
+	background: transparent;
+	color: var(--vscode-descriptionForeground);
+	transition: background 120ms ease, color 120ms ease;
+}
+
+#pills .pill-trigger:hover,
+#pills .pill-trigger[aria-expanded="true"] {
+	background: var(--cm-desktop-pill-bg);
+	color: var(--vscode-foreground);
+}
+
+/* Keep recent chats drawer centered with the composer column */
+#bar {
+	padding-left: var(--cm-desktop-pad-x);
+	padding-right: var(--cm-desktop-pad-x);
+}
+
+/* ------------------------------------------------------------ Centered notice & jump pill */
+
+#jump-latest {
+	border-radius: 999px;
+	box-shadow: var(--cm-desktop-shadow);
+	padding: 5px 14px;
+	font-size: 12px;
+}
+
+/* ------------------------------------------------------------ Subtle modern scrollbars */
+
+::-webkit-scrollbar {
+	width: 7px;
+	height: 7px;
+}
+
+::-webkit-scrollbar-thumb {
+	background: rgba(128, 128, 128, 0.28);
+	border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+	background: rgba(128, 128, 128, 0.45);
+}
+
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+
+/* ------------------------------------------------------------ Settings spacing refinement */
+
+#side {
+	background: var(--vscode-sideBar-background);
+	border-right: 1px solid var(--cm-desktop-card-border);
+}
+
+#content {
+	padding-left: 28px;
+	padding-right: 28px;
+}
+
+.group {
+	border-radius: 12px;
+	border-color: var(--cm-desktop-card-border);
+}
+
+/* Keep dialogs, menus & popovers nicely rounded */
+.pill-menu,
+.mention-menu,
+.context-card {
+	border-radius: 12px;
+	box-shadow: var(--cm-desktop-shadow-focus);
+	border-color: var(--cm-desktop-card-border);
+}
+
+/* Review / File Review chrome refinement */
+#rv-top,
+#fr-top {
+	border-bottom-color: var(--cm-desktop-card-border);
+}

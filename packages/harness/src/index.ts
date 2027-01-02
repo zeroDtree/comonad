@@ -1,12 +1,31 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import './events';
 export { SecretRedactor } from './lib/redaction';
+export {
+	credentialRef,
+	describeCredential,
+	describeCredentialValue,
+	maskCredential,
+	resolveCredential,
+	type CredentialDescription,
+	type CredentialRef,
+} from './lib/credentials';
+export {
+	STATE_SCHEMA_VERSION,
+	StateSchemaError,
+	assertStateSchema,
+	ensureStateSchema,
+	migrateStateSchema,
+	readStateSchema,
+	type StateMigration,
+	type StateSchema,
+} from './lib/state-schema';
 export { type HostTransport, HostTransportMissingError } from './contracts/host-transport';
 export type { ExecutionHost } from './contracts/execution';
 export { LocalExecutionHost } from './lib/local-execution';
-export type { RunResult, SandboxOptions } from './lib/sandbox';
+export type { RunResult, SandboxKind, SandboxOptions } from './lib/sandbox';
 export type { HostAccess } from './contracts/access';
-export { type Host, hostStorage } from './contracts/host';
+export { type Host, type HostStorage, hostStorage } from './contracts/host';
 export { CORE_PLUGINS, CORE_ROWS, createHarness, type Harness, type HarnessOptions, type PluginRow } from './create-harness';
 export {
 	type Approval,
@@ -26,6 +45,14 @@ export {
 	type ToolSpec,
 	type WorkMode,
 } from './lib/types';
+export {
+	SessionOwnershipError,
+	type SessionOwnershipAcquisition,
+	type SessionOwnershipLease,
+	type SessionOwnershipMaintenance,
+	type SessionOwnershipRequest,
+	type SessionOwnershipStore,
+} from './services/session-ownership';
 export { type Deletion, inWorkspace, listSessions, markForRestore, type Session, type SessionUsage } from './services/sessions';
 export type { SessionPolicy, TurnRef, ApprovalRequest, QuestionRequest } from './lib/types';
 export type { TurnInput, TurnResult } from './services/agent';

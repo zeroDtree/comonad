@@ -8,7 +8,7 @@ import { setImmediate } from 'node:timers/promises';
 import { compileFunction } from 'node:vm';
 import type {} from '@comonad/harness'; // Cordis context declarations
 import type { SettingsScope } from '@comonad/harness/host';
-import type { SettingsGuestMessage, SettingsHostMessage } from '../src/shared/settings-protocol';
+import type { SettingsGuestMessage, SettingsHostMessage } from '@comonad/ui-chat/shared/settings-protocol';
 
 const importFromApp = createRequire(join(process.cwd(), 'package.json'));
 const { buildSync } = importFromApp('esbuild') as typeof import('esbuild');

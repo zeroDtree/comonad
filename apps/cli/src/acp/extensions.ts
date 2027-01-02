@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { RequestError, type AgentContext } from '@agentclientprotocol/sdk';
 import type { Harness, Session } from '@comonad/harness';
 import { gateCall, guardPath, hasActiveWork, taskGraphViewOf } from '@comonad/harness/host';
-import type { NodeHost } from '../host/node';
+import type { NodeHost } from '@comonad/host-node';
 import { permit } from './updates';
 
 const namespace = 'io.github.zerodtree.comonad/';

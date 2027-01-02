@@ -53,6 +53,7 @@ const sections: Section[] = [
       ['architecture/hosts-and-transport', 'Hosts and transport', '宿主与传输'],
       ['architecture/security', 'Security and trust', '安全与信任'],
       ['architecture/acp', 'Agent Client Protocol', 'ACP 客户端协议'],
+      ['architecture/web', 'Web client and app server', 'Web 客户端与 App Server'],
       ['architecture/migration', 'Migration and recovery', '迁移与恢复'],
     ],
   },

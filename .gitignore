@@ -7,6 +7,7 @@ packages/*/resources/*.js
 packages/*/resources/*.js.map
 apps/*/resources/*.js
 apps/*/resources/*.js.map
+apps/vscode/resources/*.css
 plugins/*/resources/*.js
 plugins/*/resources/*.js.map
 plugins/math/resources/katex.min.css

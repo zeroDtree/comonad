@@ -4,7 +4,7 @@ import { diffLines, editForHunk, type LineHunk, revertHunk, sameDocumentText } f
 import { join } from 'node:path';
 import * as vscode from 'vscode';
 import type { Context } from 'cordis';
-import { findHunk } from '../shared/review-model';
+import { findHunk } from '@comonad/ui-chat/shared/review-model';
 import type { JournalScope } from './journal-actions';
 import { unsavedPaths } from './journal-actions';
 

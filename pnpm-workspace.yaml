@@ -9,3 +9,5 @@ allowBuilds:
   esbuild: true
   # Local archives are unsigned. Do not download signing tools during installation.
   '@vscode/vsce-sign': false
+  electron-winstaller: set this to true or false
+  electron: set this to true or false

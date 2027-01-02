@@ -3,8 +3,8 @@ import { realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
-	createHarness, hostStorage, SecretRedactor,
-	type Capability, type Harness, type Host, type HostAccess, type HostTransport,
+	createHarness, ensureStateSchema, hostStorage, SecretRedactor,
+	type Capability, type Harness, type Host, type HostAccess, type HostStorage, type HostTransport, type SandboxKind,
 } from '@comonad/harness';
 import {
 	mergeSettings, readSettings, sandboxAvailable, sandboxKind, sanitizeProviderLayer, settingsFile, type SettingsData, type SettingsScope,
@@ -29,12 +29,12 @@ export interface NodeOptions {
 	notify?: (message: string) => void;
 }
 
-const READ_TOOLS = new Set([
+export const READ_TOOLS = new Set([
 	'list_dir', 'read_file', 'grep_files', 'find_files', 'calculate', 'describe_numbers', 'percentile',
 	'convert_units', 'ask_user', 'todo_write', 'read_plan', 'list_plans',
 ]);
 
-function accessFor(options: NodeOptions, trusted: boolean, library: string, workspace: string): HostAccess {
+export function accessFor(options: NodeOptions, trusted: boolean, library: string, workspace: string): HostAccess {
 	const write = trusted && (options.interactive || options.write);
 	const shell = trusted && options.shell && sandboxAvailable();
 	const capabilities: Capability[] = ['ro', 'ro_plan'];
@@ -72,7 +72,7 @@ function accessFor(options: NodeOptions, trusted: boolean, library: string, work
 	};
 }
 
-function readLayer(file: string): SettingsData {
+export function readLayer(file: string): SettingsData {
 	const { data, error } = readSettings(file);
 	if (error) {
 		throw new Error('Invalid settings file ' + file);
@@ -85,7 +85,7 @@ export class NodePaths {
 	readonly directory: string;
 	readonly library: string;
 	readonly userHome: string;
-	readonly storage;
+	readonly storage: HostStorage;
 	readonly pluginRoot;
 	readonly bundledPluginsPath = join(__dirname, 'plugins');
 	readonly files: PrivateFiles;
@@ -135,9 +135,9 @@ export class NodeHost extends NodePaths implements Host {
 	readonly defaultKeySource = 'env';
 	readonly access: HostAccess;
 	readonly #trusted: boolean;
-	readonly #layers: { user: SettingsData; workspace: SettingsData };
-	readonly #config: SettingsData;
-	readonly #sandbox = sandboxKind();
+	#layers: { user: SettingsData; workspace: SettingsData };
+	#config: SettingsData;
+	readonly #sandbox: SandboxKind = sandboxKind();
 
 	constructor(readonly options: NodeOptions, redactor?: SecretRedactor) {
 		super(options, redactor);
@@ -161,9 +161,24 @@ export class NodeHost extends NodePaths implements Host {
 	workspace() { return this.directory; }
 	trusted() { return this.#trusted; }
 	remoteName() { return undefined; }
-	sandboxKind() { return this.#sandbox; }
+	sandboxKind(): SandboxKind { return this.#sandbox; }
 	config() { return { ...this.#config }; }
 	layers() { return this.#layers; }
+
+	/** Refresh in-memory settings layers after an explicit settings file write (used by interactive Web/Desktop host). */
+	reloadSettings(): void {
+		const user = readLayer(this.settingsPath('user'));
+		const workspace = this.#trusted ? readLayer(this.settingsPath('workspace')) : {};
+		this.#layers = { user, workspace };
+		this.#config = {
+			approval: 'whitelist_accept',
+			...mergeSettings(user, workspace),
+			workingDirectory: this.directory,
+			backgroundNotifications: false,
+			scratchCleanup: 'manual',
+			...(this.options.model ? { model: this.options.model } : {}),
+		};
+	}
 
 	// Settings are immutable for a running client. Only the explicit config command changes them.
 	async update(): Promise<never> { throw new Error('Use comonad config to edit settings.'); }
@@ -201,6 +216,8 @@ export class NodeHost extends NodePaths implements Host {
 
 export async function startHarness(host: NodeHost, modelTransport?: HostTransport): Promise<Harness> {
 	host.files.prepareState();
+	// Refuse to write state recorded by a newer harness build; a fresh path records this version.
+	ensureStateSchema(host.storage.root);
 	const app = await createHarness({
 		host, modelTransport,
 		modelBridge: host.options.fallbackModel ? { fallbackModel: host.options.fallbackModel } : undefined,

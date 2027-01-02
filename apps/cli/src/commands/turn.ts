@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
 import { SecretRedactor, type Harness, type HostTransport, type TurnResult } from '@comonad/harness';
-import { NodeHost, startHarness, type NodeOptions } from '../host/node';
+import { NodeHost, startHarness, type NodeOptions } from '@comonad/host-node';
 import { EXIT, TurnOutput } from '../output/turn';
 import { Terminal, plain } from '../output/terminal';
 

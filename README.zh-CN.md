@@ -90,6 +90,7 @@ code --install-extension ./dist/release/comonad-local-1.4.0.vsix --force
 | 在远程工作区使用本机密钥 | 选择 **Comonad Local** 下的模型。模型请求从本机发出，工具仍在工作区一侧运行。 |
 | 查明工具调用被拒绝的原因 | 查看调用卡片，在聊天里用 `/audit <call_id>` 查询决策记录。 |
 | 在脚本中运行检查 | 用 `comonad run --json "…"` 逐行读取 JSON，处理最后的 `end` 事件。 |
+| 在浏览器里使用 | 在项目里运行 `comonad web`，打开打印出的登录 URL。页面可读取会话、发送或停止回合；审批、提问、信任与服务商密钥留在终端。 |
 | 在其他编辑器中使用 | 让支持 ACP v1 的客户端启动 `comonad acp`，通过标准输入输出通信。 |
 
 VS Code 与 CLI 共用同一套 Agent 内核，在同一台电脑上也可以读取同一份用户配置。

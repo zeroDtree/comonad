@@ -24,6 +24,7 @@ import {
 } from '@comonad/model';
 import { ModelHost, type CompleteCall, type QuietCall } from '@comonad/model-host';
 import type { ModelChoiceWire, ModelProfileWire, ModelSetupChoiceWire } from '@comonad/protocol';
+import { credentialRef, resolveCredential } from '../lib/credentials';
 import type { SettingsScope } from '../lib/settings-file';
 import { ModelBridgePausedError, type LocalModelState, type LocalModelStatus } from './model-bridge-client';
 import { cancellation, waitForSignal } from './model-bridge-rpc';
@@ -132,11 +133,13 @@ export class Model extends Service {
 		const keys: KeyProvider = {
 			defaultKeySource: ctx.host.defaultKeySource,
 			keyFor: async (baseURL, _providerId, origin) => {
-				const user = await this.ctx.host.secret(providerSecretKey(baseURL));
+				const user = await resolveCredential(this.ctx.host, credentialRef(providerSecretKey(baseURL)));
 				this.ctx.log.redactor.add(user);
 				const workspace = this.ctx.host.workspace();
 				if (origin === 'workspace' && workspace) {
-					const scoped = await this.ctx.host.secret(workspaceProviderSecretKey(workspace, baseURL));
+					const scoped = await resolveCredential(
+						this.ctx.host, credentialRef(workspaceProviderSecretKey(workspace, baseURL)),
+					);
 					if (scoped) {
 						this.ctx.log.redactor.add(scoped);
 						return scoped;
@@ -552,13 +555,15 @@ export class Model extends Service {
 
 	/** The user-level key for an endpoint, or ''. */
 	private async userSecretFor(base: string): Promise<string> {
-		return (await this.ctx.host.secret(providerSecretKey(base))) ?? '';
+		return (await resolveCredential(this.ctx.host, credentialRef(providerSecretKey(base)))) ?? '';
 	}
 
 	/** The current workspace's key for an endpoint, or ''. */
 	private async workspaceSecretFor(base: string): Promise<string> {
 		const workspace = this.ctx.host.workspace();
-		return workspace ? ((await this.ctx.host.secret(workspaceProviderSecretKey(workspace, base))) ?? '') : '';
+		return workspace
+			? ((await resolveCredential(this.ctx.host, credentialRef(workspaceProviderSecretKey(workspace, base)))) ?? '')
+			: '';
 	}
 
 	/** The effective stored key for an endpoint in a scope; workspace falls back to user. */

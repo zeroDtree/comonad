@@ -174,10 +174,18 @@ function testEntries() {
 	return entries;
 }
 
+/** The chat styles live in @comonad/ui-chat; the extension serves them from its own resources directory. */
+function syncChatResources() {
+	for (const name of ['chat.css', 'settings.css', 'review.css', 'file-review.css']) {
+		cpSync(join(repoRoot, 'packages', 'ui-chat', 'resources', name), join(__dirname, 'resources', name));
+	}
+}
+
 async function main() {
 	if (tests) {
 		rmSync(join(__dirname, 'out', 'test'), { recursive: true, force: true });
 	}
+	syncChatResources();
 	const common = {
 		bundle: true,
 		format: 'cjs',
@@ -195,19 +203,19 @@ async function main() {
 	// The chat's markdown renderer, as its own browser bundle: it carries markdown-it, the highlighter
 	// and the math hooks, is loaded before chat.js, and exposes the `__comonadMarkdown` global. Built
 	// here (not as a plugin) because every chat uses it.
-	await buildWebview('src/webview/markdown.ts', 'resources/markdown.js');
+	await buildWebview('../../packages/ui-chat/src/webview/markdown.ts', 'resources/markdown.js');
 	// The Review tab's guest: one browser bundle against the resource directory, so the tab has no
 	// runtime dependency beyond the extension's own files.
-	await buildWebview('src/webview/review.ts', 'resources/review.js');
+	await buildWebview('../../packages/ui-chat/src/webview/review.ts', 'resources/review.js');
 	// The File Review tab's guest: CodeMirror plus the unified merge view, which draws removed lines
 	// as real rows. Bundled the same way — no runtime dependency outside the resource directory.
-	await buildWebview('src/webview/file-review.ts', 'resources/file-review.js');
+	await buildWebview('../../packages/ui-chat/src/webview/file-review.ts', 'resources/file-review.js');
 	// The composer's guest: the CodeMirror editor chat.js sends prompts through, exposing the
 	// `window.__comonadComposer` facade. A browser bundle beside the other resources, like the rest.
-	await buildWebview('src/webview/composer.ts', 'resources/composer.js');
+	await buildWebview('../../packages/ui-chat/src/webview/composer.ts', 'resources/composer.js');
 	// The chat and settings guests: converted from handwritten IIFEs, still loaded as resources/*.js.
-	await buildWebview('src/webview/chat.ts', 'resources/chat.js');
-	await buildWebview('src/webview/settings.ts', 'resources/settings.js');
+	await buildWebview('../../packages/ui-chat/src/webview/chat.ts', 'resources/chat.js');
+	await buildWebview('../../packages/ui-chat/src/webview/settings.ts', 'resources/settings.js');
 
 	const ctx = await esbuild.context(
 		tests

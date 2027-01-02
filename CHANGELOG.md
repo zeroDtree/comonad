@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- `comonad web` serves a local browser client from the CLI: a loopback-only app server with a launch-token login, an authority-bound session cookie, a Host/Origin source fence and a resumable event stream.
+  The page is the same chat client the editor webviews use (`@comonad/ui-chat`); it reads sessions, sends or stops turns and shows approval cards, while approvals, questions, trust and provider keys stay in the terminal, and a page peer cannot answer them.
+- The shared chat webview code moved to `@comonad/ui-chat` and the Node host to `@comonad/host-node`; `@comonad/app-server` carries the fence, RPC routes, static hosting and event stream.
+- Session ownership is bounded by a `SessionOwnershipStore` seam, state carries a schema version that refuses newer files, and the VS Code host now supplies its own capability ceiling.
+
 ### Fixed
 
 - A failed background notification turn now reports its error in the chat, keeps its updates in the inbox and waits for the next user prompt instead of stopping silently.

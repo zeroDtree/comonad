@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { addAbortSignal } from 'node:stream';
 import { isInside, sanitizeProviderLayer, writeSettings } from '@comonad/harness/host';
 import { providerSecretKey } from '@comonad/model';
-import type { NodeHost } from '../host/node';
+import type { NodeHost } from '@comonad/host-node';
 
 export class UsageError extends Error {}
 

@@ -103,6 +103,26 @@ Without a prompt, `session resume` opens a terminal chat or returns the last ass
 For a suspended turn it **retries work** even with `--json`.
 An earlier request may already have reached the provider.
 
+## Use the browser client
+
+`comonad web` serves a local browser client from the same Node process.
+It takes the same workspace, trust and `--allow-*` flags as `chat`.
+
+```sh
+comonad web --no-open
+```
+
+The terminal prints one login URL on stdout; open it in a browser.
+That URL carries a per-launch token, so treat it like a password.
+The listener binds `127.0.0.1` on an OS-assigned port and `--host` accepts only a loopback address literal.
+`--tls-cert` and `--tls-key` serve the same routes over HTTPS; `--trusted-host` admits a reverse-proxy authority.
+
+The page reads sessions, sends prompts, stops or resumes a turn.
+Approvals, questions, trust and provider keys stay in this terminal:
+the page cannot answer a tool approval, and without a terminal an approval is denied.
+Closing the browser does not stop a turn; the Node process owns it.
+See [web client and app server](../architecture/web) for the fence, cookies and events.
+
 ## Read JSON Lines
 
 `comonad run --json` writes one event per line on stdout and diagnostics on stderr.

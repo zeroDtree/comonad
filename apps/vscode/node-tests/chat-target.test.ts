@@ -8,7 +8,7 @@ import { setImmediate } from 'node:timers/promises';
 import { compileFunction } from 'node:vm';
 import type {} from '@comonad/harness';
 import type { FakeModelCall } from '@comonad/harness/testing';
-import type { ChatGuestMessage, ChatHostMessage } from '../src/shared/chat-protocol';
+import type { ChatGuestMessage, ChatHostMessage } from '@comonad/ui-chat/shared/chat-protocol';
 
 const app = createRequire(join(process.cwd(), 'package.json'));
 const { buildSync } = app('esbuild') as typeof import('esbuild');

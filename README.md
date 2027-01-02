@@ -91,6 +91,7 @@ For Remote SSH, WSL or a container, install **Comonad Agent** on the workspace h
 | Work remotely with a local key | Choose a **Comonad Local** provider. Model requests leave from your computer. Tools still run in the workspace. |
 | Understand a tool decision | Inspect the call card, then run `/audit <call_id>` in chat to see the policy decision. |
 | Automate a check | Use `comonad run --json "…"` and consume JSON Lines through the final `end` event. |
+| Use Comonad in a browser | Run `comonad web` in the project and open the printed login URL. The page reads sessions and sends or stops turns; approvals, questions, trust and provider keys stay in the terminal. |
 | Connect another editor | Configure an ACP v1 client to launch `comonad acp` over standard input and output. |
 
 VS Code and the CLI share the agent runtime and can read the same user settings on one machine.

@@ -21,10 +21,13 @@
 	},
 	"devDependencies": {
 		"@agentclientprotocol/sdk": "2.16.1",
+		"@comonad/app-server": "workspace:*",
 		"@comonad/harness": "workspace:*",
+		"@comonad/host-node": "workspace:*",
 		"@comonad/model": "workspace:*",
 		"@comonad/model-host": "workspace:*",
 		"@comonad/protocol": "workspace:*",
+		"@comonad/ui-chat": "workspace:*",
 		"comonad-plugin-math": "workspace:*",
 		"comonad-plugin-pdf": "workspace:*",
 		"cordis": "4.0.0-rc.10",

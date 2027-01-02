@@ -1,0 +1,22 @@
+{
+	"name": "@comonad/desktop",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Electron desktop shell for Comonad hosting the shared React web UI and bundled Node host.",
+	"license": "AGPL-3.0-only",
+	"main": "dist/main.js",
+	"scripts": {
+		"build": "node build.mjs",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src",
+		"start": "electron .",
+		"package": "node build.mjs"
+	},
+	"devDependencies": {
+		"@types/node": "24.x",
+		"electron": "^45.8.3",
+		"electron-builder": "^26.18.0",
+		"esbuild": "^0.28.1",
+		"typescript": "^6.0.3"
+	}
+}

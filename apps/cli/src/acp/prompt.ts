@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { RequestError, type ContentBlock } from '@agentclientprotocol/sdk';
 import type { ReferenceRequest, ReferenceSpan, Session, TurnInput } from '@comonad/harness';
 import { formatReference, guardPath } from '@comonad/harness/host';
-import type { NodeHost } from '../host/node';
+import type { NodeHost } from '@comonad/host-node';
 
 /** An ACP resource link is an explicit pick. A non-file URI remains inert text. */
 export async function readPrompt(

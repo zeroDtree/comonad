@@ -79,10 +79,13 @@ for (const info of workspace.values()) {
 
 const harness = workspace.get('@comonad/harness').dir;
 const { build } = createRequire(join(harness, 'package.json'))('esbuild');
-const webviewEntries = ['vscode', 'vscode-local'].flatMap(app => {
-	const dir = join(root, 'apps', app, 'src', 'webview');
-	return readdirSync(dir).filter(file => file.endsWith('.ts') && !file.endsWith('.d.ts')).map(file => join(dir, file));
-});
+// The shared chat guests live in @comonad/ui-chat; only the local-model extension keeps guests in-app.
+const webviewDirs = [
+	join(root, 'packages', 'ui-chat', 'src', 'webview'),
+	join(root, 'apps', 'vscode-local', 'src', 'webview'),
+];
+const webviewEntries = webviewDirs.flatMap(dir =>
+	readdirSync(dir).filter(file => file.endsWith('.ts') && !file.endsWith('.d.ts')).map(file => join(dir, file)));
 
 async function graph(platform, entryPoints, external = []) {
 	const result = await build({

@@ -1,0 +1,26 @@
+{
+	"name": "@comonad/app-server",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Loopback app server for the Comonad web client: browser fence, launch-token sessions, peers, RPC routes and a resumable event stream.",
+	"license": "AGPL-3.0-only",
+	"main": "./dist/index.js",
+	"types": "./dist/index.d.ts",
+	"files": [
+		"dist",
+		"src"
+	],
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src tests",
+		"test": "npm run build && node --test \"tests/*.test.cjs\"",
+		"package": "npm run build"
+	},
+	"exports": {
+		".": {
+			"types": "./dist/index.d.ts",
+			"default": "./dist/index.js"
+		}
+	}
+}

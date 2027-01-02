@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { ModelHost, RpcServer } from '@comonad/model-host';
 import { version } from '../../package.json';
-import { NodeHost } from '../host/node';
+import { NodeHost } from '@comonad/host-node';
 import { listenSshBridge } from '../ssh';
 import { UsageError } from './config';
 

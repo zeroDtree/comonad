@@ -1,0 +1,30 @@
+{
+	"name": "@comonad/web",
+	"version": "0.2.0",
+	"private": true,
+	"type": "module",
+	"description": "React 19 + Vite web & desktop frontend for Comonad.",
+	"license": "AGPL-3.0-only",
+	"scripts": {
+		"dev": "vite",
+		"build": "vite build",
+		"check-types": "tsc --noEmit -p tsconfig.json",
+		"lint": "eslint src",
+		"package": "vite build"
+	},
+	"dependencies": {
+		"@comonad/ui-core": "workspace:*",
+		"katex": "^0.16.22",
+		"lucide-react": "^0.511.0",
+		"react": "^19.1.0",
+		"react-dom": "^19.1.0"
+	},
+	"devDependencies": {
+		"@types/katex": "^0.16.7",
+		"@types/react": "^19.1.2",
+		"@types/react-dom": "^19.1.2",
+		"@vitejs/plugin-react": "^4.4.1",
+		"esbuild": "^0.28.1",
+		"vite": "^6.3.5"
+	}
+}

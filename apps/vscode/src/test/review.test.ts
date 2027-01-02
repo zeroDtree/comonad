@@ -10,9 +10,9 @@ import {
 	hunkStartLine,
 	hunkViews,
 	nextHunkAfterAction,
-} from '../shared/file-review-model';
-import { fileSummary, findHunk, reviewBlocks, reviewedPaths, reviewState } from '../shared/review-model';
-import type { ReviewBlock } from '../shared/review-protocol';
+} from '@comonad/ui-chat/shared/file-review-model';
+import { fileSummary, findHunk, reviewBlocks, reviewedPaths, reviewState } from '@comonad/ui-chat/shared/review-model';
+import type { ReviewBlock } from '@comonad/ui-chat/shared/review-protocol';
 
 function changeOf(path: string, baseline: string, current: string, extra: Partial<FileChange> = {}): FileChange {
 	const diff = diffLines(baseline, current);

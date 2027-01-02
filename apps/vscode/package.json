@@ -670,12 +670,12 @@
     "watch:esbuild": "node esbuild.js --watch",
     "build:plugins": "pnpm --fail-if-no-match --filter '{../../plugins/*}...' run build",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
-    "watch:webview-tsc": "tsc --noEmit --watch --project src/webview/tsconfig.json",
+    "watch:webview-tsc": "tsc --noEmit --watch --project ../../packages/ui-chat/src/webview/tsconfig.json",
     "package": "npm run build:plugins && npm run check-types && npm run lint && node esbuild.js --production",
     "compile-tests": "node esbuild.js --tests",
     "watch-tests": "node esbuild.js --tests --watch",
     "pretest": "npm run compile && npm run compile-tests",
-    "check-types": "tsc --noEmit && tsc --noEmit --project src/webview/tsconfig.json && tsc --noEmit --project src/webview/tsconfig.guest.json",
+    "check-types": "tsc --noEmit",
     "lint": "eslint --max-warnings=0 src node-tests ui-tests",
     "test": "node ../../scripts/test-node.mjs node-tests && vscode-test",
     "test:webviews": "node --test ui-tests/webviews.test.cjs",
@@ -707,6 +707,7 @@
     "highlight.js": "^11.12.0",
     "markdown-it": "^15.0.3",
     "npm-run-all": "^4.1.5",
+    "playwright-core": "1.66.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.61.1"
   },
@@ -719,6 +720,7 @@
     "@comonad/harness": "workspace:*",
     "@comonad/model": "workspace:*",
     "@comonad/protocol": "workspace:*",
+    "@comonad/ui-chat": "workspace:*",
     "cordis": "4.0.0-rc.10",
     "gpt-tokenizer": "^4.0.0"
   }

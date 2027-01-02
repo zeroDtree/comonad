@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { foldableStep, popupBounds, toolOutcome } from '../src/webview/chat-layout';
+import { foldableStep, popupBounds, toolOutcome } from '@comonad/ui-chat/webview/chat-layout';
 
 test('More, model and policy menus leave safe edges in a narrow sidebar', () => {
 	for (const width of [280, 300, 320, 360, 420, 560, 800]) {

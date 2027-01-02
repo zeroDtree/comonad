@@ -1,0 +1,127 @@
+{
+	"name": "@comonad/ui-chat",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Browser chat client shared by the Comonad web client and editor webviews: guests, protocols and styles.",
+	"license": "AGPL-3.0-only",
+	"files": [
+		"src",
+		"resources"
+	],
+	"scripts": {
+		"build": "npm run check-types",
+		"check-types": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p src/webview/tsconfig.json && tsc --noEmit -p src/webview/tsconfig.guest.json",
+		"lint": "eslint src",
+		"package": "npm run build"
+	},
+	"dependencies": {
+		"@comonad/harness": "workspace:*",
+		"@comonad/model": "workspace:*"
+	},
+	"devDependencies": {
+		"@codemirror/autocomplete": "^6.20.4",
+		"@codemirror/commands": "^6.11.1",
+		"@codemirror/language": "^6.13.1",
+		"@codemirror/legacy-modes": "^6.5.5",
+		"@codemirror/search": "^6.7.2",
+		"@codemirror/state": "^6.7.6",
+		"@codemirror/view": "^6.43.15",
+		"@lezer/highlight": "^1.2.5",
+		"highlight.js": "^11.12.0",
+		"markdown-it": "^15.0.3"
+	},
+	"exports": {
+		"./host/chat-document": {
+			"types": "./src/host/chat-document.ts",
+			"default": "./src/host/chat-document.ts"
+		},
+		"./host/file-review-document": {
+			"types": "./src/host/file-review-document.ts",
+			"default": "./src/host/file-review-document.ts"
+		},
+		"./host/review-document": {
+			"types": "./src/host/review-document.ts",
+			"default": "./src/host/review-document.ts"
+		},
+		"./host/settings-document": {
+			"types": "./src/host/settings-document.ts",
+			"default": "./src/host/settings-document.ts"
+		},
+		"./shared/chat-protocol": {
+			"types": "./src/shared/chat-protocol.ts",
+			"default": "./src/shared/chat-protocol.ts"
+		},
+		"./shared/file-review-model": {
+			"types": "./src/shared/file-review-model.ts",
+			"default": "./src/shared/file-review-model.ts"
+		},
+		"./shared/file-review-protocol": {
+			"types": "./src/shared/file-review-protocol.ts",
+			"default": "./src/shared/file-review-protocol.ts"
+		},
+		"./shared/message-time": {
+			"types": "./src/shared/message-time.ts",
+			"default": "./src/shared/message-time.ts"
+		},
+		"./shared/prompt-html": {
+			"types": "./src/shared/prompt-html.ts",
+			"default": "./src/shared/prompt-html.ts"
+		},
+		"./shared/reasoning-options": {
+			"types": "./src/shared/reasoning-options.ts",
+			"default": "./src/shared/reasoning-options.ts"
+		},
+		"./shared/review-model": {
+			"types": "./src/shared/review-model.ts",
+			"default": "./src/shared/review-model.ts"
+		},
+		"./shared/review-protocol": {
+			"types": "./src/shared/review-protocol.ts",
+			"default": "./src/shared/review-protocol.ts"
+		},
+		"./shared/settings-protocol": {
+			"types": "./src/shared/settings-protocol.ts",
+			"default": "./src/shared/settings-protocol.ts"
+		},
+		"./webview/chat": {
+			"types": "./src/webview/chat.ts",
+			"default": "./src/webview/chat.ts"
+		},
+		"./webview/chat-layout": {
+			"types": "./src/webview/chat-layout.ts",
+			"default": "./src/webview/chat-layout.ts"
+		},
+		"./webview/composer": {
+			"types": "./src/webview/composer.ts",
+			"default": "./src/webview/composer.ts"
+		},
+		"./webview/composer-state": {
+			"types": "./src/webview/composer-state.ts",
+			"default": "./src/webview/composer-state.ts"
+		},
+		"./webview/file-review": {
+			"types": "./src/webview/file-review.ts",
+			"default": "./src/webview/file-review.ts"
+		},
+		"./webview/markdown": {
+			"types": "./src/webview/markdown.ts",
+			"default": "./src/webview/markdown.ts"
+		},
+		"./webview/math": {
+			"types": "./src/webview/math.ts",
+			"default": "./src/webview/math.ts"
+		},
+		"./webview/review": {
+			"types": "./src/webview/review.ts",
+			"default": "./src/webview/review.ts"
+		},
+		"./webview/settings": {
+			"types": "./src/webview/settings.ts",
+			"default": "./src/webview/settings.ts"
+		},
+		"./webview/settings-validation": {
+			"types": "./src/webview/settings-validation.ts",
+			"default": "./src/webview/settings-validation.ts"
+		}
+	}
+}

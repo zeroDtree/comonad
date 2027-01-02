@@ -15,7 +15,7 @@ import {
 	spansOf,
 	trimSpans,
 	type ComposerSpan,
-} from '../webview/composer-state';
+} from '@comonad/ui-chat/webview/composer-state';
 
 /**
  * The composer's headless half: a CodeMirror state without a view, so the pills, the picker query
