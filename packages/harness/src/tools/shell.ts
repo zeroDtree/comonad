@@ -356,7 +356,13 @@ export const shellTools = toolset([
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: false,
-		parameters: objectSchema({ id: { type: 'string' }, tail: { type: 'number' } }, ['id']),
+		parameters: objectSchema(
+			{
+				id: { type: 'string' },
+				tail: { type: 'number', description: 'Number of trailing output lines to return (defaults to 120).' },
+			},
+			['id'],
+		),
 		async execute(args, ctx) {
 			const { id, tail } = args as { id: string; tail?: number };
 			return ctx.tasks.read(id, tail);

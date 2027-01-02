@@ -34,10 +34,13 @@ export function goalTools(ctx: Context): void {
 			if (toolCtx.rootSessionId && toolCtx.rootSessionId !== toolCtx.sessionId) {
 				return 'Error: create_goal is only available on the root session.';
 			}
-			const { objective, token_budget } = (args ?? {}) as { objective?: string; token_budget?: number };
+			const { objective, token_budget } = (args ?? {}) as { objective?: unknown; token_budget?: unknown };
+			if (typeof objective !== 'string') {
+				return 'Error: objective must be a non-empty string.';
+			}
 			try {
 				const goal = ctx.goals.create(toolCtx.sessionId, {
-					objective: String(objective ?? ''),
+					objective,
 					tokenBudget: typeof token_budget === 'number' ? token_budget : undefined,
 				});
 				return JSON.stringify({

@@ -274,7 +274,11 @@ export async function startAppServer(options: AppServerOptions): Promise<AppServ
 			return undefined;
 		}
 		try {
-			return statSync(resolved).isFile() ? resolved : undefined;
+			const real = realpathSync(resolved);
+			if (real !== staticRoot && !real.startsWith(staticRoot + sep)) {
+				return undefined;
+			}
+			return statSync(real).isFile() ? real : undefined;
 		} catch {
 			return undefined;
 		}
@@ -596,9 +600,14 @@ export async function startAppServer(options: AppServerOptions): Promise<AppServ
 			return;
 		}
 		let channel: WebSocketChannel | undefined;
+		let registered = false;
 		let unsubscribe = (): void => {};
 		const release = (): void => {
 			unsubscribe();
+			if (!registered) {
+				return;
+			}
+			registered = false;
 			if (channel) {
 				channels.delete(channel);
 			}
@@ -629,6 +638,10 @@ export async function startAppServer(options: AppServerOptions): Promise<AppServ
 			rejectUpgrade(socket, 400, 'Bad WebSocket request.');
 			return;
 		}
+		if (channel.closed) {
+			return;
+		}
+		registered = true;
 		connections.set(peer.id, count + 1);
 		channels.add(channel);
 		audit({ event: 'ws-open', peer: peer.id, path: pathname });

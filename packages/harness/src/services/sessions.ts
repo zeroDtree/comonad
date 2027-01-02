@@ -468,6 +468,9 @@ function normalizeUsage(value: unknown): SessionUsage {
 	if (typeof stored.cachedTokens === 'number' && Number.isFinite(stored.cachedTokens) && stored.cachedTokens >= 0) {
 		usage.cachedTokens = stored.cachedTokens;
 	}
+	if (typeof stored.cacheWriteTokens === 'number' && Number.isFinite(stored.cacheWriteTokens) && stored.cacheWriteTokens >= 0) {
+		usage.cacheWriteTokens = stored.cacheWriteTokens;
+	}
 	const optional = (number: unknown): number | undefined =>
 		typeof number === 'number' && Number.isFinite(number) && number >= 0 ? number : undefined;
 	const last = stored.last && typeof stored.last === 'object' ? (stored.last as Record<string, unknown>) : undefined;
@@ -819,8 +822,11 @@ export class SessionStore {
 			created: [],
 			createdDirs: [],
 			createdRoot: undefined,
-			// A fork is a new chat: accepted tasks belong to the conversation it copied, not to it.
+			// A fork is a new chat: accepted tasks and goals belong to the conversation it copied, not to it.
 			taskGraph: undefined,
+			goal: undefined,
+			effortBeforePersistent: undefined,
+			persistentStartedAt: undefined,
 			archivedTaskGraphs: undefined,
 			runs: undefined,
 			inbox: undefined,
@@ -1720,6 +1726,8 @@ export class Sessions extends Service {
 		delete session.settings;
 		delete session.contextForm;
 		delete session.reasoningEffort;
+		delete session.effortBeforePersistent;
+		delete session.persistentStartedAt;
 		delete session.contextWindow;
 		if (!session.parentId && !session.subagent) {
 			session.policy = policyFromConfig(this.ctx.settings.get(session));

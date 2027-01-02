@@ -38,15 +38,15 @@ export const COMONAD_BLOCKS: readonly { id: ComonadBlockId; name: string }[] = [
  */
 export const DEFAULT_BLOCK_PREFIX: Record<ComonadBlockId, string> = {
 	[COMONAD_BLOCK.identity]:
-		'You are Comonad, an agentic coding assistant running inside VS Code.\nNever ask the user for permission in your reply; the host asks whenever a tool needs approval.',
+		'You are Comonad, an agentic coding assistant.\nNever ask the user for permission in your reply; the host asks whenever a tool needs approval.',
 	[COMONAD_BLOCK.tools]:
-		'The request declares this session\'s tools. Use only the tools authorized by the current Work mode; call a tool by name with JSON arguments; never write a tool call into your reply as text.',
+		'The request declares this session\'s tools. Call a tool by name with JSON arguments; never write a tool call into your reply as text.',
 	[COMONAD_BLOCK.modes]:
-		'Work mode policies (the current mode is supplied in the runtime state; never infer it from history):',
+		'Work mode policies (authoritative mode is supplied in the runtime state):',
 	[COMONAD_BLOCK.instructions]: 'Project instructions:',
 	[COMONAD_BLOCK.memory]: 'Memory from earlier sessions:',
-	[COMONAD_BLOCK.skills]: 'Skills (a user mentions one inline as $name; the model loads one with the skill tool before following it):',
-	[COMONAD_BLOCK.orchestrator]: 'You are the Orchestrator: answer directly when the work is trivial; otherwise plan, delegate, verify, and deliver.',
+	[COMONAD_BLOCK.skills]: 'Skills (a picked $name arrives as a <skill> block; plain-text $name never loads; use the skill tool to load others when needed):',
+	[COMONAD_BLOCK.orchestrator]: 'Orchestration protocol:',
 	[COMONAD_BLOCK.runtime]: 'Runtime state for this turn (not a new request; use it as context):',
 };
 

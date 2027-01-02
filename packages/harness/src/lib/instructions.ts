@@ -31,10 +31,19 @@ export async function loadInstructions(workspace: string, home: string, trusted:
 		return cached.layers;
 	}
 	const layers: InstructionLayer[] = [];
+	let total = 0;
+	const addLayer = (layer: InstructionLayer): boolean => {
+		if (total + layer.content.length > MAX_TOTAL) {
+			return false;
+		}
+		layers.push(layer);
+		total += layer.content.length;
+		return true;
+	};
 	const user = join(home, '.comonad', 'COMONAD.md');
 	const userContent = await readText(user);
 	if (userContent) {
-		layers.push({ source: user, content: userContent });
+		addLayer({ source: user, content: userContent });
 	}
 	if (!trusted || !workspace.trim()) {
 		instructionCache.set(key, { fingerprint, layers });
@@ -50,32 +59,31 @@ export async function loadInstructions(workspace: string, home: string, trusted:
 		}
 		dir = parent;
 	}
-	let total = 0;
 	for (const base of chain) {
-		for (const name of ['COMONAD.md', '.comonad/instructions.md']) {
-			const file = join(base, name);
-			const content = await readText(file);
-			if (content) {
-				layers.push({ source: file, content });
-				total += content.length;
-			}
+		const comonadFile = join(base, 'COMONAD.md');
+		const comonadContent = await readText(comonadFile);
+		const hasValidComonad = Boolean(comonadContent);
+		if (comonadContent) {
+			addLayer({ source: comonadFile, content: comonadContent });
 		}
-		const hasComonad = await exists(join(base, 'COMONAD.md'));
-		if (!hasComonad) {
-			const agents = await readText(join(base, 'AGENTS.md'));
+		const localInstructionsFile = join(base, '.comonad/instructions.md');
+		const localInstructions = await readText(localInstructionsFile);
+		if (localInstructions) {
+			addLayer({ source: localInstructionsFile, content: localInstructions });
+		}
+		if (!hasValidComonad) {
+			const agentsFile = join(base, 'AGENTS.md');
+			const agents = await readText(agentsFile);
 			if (agents) {
-				layers.push({ source: join(base, 'AGENTS.md'), content: agents });
-				total += agents.length;
+				addLayer({ source: agentsFile, content: agents });
 			}
 		}
 	}
 	const rules = await readRules(join(resolve(workspace), '.comonad', 'rules'));
 	for (const rule of rules) {
-		if (total + rule.content.length > MAX_TOTAL) {
+		if (!addLayer(rule)) {
 			break;
 		}
-		layers.push(rule);
-		total += rule.content.length;
 	}
 	instructionCache.set(key, { fingerprint, layers });
 	return layers;
@@ -93,8 +101,8 @@ export function stripHtmlComments(text: string): string {
 	return text.replace(/<!--[\s\S]*?-->/g, '').trim();
 }
 
-async function readRules(dir: string): Promise<InstructionLayer[]> {
-	const found: InstructionLayer[] = [];
+async function listRuleFiles(dir: string): Promise<string[]> {
+	const found: string[] = [];
 	const walk = async (current: string, depth: number): Promise<void> => {
 		if (depth > 3 || found.length >= MAX_RULES) {
 			return;
@@ -105,6 +113,7 @@ async function readRules(dir: string): Promise<InstructionLayer[]> {
 		} catch {
 			return;
 		}
+		entries.sort((left, right) => left.name.localeCompare(right.name));
 		for (const entry of entries) {
 			if (found.length >= MAX_RULES) {
 				return;
@@ -113,15 +122,24 @@ async function readRules(dir: string): Promise<InstructionLayer[]> {
 			if (entry.isDirectory()) {
 				await walk(path, depth + 1);
 			} else if (entry.isFile() && entry.name.endsWith('.md')) {
-				const content = await readText(path);
-				if (content) {
-					found.push({ source: path, content });
-				}
+				found.push(path);
 			}
 		}
 	};
 	await walk(dir, 0);
-	return found.sort((left, right) => left.source.localeCompare(right.source));
+	return found.sort((left, right) => left.localeCompare(right));
+}
+
+async function readRules(dir: string): Promise<InstructionLayer[]> {
+	const files = await listRuleFiles(dir);
+	const found: InstructionLayer[] = [];
+	for (const path of files) {
+		const content = await readText(path);
+		if (content) {
+			found.push({ source: path, content });
+		}
+	}
+	return found;
 }
 
 async function readText(file: string): Promise<string | null> {
@@ -137,15 +155,6 @@ async function readText(file: string): Promise<string | null> {
 	}
 }
 
-async function exists(path: string): Promise<boolean> {
-	try {
-		await stat(path);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 async function instructionFingerprint(workspace: string, home: string, trusted: boolean): Promise<string> {
 	const files = [join(home, '.comonad', 'COMONAD.md')];
 	if (trusted && workspace.trim()) {
@@ -158,7 +167,7 @@ async function instructionFingerprint(workspace: string, home: string, trusted: 
 			}
 			dir = parent;
 		}
-		files.push(join(resolve(workspace), '.comonad', 'rules'));
+		files.push(...(await listRuleFiles(join(resolve(workspace), '.comonad', 'rules'))));
 	}
 	const parts: string[] = [];
 	for (const file of files) {

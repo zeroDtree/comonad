@@ -310,7 +310,13 @@ export class McpConnection {
 					reject(error);
 				},
 			});
-			this.transport.send({ jsonrpc: '2.0', id, method, params });
+			try {
+				this.transport.send({ jsonrpc: '2.0', id, method, params });
+			} catch (error) {
+				clearTimeout(timer);
+				this.pending.delete(id);
+				reject(error instanceof Error ? error : new Error(String(error)));
+			}
 		});
 	}
 

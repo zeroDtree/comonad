@@ -22,6 +22,7 @@ export const askTools = toolset([
 		name: 'ask_user',
 		description:
 			'Ask the user a question and wait for the answer. Use when a decision is genuinely ambiguous. ' +
+			'Do not use this to ask for tool approval; the host prompts for approval automatically. ' +
 			'In the chat panel the user can always type a custom answer, even when options are offered.',
 		capability: 'ro',
 		needsNetwork: false,
@@ -56,8 +57,8 @@ export function skillTools(ctx: Context): void {
 		description:
 			'List, search or load an Agent Skill. With no argument it lists every skill the model may use; ' +
 			'with `query` it searches names and descriptions; with `name` it loads one skill and returns its ' +
-			'full instructions, its resource manifest and its hash. The user runs a skill by mentioning $name ' +
-			'in their message; this tool is the model-side load. Load a skill before following it.',
+			'full instructions, its resource manifest and its hash. A user-picked $name arrives as a <skill> ' +
+			'block in that turn\'s message (plain-text $name never loads); this tool is the model-side load. Load a skill before following it.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: false,
@@ -150,7 +151,7 @@ export function memoryTools(ctx: Context): void {
 	ctx.tools.register({
 		name: 'memory',
 		description:
-			'Read or append to the agent memory for this project. Remember durable facts, preferences and pitfalls the user asks you to keep.',
+			'Read or append to the agent memory for this project (capped at 200 lines / 25 KB). Remember durable facts, preferences and pitfalls the user asks you to keep; never store secrets, transient status, or duplicate lines.',
 		capability: 'ro',
 		needsNetwork: false,
 		needsWorkspace: false,

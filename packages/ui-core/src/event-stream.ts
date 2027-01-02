@@ -57,19 +57,25 @@ export class ComonadEventStream {
 		this.socket = socket;
 
 		socket.addEventListener('open', () => {
+			if (this.socket !== socket) {
+				return;
+			}
 			this.retryDelay = 500;
 			this.options.onStateChange?.('connected');
 			if (this.pingTimer) {
 				clearInterval(this.pingTimer);
 			}
 			this.pingTimer = setInterval(() => {
-				if (socket.readyState === WebSocket.OPEN) {
+				if (this.socket === socket && socket.readyState === WebSocket.OPEN) {
 					socket.send(JSON.stringify({ type: 'ping' }));
 				}
 			}, 25_000);
 		});
 
 		socket.addEventListener('message', (event) => {
+			if (this.socket !== socket) {
+				return;
+			}
 			let data: StreamEvent;
 			try {
 				data = JSON.parse(String(event.data)) as StreamEvent;
@@ -90,6 +96,9 @@ export class ComonadEventStream {
 		});
 
 		socket.addEventListener('close', () => {
+			if (this.socket !== socket) {
+				return;
+			}
 			if (this.pingTimer) {
 				clearInterval(this.pingTimer);
 				this.pingTimer = null;

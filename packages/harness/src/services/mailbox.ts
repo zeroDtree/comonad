@@ -35,8 +35,8 @@ export class Mailbox extends Service {
 	static inject = ['host', 'log'];
 
 	private readonly locks = new KeyedMutex();
-	/** Per child session, the mailbox sequence it has already read. */
-	private readonly cursors = new Map<string, number>();
+	/** Per root chat and child session, the mailbox sequence it has already read. */
+	private readonly cursors = new Map<string, Map<string, number>>();
 
 	constructor(ctx: Context) {
 		super(ctx, 'mailbox');
@@ -96,7 +96,8 @@ export class Mailbox extends Service {
 
 	/** The messages addressed to `task` (or the orchestrator) after the session's cursor. */
 	read(rootSessionId: string, sessionId: string, task: string | undefined, since?: number, limit = 50): MailboxRead {
-		const start = Number.isFinite(since) && since !== undefined ? Math.max(0, Math.trunc(since)) : (this.cursors.get(sessionId) ?? 0);
+		const rootCursors = this.cursors.get(rootSessionId);
+		const start = Number.isFinite(since) && since !== undefined ? Math.max(0, Math.trunc(since)) : (rootCursors?.get(sessionId) ?? 0);
 		const file = this.path(rootSessionId);
 		let lines: string[] = [];
 		try {
@@ -130,7 +131,12 @@ export class Mailbox extends Service {
 				break;
 			}
 		}
-		this.cursors.set(sessionId, cursor);
+		let nextCursors = this.cursors.get(rootSessionId);
+		if (!nextCursors) {
+			nextCursors = new Map();
+			this.cursors.set(rootSessionId, nextCursors);
+		}
+		nextCursors.set(sessionId, cursor);
 		return { messages, cursor };
 	}
 
@@ -164,7 +170,7 @@ export class Mailbox extends Service {
 		} catch {
 			// already gone
 		}
-		this.cursors.clear();
+		this.cursors.delete(rootSessionId);
 	}
 }
 

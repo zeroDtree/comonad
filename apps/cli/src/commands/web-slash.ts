@@ -407,6 +407,9 @@ export function registerDesktopSlashCommands(
 			}
 		}
 		if (lower === 'edit') {
+			if (!ui.hasClient()) {
+				return { done: true, text: 'No interactive client available to edit the goal. Use `/goal <objective>` instead.' };
+			}
 			const existing = ctx.goals?.get(session.id);
 			const updated = await ui.input({
 				title: existing ? 'Edit Goal Objective' : 'Create Goal Objective',

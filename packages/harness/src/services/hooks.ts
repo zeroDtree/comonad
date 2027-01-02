@@ -128,11 +128,12 @@ export class Hooks extends Service {
 			}
 			if (outcome.decision === 'deny') {
 				merged.blocked = true;
+				merged.decision = 'deny';
 				merged.reason = outcome.reason ?? merged.reason;
 			} else if (outcome.decision === 'ask' && !merged.blocked) {
 				merged.decision = merged.decision === 'deny' ? 'deny' : 'ask';
 				merged.reason = merged.reason ?? outcome.reason;
-			} else if (outcome.decision === 'allow' && !merged.decision) {
+			} else if (outcome.decision === 'allow' && !merged.decision && !merged.blocked) {
 				merged.decision = 'allow';
 			}
 			if (outcome.updatedInput) {
@@ -253,7 +254,7 @@ export class Hooks extends Service {
 		const input = Object.fromEntries(
 			Object.entries(handler.input ?? {}).map(([key, value]) => [
 				key,
-				typeof value === 'string' ? value.replace('${tool_input}', JSON.stringify((context.input as { tool_input?: unknown }).tool_input ?? {})) : value,
+				typeof value === 'string' ? value.replaceAll('${tool_input}', () => JSON.stringify((context.input as { tool_input?: unknown }).tool_input ?? {})) : value,
 			]),
 		);
 		return this.readResult(await mcp.callTool(handler.server, handler.tool, input, 'hook'));

@@ -4,6 +4,8 @@ import {
 	GOAL_BLOCKED_AUDIT_THRESHOLD,
 	GOAL_EMPTY_RESPONSE_THRESHOLD,
 	GOAL_FAILURE_THRESHOLD,
+	GOAL_NO_PROGRESS_THRESHOLD,
+	DEFAULT_MAX_GOAL_CONTINUATIONS,
 	buildGoalBudgetLimitNotice,
 	buildGoalContext,
 	buildGoalContinuationPrompt,
@@ -110,11 +112,14 @@ export class Goals extends Service {
 			if (!session || session.parentId || session.subagent) {
 				return;
 			}
+			const trigger = this.ctx.get('agent')?.runningTrigger(ref.sessionId);
+			if (trigger === 'quiet' || trigger === 'impersonate') {
+				return;
+			}
 			const goal = session.goal;
 			if (!goal || !isGoalTrackingStatus(goal.status)) {
 				return;
 			}
-			const trigger = this.ctx.get('agent')?.runningTrigger(ref.sessionId);
 			this.trackers.set(ref.sessionId, {
 				goalId: goal.goalId,
 				trigger,
@@ -143,7 +148,7 @@ export class Goals extends Service {
 			}
 			tracker.toolExecutions += 1;
 			const failed = output.startsWith('Error:') || output.startsWith('Denied:');
-			if (!failed && (MUTATING_TOOLS.has(call.name) || tracker.toolExecutions > 0)) {
+			if (!failed && MUTATING_TOOLS.has(call.name)) {
 				tracker.hadProgress = true;
 			}
 		});
@@ -187,7 +192,17 @@ export class Goals extends Service {
 		if (this.disposed || this.deleted.has(session.id)) {
 			return;
 		}
-		this.ctx.sessions.save(session);
+		// When the root session is idle (e.g. a background subagent reported token usage), merge
+		// only `goal` onto the latest session object so concurrent Runs/inbox updates are never clobbered.
+		let target = session;
+		if (!this.ctx.get('agent')?.liveSession(session.id)) {
+			const current = this.ctx.sessions.get(session.id);
+			if (current) {
+				current.goal = session.goal;
+				target = current;
+			}
+		}
+		this.ctx.sessions.save(target);
 	}
 
 	private cancelTimer(sessionId: string): void {
@@ -237,9 +252,11 @@ export class Goals extends Service {
 	/** Creates a fresh active goal, replacing any previous goal on the root session. */
 	create(sessionId: string, input: { objective: string; tokenBudget?: number }): ThreadGoal {
 		const session = this.requireRoot(sessionId);
+		const previousGoalId = session.goal?.goalId;
 		const goal = createThreadGoal(input.objective, { tokenBudget: input.tokenBudget });
 		session.goal = goal;
 		this.save(session);
+		this.ctx.get('agent')?.clearPendingContext(sessionId, 'goal');
 		const tracker = this.trackers.get(sessionId);
 		if (tracker) {
 			tracker.goalId = goal.goalId;
@@ -248,6 +265,7 @@ export class Goals extends Service {
 		this.ctx.audit.write(sessionId, {
 			kind: 'goal-created',
 			goalId: goal.goalId,
+			...(previousGoalId ? { previousGoalId } : {}),
 			objective: goal.objective.slice(0, 500),
 			...(goal.tokenBudget ? { tokenBudget: goal.tokenBudget } : {}),
 		});
@@ -328,8 +346,10 @@ export class Goals extends Service {
 
 		session.goal = next;
 		this.save(session);
-		if (objectiveChanged && next.status === 'active') {
-			this.ctx.get('agent')?.injectContext(sessionId, buildGoalObjectiveUpdatedNotice(next));
+		if (next.status === 'complete' || next.status === 'paused') {
+			this.ctx.get('agent')?.clearPendingContext(sessionId, 'goal');
+		} else if (objectiveChanged && next.status === 'active') {
+			this.ctx.get('agent')?.injectContext(sessionId, buildGoalObjectiveUpdatedNotice(next), 'goal');
 		}
 		this.ctx.audit.write(sessionId, {
 			kind: 'goal-updated',
@@ -390,6 +410,7 @@ export class Goals extends Service {
 		const previousId = session.goal.goalId;
 		session.goal = undefined;
 		this.save(session);
+		this.ctx.get('agent')?.clearPendingContext(sessionId, 'goal');
 		this.ctx.audit.write(sessionId, { kind: 'goal-cleared', goalId: previousId });
 		this.emitCleared(sessionId);
 		return true;
@@ -428,7 +449,9 @@ export class Goals extends Service {
 			goal.lastStopReason = 'token_budget_exhausted';
 			if (!goal.budgetLimitReported) {
 				goal.budgetLimitReported = true;
-				this.ctx.get('agent')?.injectContext(rootSessionId, buildGoalBudgetLimitNotice(goal));
+				if (this.ctx.get('agent')?.isRunning(rootSessionId)) {
+					this.ctx.get('agent')?.injectContext(rootSessionId, buildGoalBudgetLimitNotice(goal), 'goal');
+				}
 			}
 			this.cancelTimer(rootSessionId);
 		}
@@ -451,6 +474,7 @@ export class Goals extends Service {
 			delete goal.pausedByUser;
 			goal.emptyResponseStreak = 0;
 			goal.executionFailureStreak = 0;
+			delete goal.noProgressStreak;
 			return {};
 		}
 		if (requested === 'paused') {
@@ -460,11 +484,12 @@ export class Goals extends Service {
 			return {};
 		}
 		if (requested === 'active') {
-			// Resuming resets blocked/failure/empty streaks for a fresh audit.
+			// Resuming resets blocked/failure/empty/no-progress streaks for a fresh audit.
 			goal.status = 'active';
 			goal.blockedStreak = 0;
 			goal.emptyResponseStreak = 0;
 			goal.executionFailureStreak = 0;
+			delete goal.noProgressStreak;
 			delete goal.lastBlocker;
 			delete goal.lastStopReason;
 			delete goal.pausedByUser;
@@ -478,11 +503,32 @@ export class Goals extends Service {
 			const rawBlocker = options.blocker?.trim() || goal.note?.trim() || 'unspecified blocker';
 			const key = normalizeBlockerKey(rawBlocker);
 			const previousKey = normalizeBlockerKey(goal.lastBlocker);
+			const tracker = this.trackers.get(sessionId);
+			const alreadyReportedThisTurn =
+				tracker && tracker.goalId === goal.goalId && tracker.blockerReportedThisTurn !== undefined;
+			// Guard against the model calling `update_goal(blocked)` multiple times inside a single
+			// turn to prematurely hit the 3-turn blocked audit threshold.
+			if (!options.force && alreadyReportedThisTurn) {
+				const sameAsTurn = normalizeBlockerKey(tracker.blockerReportedThisTurn) === key;
+				if (!sameAsTurn) {
+					goal.lastBlocker = rawBlocker.slice(0, 4_000);
+					goal.blockedStreak = 1;
+					tracker.blockerReportedThisTurn = rawBlocker;
+				}
+				if (goal.blockedStreak < GOAL_BLOCKED_AUDIT_THRESHOLD) {
+					goal.status = 'active';
+					return {
+						auditWarning: `Blocker already recorded for this turn (${goal.blockedStreak}/${GOAL_BLOCKED_AUDIT_THRESHOLD} consecutive turns). Wait for the next turn before reporting again.`,
+					};
+				}
+				goal.status = 'blocked';
+				goal.lastStopReason = 'blocked';
+				return {};
+			}
 			const sameBlocker = Boolean(previousKey) && previousKey === key;
 			const nextStreak = sameBlocker ? goal.blockedStreak + 1 : 1;
 			goal.lastBlocker = rawBlocker.slice(0, 4_000);
 			goal.blockedStreak = nextStreak;
-			const tracker = this.trackers.get(sessionId);
 			if (tracker && tracker.goalId === goal.goalId) {
 				tracker.blockerReportedThisTurn = rawBlocker;
 			}
@@ -506,6 +552,7 @@ export class Goals extends Service {
 		detail?: {
 			trigger?: string;
 			stopped?: boolean;
+			preempted?: boolean;
 			failed?: boolean;
 			error?: string;
 			usageLimit?: boolean;
@@ -514,6 +561,15 @@ export class Goals extends Service {
 	): Promise<void> {
 		const tracker = this.trackers.get(sessionId);
 		this.trackers.delete(sessionId);
+
+		// A quiet side question, impersonation, or a continuation preempted by a real user steering
+		// message must not pause, count, or alter the active goal.
+		if (detail?.preempted || detail?.trigger === 'quiet' || detail?.trigger === 'impersonate') {
+			return;
+		}
+
+		// Drop any unconsumed mid-turn budget-limit steering item so it cannot leak into a later turn.
+		this.ctx.get('agent')?.clearPendingContext(sessionId, 'goal');
 
 		const session = this.session(sessionId);
 		if (!session || session.parentId || session.subagent) {
@@ -595,6 +651,21 @@ export class Goals extends Service {
 			delete goal.lastBlocker;
 		}
 
+		// Stop runaway automatic continuation loops that repeatedly make no mutating progress.
+		if (tracker?.hadProgress || detail?.trigger === 'normal') {
+			delete goal.noProgressStreak;
+		} else if (detail?.trigger === 'goal' && !detail?.failed && !detail?.emptyResponse) {
+			goal.noProgressStreak = (goal.noProgressStreak ?? 0) + 1;
+			if (goal.noProgressStreak >= GOAL_NO_PROGRESS_THRESHOLD) {
+				goal.status = 'error';
+				goal.lastStopReason = 'no_progress_limit';
+				this.cancelTimer(sessionId);
+				this.save(session);
+				this.emitUpdated(sessionId, goal);
+				return;
+			}
+		}
+
 		if (isGoalBudgetExceeded(goal)) {
 			goal.status = 'budget_limited';
 			goal.lastStopReason = 'token_budget_exhausted';
@@ -651,6 +722,13 @@ export class Goals extends Service {
 			if (isGoalBudgetExceeded(goal)) {
 				goal.status = 'budget_limited';
 				goal.lastStopReason = 'token_budget_exhausted';
+				this.save(session);
+				this.emitUpdated(sessionId, goal);
+				return false;
+			}
+			if (goal.continuationCount >= DEFAULT_MAX_GOAL_CONTINUATIONS) {
+				goal.status = 'error';
+				goal.lastStopReason = 'continuation_limit';
 				this.save(session);
 				this.emitUpdated(sessionId, goal);
 				return false;

@@ -24,6 +24,10 @@ export const GOAL_BLOCKED_AUDIT_THRESHOLD = 3;
 export const GOAL_EMPTY_RESPONSE_THRESHOLD = 3;
 /** Consecutive failed turns before an active goal stops auto-continuing. */
 export const GOAL_FAILURE_THRESHOLD = 3;
+/** Consecutive automatic goal continuations without mutating progress before stopping. */
+export const GOAL_NO_PROGRESS_THRESHOLD = 6;
+/** Safety cap on total automatic continuations before requiring explicit user resume. */
+export const DEFAULT_MAX_GOAL_CONTINUATIONS = 100;
 
 export const GOAL_STATUSES = [
 	'active',
@@ -69,6 +73,8 @@ export interface ThreadGoal {
 	emptyResponseStreak: number;
 	/** Consecutive execution failures seen under this active goal. */
 	executionFailureStreak: number;
+	/** Consecutive goal continuation turns with no mutating progress. */
+	noProgressStreak?: number;
 	/** Whether the budget-limit steering notice has already been emitted for this goal. */
 	budgetLimitReported?: boolean;
 	/** True when paused explicitly by the user (button, `/goal pause`, or Stop). */
@@ -265,6 +271,7 @@ export function sanitizeThreadGoal(value: unknown): ThreadGoal | undefined {
 		blockedStreak: nonNegInt(raw.blockedStreak),
 		emptyResponseStreak: nonNegInt(raw.emptyResponseStreak),
 		executionFailureStreak: nonNegInt(raw.executionFailureStreak),
+		...(nonNegInt(raw.noProgressStreak) > 0 ? { noProgressStreak: nonNegInt(raw.noProgressStreak) } : {}),
 		...(raw.budgetLimitReported === true ? { budgetLimitReported: true } : {}),
 		...(raw.pausedByUser === true ? { pausedByUser: true } : {}),
 		...(completedAt ? { completedAt } : {}),
@@ -366,6 +373,15 @@ export function buildGoalContext(goal: ThreadGoal): string {
 			? ` tokens_used="${goal.tokensUsed}" token_budget="${goal.tokenBudget}" remaining_tokens="${remainingGoalTokens(goal) ?? 0}"`
 			: ` tokens_used="${goal.tokensUsed}"`;
 	return `<goal_objective id="${goal.goalId}" status="${goal.status}"${budget}>\n${objective}\n</goal_objective>`;
+}
+
+/** Compact runtime XML marker when the full `<goal_objective>` is already visible in history. */
+export function buildCompactGoalContext(goal: ThreadGoal): string {
+	const budget =
+		goal.tokenBudget && goal.tokenBudget > 0
+			? ` tokens_used="${goal.tokensUsed}" token_budget="${goal.tokenBudget}" remaining_tokens="${remainingGoalTokens(goal) ?? 0}"`
+			: ` tokens_used="${goal.tokensUsed}"`;
+	return `<goal_status id="${goal.goalId}" status="${goal.status}"${budget} />`;
 }
 
 /** Continuation prompt sent when the harness automatically resumes an active goal. */

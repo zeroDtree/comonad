@@ -34,6 +34,9 @@ export function runBrokerExec(
 	request: BrokerExecRequest,
 	signal?: AbortSignal,
 ): Promise<RunResult> {
+	if (signal?.aborted) {
+		return Promise.resolve({ code: 1, stdout: '', stderr: '', timedOut: false, aborted: true });
+	}
 	return new Promise<RunResult>((resolve, reject) => {
 		let stdout = '';
 		let stderr = '';
@@ -106,6 +109,10 @@ export function runBrokerExec(
 					return;
 				}
 				if (message.type === 'ready') {
+					if (signal?.aborted) {
+						finish({ code: 1, stdout, stderr, timedOut: false, aborted: true });
+						return;
+					}
 					socket.write(`${JSON.stringify(request)}\n`);
 					if (request.timeoutMs && request.timeoutMs > 0) {
 						timer = setTimeout(() => cancel('timeout'), request.timeoutMs + 5_000);

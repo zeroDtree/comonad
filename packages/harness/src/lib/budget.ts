@@ -276,29 +276,41 @@ export class RunBudget {
  * Returns the last assistant text, the best partial answer available.
  */
 export function sealPartial(messages: Message[], transcript: Message[], dimension: BudgetDimension): string {
-	const answered = new Set<string>();
-	for (const message of transcript) {
-		if (message.role === 'tool' && message.toolCallId) {
-			answered.add(message.toolCallId);
-		}
-	}
-	const pending: Message[] = [];
-	for (const message of transcript) {
-		if (message.role !== 'assistant' || !message.toolCalls?.length) {
-			continue;
-		}
-		for (const call of message.toolCalls) {
-			if (!answered.has(call.id)) {
-				answered.add(call.id);
-				pending.push({ role: 'tool', toolCallId: call.id, content: budgetNote(dimension), at: Date.now() });
+	// Seal turn-by-turn so reused tool call IDs across turns (e.g. `call_0`) are matched only within
+	// their own contiguous tool-result block, and synthetic results sit immediately after that block.
+	const insertMissing = (list: Message[]): void => {
+		for (let i = 0; i < list.length; i += 1) {
+			const message = list[i]!;
+			if (message.role !== 'assistant' || !message.toolCalls?.length) {
+				continue;
+			}
+			const answered = new Set<string>();
+			let j = i + 1;
+			while (j < list.length && list[j]!.role === 'tool') {
+				const id = list[j]!.toolCallId;
+				if (id) {
+					answered.add(id);
+				}
+				j += 1;
+			}
+			const missing: Message[] = [];
+			for (const call of message.toolCalls) {
+				if (!answered.has(call.id)) {
+					answered.add(call.id);
+					missing.push({ role: 'tool', toolCallId: call.id, content: budgetNote(dimension), at: Date.now() });
+				}
+			}
+			if (missing.length > 0) {
+				list.splice(j, 0, ...missing);
+				i = j + missing.length - 1;
+			} else {
+				i = j - 1;
 			}
 		}
-	}
-	if (pending.length > 0) {
-		transcript.push(...pending);
-		if (messages !== transcript) {
-			messages.push(...pending);
-		}
+	};
+	insertMissing(transcript);
+	if (messages !== transcript) {
+		insertMissing(messages);
 	}
 	for (let index = transcript.length - 1; index >= 0; index -= 1) {
 		const message = transcript[index];

@@ -12,10 +12,12 @@ import {
 	DEFAULT_OUTPUT_RESERVE,
 	MIN_INPUT_BUDGET,
 	buildModelHistory,
+	buildSummaryInstructions,
 	calibrate,
 	calibrationRatio,
 	dropPromptAttachments,
 	elideToolResults,
+	formatMessagesForSummary,
 	hasImageAttachments,
 	modelSummaryMessage,
 	planCompaction,
@@ -40,7 +42,26 @@ import {
 	type SoftRequest,
 } from '../lib/graph';
 import { asReasoningEffort, isPersistentEffort, PERSISTENT_EFFORT } from '../lib/effort';
-import { formatPersistentBudgetContext, PERSISTENT_MODE_INSTRUCTIONS } from '../lib/goals';
+import {
+	buildCompactGoalContext,
+	buildGoalBudgetLimitNotice,
+	formatPersistentBudgetContext,
+	PERSISTENT_MODE_INSTRUCTIONS,
+} from '../lib/goals';
+import {
+	PERSISTENT_OFF_MARKER,
+	TASK_GRAPH_UNCHANGED_MARKER,
+	TODO_UNCHANGED_MARKER,
+	hasVisibleGoalObjective,
+	isOrchestratorStateUnchanged,
+	isTodoBlockUnchanged,
+	runtimeSnapshotNeedsRefresh,
+	sessionVisibleRuntimeTexts,
+	shouldCompactPlanGuidance,
+	shouldInjectPersistentBudget,
+	shouldInjectPersistentMode,
+	wasPersistentModeActive,
+} from '../lib/runtime-context';
 import { instructionBody, loadInstructions, memoryDir, readMemory } from '../lib/instructions';
 import {
 	isContextOverflow,
@@ -262,6 +283,7 @@ interface Turn {
 	unlink: () => void;
 	done: Promise<void>;
 	resolveDone: () => void;
+	preempted?: boolean;
 	endDetail?: {
 		failed?: boolean;
 		error?: string;
@@ -377,21 +399,25 @@ const SILENT_TRIGGERS: ReadonlySet<GenerationTrigger> = new Set<GenerationTrigge
  * resume so the next request is a valid conversation; the note tells the model to inspect first.
  */
 function sealInterrupted(transcript: Message[]): void {
-	const answered = new Set<string>();
-	for (const message of transcript) {
-		if (message.role === 'tool' && message.toolCallId) {
-			answered.add(message.toolCallId);
-		}
-	}
-	const pending: Message[] = [];
-	for (const message of transcript) {
+	for (let i = 0; i < transcript.length; i += 1) {
+		const message = transcript[i]!;
 		if (message.role !== 'assistant' || !message.toolCalls?.length) {
 			continue;
 		}
+		const answered = new Set<string>();
+		let j = i + 1;
+		while (j < transcript.length && transcript[j]!.role === 'tool') {
+			const id = transcript[j]!.toolCallId;
+			if (id) {
+				answered.add(id);
+			}
+			j += 1;
+		}
+		const missing: Message[] = [];
 		for (const call of message.toolCalls) {
 			if (!answered.has(call.id)) {
 				answered.add(call.id);
-				pending.push({
+				missing.push({
 					role: 'tool',
 					toolCallId: call.id,
 					content: 'Error: the runtime stopped before this call finished. Inspect the workspace before retrying.',
@@ -399,8 +425,13 @@ function sealInterrupted(transcript: Message[]): void {
 				});
 			}
 		}
+		if (missing.length > 0) {
+			transcript.splice(j, 0, ...missing);
+			i = j + missing.length - 1;
+		} else {
+			i = j - 1;
+		}
 	}
-	transcript.push(...pending);
 }
 
 /** Generation types that may execute no tool at all: an impersonation only writes the user's next message. */
@@ -434,10 +465,13 @@ function blockName(id: ComonadBlockId): string {
 	return BLOCK_NAMES.get(id) ?? id;
 }
 
-/**
- * A continuation is appended to the text it continues. The model usually starts where the text stops
+/** A continuation is appended to the text it continues. The model usually starts where the text stops
  * with a space of its own; this only supplies one when neither side brought it.
  */
+function attachmentsOrEmpty(list: readonly AttachmentPart[] | undefined): number {
+	return list?.length ?? 0;
+}
+
 function joins(text: string, reply: string): string {
 	return !text || /\s$/.test(text) || /^\s/.test(reply) ? reply : ` ${reply}`;
 }
@@ -535,7 +569,7 @@ export class Agent extends Service {
 	/** `${sessionId}\0${root}` already merged from the journal in this process. */
 	private readonly createdBackfilled = new Set<string>();
 	private readonly todoLists = new Map<string, TodoItem[]>();
-	private readonly pending = new Map<string, string[]>();
+	private readonly pending = new Map<string, Array<{ text: string; tag?: string }>>();
 	private readonly greeted = new Set<string>();
 	private readonly budgetWarned = new Set<string>();
 	/** The system prompt last given to each chat, so `/context` can break the budget down exactly. */
@@ -573,6 +607,25 @@ export class Agent extends Service {
 				}
 			};
 		}, 'agent graph nodes');
+		ctx.on('sessions/deleted', (id) => {
+			this.imagesOff.delete(id);
+			this.pending.delete(id);
+			this.greeted.delete(id);
+			this.budgetWarned.delete(id);
+			this.systems.delete(id);
+			this.lastBlocks.delete(id);
+			this.systemRows.delete(id);
+			this.cacheProbes.delete(id);
+			this.toolModes.delete(id);
+			this.warned.delete(id);
+			this.subagentSessions.delete(id);
+			const prefix = `${id}\0`;
+			for (const key of this.createdBackfilled) {
+				if (key.startsWith(prefix)) {
+					this.createdBackfilled.delete(key);
+				}
+			}
+		});
 		ctx.effect(() => () => {
 			for (const turn of this.turns.values()) {
 				turn.controller.abort();
@@ -651,20 +704,35 @@ export class Agent extends Service {
 		if (!turn || (turn.trigger !== 'notification' && turn.trigger !== 'goal')) {
 			return;
 		}
+		turn.preempted = true;
 		const what = turn.trigger === 'goal' ? 'goal continuation' : 'task update';
 		turn.controller.abort(new Error(`a user prompt preempted the ${what}`));
 		await turn.done;
 	}
 
 	/** Queue steering context to be delivered to the next model step (or next turn if idle). */
-	injectContext(sessionId: string, text: string): void {
+	injectContext(sessionId: string, text: string, tag?: string): void {
 		const trimmed = text.trim();
 		if (!trimmed) {
 			return;
 		}
 		const list = this.pending.get(sessionId) ?? [];
-		list.push(trimmed);
+		list.push({ text: trimmed, ...(tag ? { tag } : {}) });
 		this.pending.set(sessionId, list);
+	}
+
+	/** Removes queued steering context entries matching `tag` (e.g. stale goal notices). */
+	clearPendingContext(sessionId: string, tag: string): void {
+		const list = this.pending.get(sessionId);
+		if (!list?.length) {
+			return;
+		}
+		const remaining = list.filter((entry) => entry.tag !== tag);
+		if (remaining.length) {
+			this.pending.set(sessionId, remaining);
+		} else {
+			this.pending.delete(sessionId);
+		}
 	}
 
 	/**
@@ -672,7 +740,7 @@ export class Agent extends Service {
 	 * so turning persistent mode off restores what the user had selected before.
 	 */
 	togglePersistentMode(sessionId: string, enable?: boolean): { enabled: boolean; reasoningEffort: string } {
-		const session = this.ctx.sessions.require(sessionId);
+		const session = this.liveSession(sessionId) ?? this.ctx.sessions.require(sessionId);
 		const current = this.ctx.settings.get(session).reasoningEffort;
 		const currentlyOn = isPersistentEffort(current);
 		const nextOn = enable ?? !currentlyOn;
@@ -696,7 +764,10 @@ export class Agent extends Service {
 			session.effortBeforePersistent && !isPersistentEffort(session.effortBeforePersistent)
 				? session.effortBeforePersistent
 				: 'auto';
-		session.reasoningEffort = restored === 'auto' ? undefined : restored;
+		// If the global/workspace default is itself `persistent`, clearing the session override would
+		// inherit it right back; pin `'auto'` explicitly so disabling actually sticks.
+		const inherited = this.ctx.settings.get().reasoningEffort;
+		session.reasoningEffort = restored === 'auto' && !isPersistentEffort(inherited) ? undefined : restored;
 		delete session.effortBeforePersistent;
 		delete session.persistentStartedAt;
 		this.ctx.sessions.save(session);
@@ -716,7 +787,8 @@ export class Agent extends Service {
 		turn.resolveDone();
 		this.ctx.emit('agent/turn-end', turn.ref, {
 			trigger: turn.trigger,
-			stopped,
+			stopped: stopped && !turn.preempted,
+			...(turn.preempted ? { preempted: true } : {}),
 			...(turn.endDetail ?? {}),
 		});
 	}
@@ -741,9 +813,33 @@ export class Agent extends Service {
 			return { sessionId: session.id, text: 'Error: only a new prompt can be edited.', promptKept: false };
 		}
 		const replay = trigger === 'swipe' || trigger === 'regenerate';
-		// A swipe cuts the stored transcript as it starts: refuse it before the cut, not after.
-		if (this.turns.has(session.id)) {
+		const activeTrigger = this.runningTrigger(session.id);
+		const isEmpty =
+			!replay &&
+			!text &&
+			!attachmentsOrEmpty(input.attachments) &&
+			!input.references?.length &&
+			!(input.rewriteAt !== undefined && input.references === undefined && (session.transcript[input.rewriteAt]?.attachments ?? []).some((part) => part.origin === 'reference')) &&
+			!input.resolveAttachments &&
+			trigger !== 'continue' &&
+			trigger !== 'impersonate';
+		if (isEmpty) {
+			return { sessionId: session.id, text: '' };
+		}
+		// A background task update or goal continuation is low priority: a real user prompt may preempt it.
+		// Refuse only when a foreground turn is already running, or when another background turn arrives.
+		const canPreempt =
+			trigger !== 'notification' &&
+			trigger !== 'goal' &&
+			(activeTrigger === 'notification' || activeTrigger === 'goal');
+		if (this.turns.has(session.id) && !canPreempt) {
 			return { sessionId: session.id, text: 'Error: a turn is already running in this chat.', promptKept: false };
+		}
+		if (canPreempt) {
+			await this.preemptNotification(session.id);
+			if (this.turns.has(session.id)) {
+				return { sessionId: session.id, text: 'Error: a turn is already running in this chat.', promptKept: false };
+			}
 		}
 		// A swipe or a regenerate re-runs the prompt that is already there: the reply it produced is
 		// dropped here, and the variants it had are handed to `finish` so none of them is lost. What
@@ -802,11 +898,6 @@ export class Agent extends Service {
 			return { sessionId: session.id, text: 'Error: that message is not a prompt that can be edited.', promptKept: false };
 		}
 		const ref: TurnRef = { sessionId: session.id, surface: input.surface };
-		// A background task update or goal continuation is low priority: a real user prompt takes the chat immediately.
-		const activeTrigger = this.runningTrigger(session.id);
-		if (trigger !== 'notification' && trigger !== 'goal' && (activeTrigger === 'notification' || activeTrigger === 'goal')) {
-			await this.preemptNotification(session.id);
-		}
 		// A continue and an impersonation add no prompt of their own: the conversation is already there,
 		// and quiet throws its prompt away again at the end.
 		const prompted = trigger !== 'continue' && trigger !== 'impersonate';
@@ -939,7 +1030,11 @@ export class Agent extends Service {
 					promptKept: false,
 				};
 			}
-			contexts.push(...submitted.contexts, ...this.ctx.hooks.drainContexts(), ...(this.pending.get(session.id) ?? []));
+			contexts.push(
+				...submitted.contexts,
+				...this.ctx.hooks.drainContexts(),
+				...(this.pending.get(session.id) ?? []).map((entry) => entry.text),
+			);
 			this.pending.delete(session.id);
 			// An edit cuts the transcript only after the prompt hook accepted the turn, so a blocked edit
 			// leaves the old prompt in place. The surface restores files and announces the turn here; a
@@ -1127,13 +1222,18 @@ export class Agent extends Service {
 				contexts.push(impersonation);
 				ask = impersonation;
 			}
-			const blocks = await abortable(turn.signal, this.promptBlocks(session, contexts, trigger));
+			const anchor = lastUserMessage(seeded);
+			const blocks = await abortable(turn.signal, this.promptBlocks(session, contexts, trigger, anchor?.at));
 			// The user's block order and switches apply to both sections. The stable system keeps the
 			// cached prefix; the runtime block travels as a model-only message before the user prompt.
 			const { laidOut, system, runtime: runtimeText } = this.promptSections(blocks, config.prompts);
-			const anchor = lastUserMessage(seeded);
+			let staleRuntimeRefresh = '';
 			if (anchor?.at !== undefined) {
 				if (runtimeText) {
+					const existing = session.runtime?.find((entry) => entry.at === anchor.at);
+					if (existing && runtimeSnapshotNeedsRefresh(existing.text, runtimeText, trigger)) {
+						staleRuntimeRefresh = runtimeText;
+					}
 					setRuntimeSnapshot(session, anchor.at, runtimeText);
 				} else {
 					// The Runtime block is switched off: stop sending every snapshot, including old ones.
@@ -1248,8 +1348,9 @@ export class Agent extends Service {
 			// Request-only messages live outside the rebuilt history: a continue or an impersonation may
 			// append an ask, and a rebuild must not silently drop it.
 			const trailer: Message[] = [];
-			if (ask && messages[messages.length - 1]?.role !== 'user') {
-				const message = { role: 'user', content: ask, at: Date.now() } as Message;
+			const trailerParts = [staleRuntimeRefresh, ask].filter(Boolean);
+			if (trailerParts.length && (staleRuntimeRefresh || messages[messages.length - 1]?.role !== 'user')) {
+				const message = { role: 'user', content: trailerParts.join('\n\n'), at: Date.now() } as Message;
 				messages.push(message);
 				trailer.push(message);
 			}
@@ -1442,6 +1543,9 @@ export class Agent extends Service {
 	 * a reader asking for this wants is the conversation folded now, not a tail that happens to fit.
 	 */
 	async compact(sessionId: string, instructions?: string, rebuild = false): Promise<string> {
+		if (this.isRunning(sessionId)) {
+			throw new Error('Cannot compact while a turn is running in this chat.');
+		}
 		const session = this.ctx.sessions.claim(sessionId);
 		const before = session.modelContext?.covers ?? 0;
 		const context = await this.compactContext(
@@ -1452,6 +1556,7 @@ export class Agent extends Service {
 			instructions,
 			undefined,
 			rebuild,
+			(usage) => this.recordSummaryUsage(session, usage),
 		);
 		if (!context) {
 			return 'Nothing to compact yet.';
@@ -2120,11 +2225,7 @@ export class Agent extends Service {
 		onUsage?: (usage: UsageRecord) => void,
 		sourceTokens = SUMMARY_SOURCE_TOKENS,
 	): Promise<string> {
-		const lines = older.map((message) => {
-			const notes = attachmentNotes(message.attachments);
-			const suffix = notes?.length ? ` [attachments: ${notes.join('; ')}]` : '';
-			return `${message.role}: ${clip(message.content, 2_000)}${suffix}`;
-		});
+		const lines = formatMessagesForSummary(older, attachmentNotes, 2_000);
 		// Counts are tokens, not characters: the same 120k characters are ~40k tokens in English and
 		// more than 100k in CJK, and the summary request must itself fit the model's window.
 		const costs = lines.map((line) => countRaw(line));
@@ -2172,15 +2273,7 @@ export class Agent extends Service {
 	}
 
 	private summaryInstruct(instructions?: string): string {
-		return [
-			'You summarize agent conversations for a coding assistant. Write the summary the next request will be answered from.',
-			'Preserve decisions, file paths, open tasks, user preferences and unresolved issues.',
-			'Do not drop facts from early in the conversation: a detail mentioned only once is exactly the kind this summary has to keep.',
-			'The last request in the conversation is being answered separately, so do not answer it here.',
-			instructions ? `Extra instructions: ${instructions}` : '',
-		]
-			.filter(Boolean)
-			.join('\n');
+		return buildSummaryInstructions(instructions);
 	}
 
 	stop(sessionId: string): boolean {
@@ -2236,7 +2329,7 @@ export class Agent extends Service {
 
 	/** Queues extra context for the next turn of a session (used by background subagents). */
 	pushContext(sessionId: string, text: string): void {
-		this.pending.set(sessionId, [...(this.pending.get(sessionId) ?? []), text]);
+		this.pending.set(sessionId, [...(this.pending.get(sessionId) ?? []), { text }]);
 	}
 
 	/** The layout and both wire sections one prompt build produces, shared by the turn and its preview. */
@@ -2389,6 +2482,15 @@ export class Agent extends Service {
 				}
 			}
 			this.finish(session, state);
+			if (state.trigger !== 'quiet' && state.trigger !== 'impersonate') {
+				const turnMessages = state.transcript.slice(state.prior.length);
+				const producedOutput = turnMessages.some(
+					(message) => message.role === 'assistant' && (message.content.trim().length > 0 || Boolean(message.toolCalls?.length)),
+				);
+				if (!producedOutput) {
+					turn.endDetail = { ...turn.endDetail, emptyResponse: true };
+				}
+			}
 			return { sessionId: session.id, text: lastAssistant(state.transcript)?.content ?? '', ...(state.denied ? { denied: true } : {}) };
 		} catch (error) {
 			if (signal.aborted) {
@@ -3111,7 +3213,7 @@ export class Agent extends Service {
 				this.pending.delete(state.sessionId);
 				nextMessages.push({
 					role: 'user',
-					content: pendingSteering.join('\n\n'),
+					content: pendingSteering.map((entry) => entry.text).join('\n\n'),
 					synthetic: true,
 					origin: 'runtime',
 					at: Date.now(),
@@ -3948,6 +4050,7 @@ export class Agent extends Service {
 			sandbox: SANDBOX_LABELS[policy.sandboxMode],
 			capabilities: [...capabilitiesOf(policy)],
 			budget: budgetLimits,
+			today: new Date().toISOString().slice(0, 10),
 		});
 		// Resume is a continuation, not a retry: reuse the child session, its transcript and its
 		// workspace writes, and start the graph at the normal entry (the next model turn).
@@ -4180,7 +4283,12 @@ export class Agent extends Service {
 	 * the turn's own attached context, which only exists while a turn is being built; `trigger` decides
 	 * whether this generation may carry tools at all.
 	 */
-	async promptBlocks(session: Session, contexts: string[] = [], trigger?: GenerationTrigger): Promise<PromptBlock[]> {
+	async promptBlocks(
+		session: Session,
+		contexts: string[] = [],
+		trigger?: GenerationTrigger,
+		excludeAt?: number,
+	): Promise<PromptBlock[]> {
 		await this.ctx.get('mcp')?.ensure();
 		const config = this.ctx.settings.get();
 		const host = this.ctx.host;
@@ -4218,25 +4326,34 @@ export class Agent extends Service {
 
 		// The identity prefix is static; policy and date travel in the turn's runtime snapshot.
 		push(COMONAD_BLOCK.identity, '', '\n', 'system', true);
-		const toolBody: string[] = [];
-		toolBody.push('The tool declarations are not permissions: the current Work mode decides which tools may run.');
-		if (has('edit_ranges') || has('write_file')) {
-			toolBody.push('Prefer edit_ranges for precise changes and write_file for new files or full rewrites.');
-		}
-		if (!session.policy.workingDirectory) {
-			toolBody.push('This session has no working directory: file, shell and task tools are unavailable.');
-		}
 		const toolsPrefix = prefixOf(COMONAD_BLOCK.tools);
-		// The user edits the "tools are available" guidance; a turn with no tools uses the built-in
-		// no-tools sentence instead, so the prompt can never tell the model to call what is not there.
-		const toolsText = offered.length
-			? composeBlockText(toolsPrefix, toolBody.join('\n'))
-			: composeBlockText(NO_TOOLS_PREFIX, toolBody.join('\n'));
-		if (toolsText.trim()) {
-			blocks.push({ id: COMONAD_BLOCK.tools, name: blockName(COMONAD_BLOCK.tools), prefix: toolsPrefix, body: toolBody.join('\n').trim(), text: toolsText });
+		if (offered.length) {
+			const toolBody: string[] = [];
+			if (has('edit_ranges') && has('write_file')) {
+				toolBody.push('Prefer edit_ranges for precise changes and write_file for new files or full rewrites.');
+			} else if (has('edit_ranges')) {
+				toolBody.push('Prefer edit_ranges for precise changes.');
+			} else if (has('edit_text') && has('write_file')) {
+				toolBody.push('Prefer edit_text for precise changes and write_file for new files or full rewrites.');
+			} else if (has('edit_text')) {
+				toolBody.push('Prefer edit_text for precise changes.');
+			} else if (has('write_file')) {
+				toolBody.push('Use write_file for new files or full rewrites.');
+			}
+			if (!session.policy.workingDirectory) {
+				toolBody.push('This session has no working directory: file, shell and task tools are unavailable.');
+			}
+			const toolsText = composeBlockText(toolsPrefix, toolBody.join('\n'));
+			if (toolsText.trim()) {
+				blocks.push({ id: COMONAD_BLOCK.tools, name: blockName(COMONAD_BLOCK.tools), prefix: toolsPrefix, body: toolBody.join('\n').trim(), text: toolsText });
+			}
+			// The mode policy is fixed text: the current mode is supplied in the runtime state below.
+			push(COMONAD_BLOCK.modes, MODE_POLICY_BODY);
+		} else {
+			// A turn with no tools uses the built-in no-tools sentence alone, so the prompt can never
+			// mention tool permissions or tools that are not declared.
+			blocks.push({ id: COMONAD_BLOCK.tools, name: blockName(COMONAD_BLOCK.tools), prefix: toolsPrefix, body: '', text: NO_TOOLS_PREFIX });
 		}
-		// The mode policy is fixed text: the current mode is supplied in the runtime state below.
-		push(COMONAD_BLOCK.modes, MODE_POLICY_BODY);
 		if (config.instructions) {
 			const layers = await loadInstructions(session.policy.workingDirectory, host.home(), host.trusted());
 			session.instructions = layers.map((layer) => layer.source);
@@ -4256,35 +4373,74 @@ export class Agent extends Service {
 		}
 		// The stable prefix ends here. Everything below is turn-scoped and travels as one model-only
 		// runtime message before the user prompt, so a change cannot invalidate the cached history.
+		// Heavy blocks (persistent instructions, time budget, Plan guidance, goal objective, unchanged
+		// todos and task board) are injected only when first enabled, changed, or dropped by compaction.
+		const previousRuntime = sessionVisibleRuntimeTexts(session, excludeAt);
+		const fullGuidance = modeRuntimeGuidance(session.policy, rules, trigger);
+		const compactPlan =
+			trigger !== 'quiet' &&
+			trigger !== 'impersonate' &&
+			session.policy.workMode === 'plan' &&
+			shouldCompactPlanGuidance(previousRuntime, fullGuidance);
+		const guidance = compactPlan
+			? modeRuntimeGuidance(session.policy, rules, trigger, { compactPlan: true })
+			: fullGuidance;
 		const runtime: string[] = [
 			`Mode: ${MODE_LABELS[session.policy.workMode] ?? session.policy.workMode} (capabilities: ${[...capabilitiesOf(session.policy)].join(', ') || 'none'}); approval: ${session.policy.approval}; dangerous commands: ${session.policy.dangerousCommands}; approval response: ${session.policy.approvalResponse}; network: ${session.policy.network ? 'on' : 'off'}; sandbox: ${SANDBOX_LABELS[session.policy.sandboxMode]}${session.policy.sandboxMode === 'no-sandbox' ? '; writable shells run unconfined when network is on' : ''}.`,
-			modeRuntimeGuidance(session.policy, rules, trigger),
+			guidance,
 			`Today: ${new Date().toISOString().slice(0, 10)}.`,
 		];
 		if (todos.length) {
-			runtime.push(
-				`${formatTodos(todos)}\n\nThis list belongs to the current task. If this request starts a new task, replace the list with only the new task's items instead of appending old completed items.\n\nBefore you finish, call todo_write: every item must end completed or pending.`,
-			);
+			const formattedTodos = formatTodos(todos);
+			const canWriteTodos =
+				has('todo_write') &&
+				session.policy.workMode !== 'chat' &&
+				trigger !== 'quiet' &&
+				trigger !== 'impersonate';
+			if (isTodoBlockUnchanged(previousRuntime, formattedTodos)) {
+				runtime.push(TODO_UNCHANGED_MARKER);
+			} else {
+				const todoParts = [
+					formattedTodos,
+					'This list belongs to the current task. If this request starts a new task, replace the list with only the new task\'s items instead of appending old completed items.',
+					...(canWriteTodos ? ['Before you finish, call todo_write: every item must end completed or pending.'] : []),
+				];
+				runtime.push(todoParts.join('\n\n'));
+			}
 		}
 		if (has('delegate') && !session.parentId && !session.subagent) {
 			const state = this.ctx.orchestrator.state(session);
 			if (state) {
-				runtime.push(state);
+				runtime.push(isOrchestratorStateUnchanged(previousRuntime, state) ? TASK_GRAPH_UNCHANGED_MARKER : state);
 			}
 		}
-		if (!session.parentId && !session.subagent) {
+		if (!session.parentId && !session.subagent && trigger !== 'quiet' && trigger !== 'impersonate') {
 			const effectiveEffort = this.ctx.settings.get(session).reasoningEffort;
 			if (isPersistentEffort(effectiveEffort)) {
 				if (!session.persistentStartedAt) {
 					session.persistentStartedAt = Date.now();
 				}
 				const budget = formatPersistentBudgetContext(session.persistentStartedAt);
-				runtime.push(`<persistent_mode>\n${PERSISTENT_MODE_INSTRUCTIONS}\n</persistent_mode>`);
-				runtime.push(budget.text);
+				if (shouldInjectPersistentMode(previousRuntime)) {
+					runtime.push(`<persistent_mode>\n${PERSISTENT_MODE_INSTRUCTIONS}\n</persistent_mode>`);
+				}
+				if (shouldInjectPersistentBudget(previousRuntime, budget.text)) {
+					runtime.push(budget.text);
+				}
+			} else if (wasPersistentModeActive(previousRuntime)) {
+				runtime.push(PERSISTENT_OFF_MARKER);
 			}
 			const goalContext = this.ctx.get('goals')?.runtimeContext(session);
-			if (goalContext) {
-				runtime.push(goalContext);
+			if (goalContext && session.goal && session.goal.status !== 'complete') {
+				if (hasVisibleGoalObjective(previousRuntime, session.goal)) {
+					const parts = [buildCompactGoalContext(session.goal)];
+					if (session.goal.status === 'budget_limited') {
+						parts.push(buildGoalBudgetLimitNotice(session.goal));
+					}
+					runtime.push(parts.join('\n\n'));
+				} else {
+					runtime.push(goalContext);
+				}
 			}
 		}
 		if (contexts.length) {

@@ -51,6 +51,14 @@ function skillBlock(skill: Skill): string {
 	return `<skill name="${skill.id}" path="${skill.path}">\n${skill.body || EMPTY_BODY}\n</skill>`;
 }
 
+/** Structural check for an already-expanded prompt, resilient to future edits of SKILL_FOOTER prose. */
+function isExpandedPrompt(text: string): boolean {
+	if (text.includes(SKILL_FOOTER)) {
+		return true;
+	}
+	return /<skill name="[^"]+" path="[^"]+">[\s\S]*?<\/skill>/.test(text) && text.includes('\n\n## Task\n\n');
+}
+
 function injectedMarker(id: string): string {
 	// The opening prefix with the closing quote: it matches the block this module writes (whose tag
 	// carries `path` too) and the bare marker form alike, and a longer id cannot collide.
@@ -138,7 +146,7 @@ export function expandSkillMentions(
 	const blocks = loads.map(({ skill }) => skillBlock(skill));
 	// Already the expanded shape (an edit resend): the new blocks join the front and nothing wraps
 	// twice. Either way the user's text stays the exact suffix, so the span shift holds.
-	if (text.includes(SKILL_FOOTER)) {
+	if (isExpandedPrompt(text)) {
 		return { text: `${blocks.join('\n\n')}\n\n${text}`, loads, notices };
 	}
 	return { text: [...blocks, SKILL_FOOTER, '## Task', text].join('\n\n'), loads, notices };

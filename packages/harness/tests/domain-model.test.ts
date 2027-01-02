@@ -342,7 +342,7 @@ suite('Comonad domain', () => {
 			assert.strictEqual(new Set(blocks.map((block) => block.name)).size, blocks.length, 'no block is named twice');
 			// The identity block is the part a refactor must never disturb: its lines are the agent’s contract.
 			const identity = blocks[0].text.split('\n');
-			assert.strictEqual(identity[0], 'You are Comonad, an agentic coding assistant running inside VS Code.');
+			assert.strictEqual(identity[0], 'You are Comonad, an agentic coding assistant.');
 			assert.strictEqual(identity[1], 'Never ask the user for permission in your reply; the host asks whenever a tool needs approval.');
 			assert.ok(!identity.some((line) => line.startsWith('Mode:')), 'policy lives in the runtime block');
 			const runtime = blocks.find((block) => block.id === COMONAD_BLOCK.runtime);
@@ -354,7 +354,9 @@ suite('Comonad domain', () => {
 			// The tool guidance lives in its own block now, so a preset can place it like any other prompt.
 			assert.match(blocks[1].text, /The request declares this session's tools/);
 			assert.match(blocks[1].text, /never write a tool call into your reply as text/);
-			assert.match(blocks[1].text, /The tool declarations are not permissions/);
+			const modes = blocks.find((block) => block.id === COMONAD_BLOCK.modes);
+			assert.ok(modes, 'the modes block carries the single permission-boundary statement');
+			assert.match(modes.text, /A declared tool is not permission to run it/);
 			// The joiner is the only thing that turns blocks into wire text, and it is one blank line.
 			assert.strictEqual(promptText(blocks), blocks.map((block) => block.text).join('\n\n'));
 			assert.ok(!promptText(blocks).includes('\n\n\n'), 'blocks are separated by exactly one blank line');

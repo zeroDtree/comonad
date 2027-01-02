@@ -3848,6 +3848,12 @@ footer {
 	line-height: 1.35;
 }
 
+#goal-menu .pill-flyout-note {
+	white-space: pre-line;
+	word-break: break-word;
+	border-top: none;
+}
+
 .pill-flyout-empty {
 	padding: 8px;
 	font-size: 12px;

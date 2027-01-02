@@ -48,6 +48,106 @@ export function modelSummaryMessage(summary: string): Message {
 	return { role: 'system', content: `Conversation summary (compacted):\n\n${summary}`, summarized: true };
 }
 
+/** Clamps long text while preserving both head and tail (errors and exit codes often sit at the end). */
+export function clipHeadTail(text: string, limit: number): string {
+	if (text.length <= limit) {
+		return text;
+	}
+	const marker = `\n[...${text.length - limit} chars omitted...]\n`;
+	const room = Math.max(0, limit - marker.length);
+	const head = Math.ceil(room * 0.52);
+	const tail = Math.max(0, room - head);
+	return `${text.slice(0, head)}${marker}${tail > 0 ? text.slice(text.length - tail) : ''}`;
+}
+
+const SUMMARY_ARG_KEYS = ['path', 'command', 'pattern', 'query', 'glob', 'name', 'task', 'url', 'status', 'action'] as const;
+
+function summarizeToolArgs(rawArgs: string): string {
+	try {
+		const parsed = JSON.parse(rawArgs) as Record<string, unknown>;
+		if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+			const pairs: string[] = [];
+			for (const key of SUMMARY_ARG_KEYS) {
+				const value = parsed[key];
+				if (value === undefined || value === null || value === '') {
+					continue;
+				}
+				const text = typeof value === 'string' ? value : JSON.stringify(value);
+				pairs.push(`${key}=${JSON.stringify(text.length > 80 ? `${text.slice(0, 77)}...` : text)}`);
+			}
+			if (pairs.length) {
+				return pairs.join(', ');
+			}
+		}
+	} catch {
+		// Fall through to raw clipped preview.
+	}
+	const flat = rawArgs.replace(/\s+/g, ' ').trim();
+	return flat.length > 120 ? `${flat.slice(0, 117)}...` : flat;
+}
+
+/**
+ * Projects transcript messages into compact, attributed lines for the compaction summarizer:
+ * assistant tool calls stay visible with their key arguments, tool results keep their tool name
+ * and preserve both head and tail so exit codes and trailing error summaries survive compaction.
+ */
+export function formatMessagesForSummary(
+	messages: readonly Message[],
+	attachmentNoteFn: (attachments: Message['attachments']) => string[] | undefined = () => undefined,
+	limit = 2_000,
+): string[] {
+	const callLabels = new Map<string, string>();
+	for (const message of messages) {
+		if (message.role !== 'assistant' || !message.toolCalls?.length) {
+			continue;
+		}
+		for (const call of message.toolCalls) {
+			const argHint = summarizeToolArgs(call.arguments);
+			callLabels.set(call.id, argHint ? `${call.name}(${argHint})` : call.name);
+		}
+	}
+	return messages.map((message) => {
+		const notes = attachmentNoteFn(message.attachments);
+		const suffix = notes?.length ? ` [attachments: ${notes.join('; ')}]` : '';
+		if (message.role === 'assistant') {
+			const text = message.content.length > limit ? `${message.content.slice(0, limit)}…` : message.content;
+			const calls = message.toolCalls?.length
+				? `[tool calls: ${message.toolCalls.map((call) => callLabels.get(call.id) ?? call.name).join('; ')}]`
+				: '';
+			const body = [text, calls].filter(Boolean).join('\n');
+			return `assistant: ${body}${suffix}`;
+		}
+		if (message.role === 'tool') {
+			const label = message.toolCallId ? callLabels.get(message.toolCallId) : undefined;
+			const head = label ? `tool (${label})` : 'tool';
+			return `${head}: ${clipHeadTail(message.content, limit)}${suffix}`;
+		}
+		const text = message.content.length > limit ? `${message.content.slice(0, limit)}…` : message.content;
+		return `${message.role}: ${text}${suffix}`;
+	});
+}
+
+/** Structured system prompt for compaction summaries. */
+export function buildSummaryInstructions(instructions?: string): string {
+	return [
+		'You summarize agent conversations for a coding assistant into a compact handoff note the next request will continue from.',
+		'Write concisely in Markdown using these sections (omit a section only if completely empty):',
+		'## Goal & Scope\nThe user\'s objective, explicit constraints, and preferences.',
+		'## Decisions & Facts\nKey technical decisions, findings, and one-off details from early turns that must not be lost.',
+		'## Modified Files\nExact workspace-relative file paths created, edited, or deleted and what changed in each.',
+		'## Verification\nExact commands run with their observed exit codes/outcomes. Clearly distinguish verified results from unexecuted or failed checks.',
+		'## Open Issues & Next Steps\nUnresolved bugs, blockers, open tasks, and exact identifiers/symbols/line references needed to continue.',
+		'Rules:',
+		'- Preserve exact paths, symbol names, error messages, command strings, and numeric constraints.',
+		'- Separate confirmed evidence from plans, guesses, or assumptions; never claim a check passed without observed tool output.',
+		'- When extending a previous summary, merge new facts and drop superseded status rather than duplicating sections.',
+		'- Do not answer the user\'s latest request here; it is being answered separately.',
+		instructions ? `Extra instructions: ${instructions}` : '',
+	]
+		.filter(Boolean)
+		.join('\n\n');
+}
+
 /**
  * The model history for one request: the derived summary first, then the tail after `covers`,
  * filtered by the Context form. The summary is added after filtering so `token` cannot drop it.

@@ -88,7 +88,7 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 		{
 			name: 'read_file',
 			description:
-				'Read a file. A relative path resolves against the workspace; the sandbox mode sets what is readable. Text is returned as UTF-8; PNG, JPEG, GIF and WebP images are attached to the model as image content; PDFs are read as page-marked text (install the PDF plugin), optionally with a page range. Optionally start at a line and limit the number of lines for text files.',
+				'Read a file. A relative path resolves against the workspace; the sandbox mode sets what is readable. Text is returned as UTF-8 (capped at 30,000 characters when read whole); PNG, JPEG, GIF and WebP images are attached to the model as image content; PDFs are read as page-marked text (install the PDF plugin), optionally with a page range. Optionally start at a line and limit the number of lines for text files.',
 			capability: 'ro',
 			needsNetwork: false,
 			needsWorkspace: true,
@@ -96,7 +96,7 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 				{
 					path: { type: 'string' },
 					startLine: { type: 'number', description: '1-based first line. Text files only.' },
-					lines: { type: 'number', description: 'How many lines to read. Text files only.' },
+					lines: { type: 'number', description: 'How many lines to read (defaults to 200). Text files only.' },
 					pages: { type: 'string', description: 'PDF page range, e.g. "1-5". PDFs only.' },
 				},
 				['path'],
@@ -154,13 +154,13 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 		{
 			name: 'grep_files',
 			description:
-				'Search files with a regular expression. A relative path resolves against the workspace. Skips gitignored, binary and oversized files. Returns path:line:text matches.',
+				'Search files with a case-insensitive JavaScript regular expression. A relative path resolves against the workspace. Skips gitignored, binary and oversized files. Returns path:line:text matches.',
 			capability: 'ro',
 			needsNetwork: false,
 			needsWorkspace: true,
 			parameters: objectSchema(
 				{
-					pattern: { type: 'string' },
+					pattern: { type: 'string', description: 'Case-insensitive JavaScript regular expression.' },
 					path: { type: 'string', description: 'Directory or file to search. Defaults to the workspace root.' },
 					max: { type: 'number', description: 'Maximum matches to return. Defaults to the grepMaxHits setting.' },
 				},
@@ -273,7 +273,8 @@ function specs(settings: { grepMaxHits: number }): ToolSpec[] {
 		},
 		{
 			name: 'edit_text',
-			description: 'Replace the first occurrence of exact text in a file. A relative path resolves against the workspace. Use read_file first to copy the text precisely.',
+			description:
+				'Replace the first occurrence of exact text in a file. If old appears more than once, only the first match is replaced — include enough surrounding context to make it unique. A relative path resolves against the workspace. Use read_file first to copy the text precisely.',
 			capability: 'rw',
 			trackedWrite: true,
 			needsNetwork: false,

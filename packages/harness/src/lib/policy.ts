@@ -302,7 +302,20 @@ export function ruleMatches(rule: PolicyRule, call: ToolCall, tool: ToolSpec | u
 	}
 	if (pattern.endsWith(':*')) {
 		const prefix = pattern.slice(0, -2);
-		return target === prefix || target.startsWith(`${prefix}:`) || target.startsWith(`${prefix} `);
+		if (target === prefix) {
+			return true;
+		}
+		if (target.startsWith(`${prefix}:`)) {
+			return true;
+		}
+		if (target.startsWith(`${prefix} `)) {
+			// Prevent a prefix allow rule like `git status:*` from matching chained/injected shell commands.
+			if (/[;&|`\n\r>]|\$\(/.test(target)) {
+				return false;
+			}
+			return true;
+		}
+		return false;
 	}
 	if (!pattern.includes('*') && !pattern.includes('?')) {
 		return target === pattern || target.startsWith(`${pattern} `) || target.startsWith(`${pattern}/`);
@@ -618,6 +631,11 @@ export function gateCall(
 			return decide('confirm', 'approval', 'approval', 'ask', 'manual', 'manual approval');
 		case 'whitelist_accept':
 			if (whitelistedByDefault(tool.capability)) {
+				if (dangerWhy) {
+					return policy.dangerousCommands === 'allow'
+						? dangerRun('whitelist:dangerous-allowed')
+						: dangerAsk('whitelist:dangerous');
+				}
 				return decide('allow', 'approval', 'approval', 'allow', `whitelist:${tool.capability}`, `whitelist runs ${tool.capability} calls`);
 			}
 			return decide('confirm', 'approval', 'approval', 'ask', 'whitelist:other', `whitelist policy asks for ${call.name}`);

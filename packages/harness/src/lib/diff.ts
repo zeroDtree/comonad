@@ -13,8 +13,28 @@ export function parseDiffs(text: string): Map<string, { additions: number; delet
 	let hunk: JournalHunk | null = null;
 	for (const line of text.split('\n')) {
 		if (line.startsWith('diff --git ')) {
-			const at = line.lastIndexOf(' b/');
-			const path = unquote(at === -1 ? '' : line.slice(at + 1).slice(2));
+			// Match `diff --git a/<p> b/<p>` safely even when filenames contain ` b/`.
+			const rest = line.slice('diff --git '.length);
+			const quoted = /^"a\/((?:[^"\\]|\\.)*)" "b\/((?:[^"\\]|\\.)*)"$/.exec(rest);
+			let path = '';
+			if (quoted) {
+				path = unquote(`"${quoted[2]}"`);
+			} else {
+				// For unquoted headers, `a/<p> b/<p>` matches at the midpoint when `<p>` is unchanged.
+				let resolved = '';
+				if (rest.startsWith('a/')) {
+					const inner = rest.slice(2);
+					const half = Math.floor(inner.length / 2);
+					if (inner.length % 2 === 1 && inner.slice(half - 1, half + 2) === ' b/' && inner.slice(0, half - 1) === inner.slice(half + 2)) {
+						resolved = inner.slice(half + 2);
+					}
+				}
+				if (!resolved) {
+					const mid = rest.indexOf(' b/');
+					resolved = mid === -1 ? '' : rest.slice(mid + 3);
+				}
+				path = unquote(resolved);
+			}
 			current = { additions: 0, deletions: 0, hunks: [] };
 			hunk = null;
 			out.set(path, current);

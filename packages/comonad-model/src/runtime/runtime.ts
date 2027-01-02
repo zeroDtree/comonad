@@ -251,7 +251,9 @@ export class ModelRuntime {
 			signal.throwIfAborted();
 		} catch (error) {
 			if (request.ctx.signal.aborted) {
-				throw request.ctx.signal.reason ?? new ModelError('aborted', 'the request was stopped');
+				throw request.ctx.signal.reason instanceof ModelError
+					? request.ctx.signal.reason
+					: new ModelError('aborted', 'the request was stopped', { cause: request.ctx.signal.reason });
 			}
 			if (timeout?.aborted) {
 				throw new ModelError('timeout', `the model call exceeded ${request.timeoutMs}ms`, { phase: 'progress' });

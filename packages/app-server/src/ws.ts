@@ -113,7 +113,11 @@ class Connection implements WebSocketChannel {
 		this.socket.on('error', () => this.finish());
 		this.socket.on('close', () => this.finish());
 		if (head.length) {
-			this.receive(head);
+			queueMicrotask(() => {
+				if (!this.isClosed && !this.socket.destroyed) {
+					this.receive(head);
+				}
+			});
 		}
 	}
 
@@ -242,9 +246,17 @@ class Connection implements WebSocketChannel {
 				this.close(code, '');
 				return;
 			}
-			case OP_PING:
-				this.socket.write(frameOf(OP_PONG, payload));
+			case OP_PING: {
+				if (this.isClosed || this.socket.destroyed) {
+					return;
+				}
+				const pong = frameOf(OP_PONG, payload);
+				if (this.socket.writableLength + pong.length > this.maxBufferedBytes) {
+					return;
+				}
+				this.socket.write(pong);
 				return;
+			}
 			case OP_PONG:
 				return;
 			case OP_TEXT:

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import type { Harness } from '@comonad/harness';
 import {
@@ -273,8 +273,8 @@ export class WebFileReviewHost {
 		const absPath = resolveInside(buf.scope.workspace, path);
 		switch (message.type) {
 			case 'ready': {
-				const rawBytes = existsSync(absPath) ? readFileSync(absPath) : Buffer.alloc(0);
-				if (rawBytes.length > MAX_TEXT) {
+				const size = existsSync(absPath) ? statSync(absPath).size : 0;
+				if (size > MAX_TEXT) {
 					this.postToClient(path, clientId, {
 						type: 'state',
 						state: fileReviewIdle(path, 'too-large', 'File is too large for inline review — use Open in Editor.'),

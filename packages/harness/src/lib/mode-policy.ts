@@ -76,6 +76,22 @@ function planRuntimeGuidance(rules: PlanRules): string {
 	].filter(Boolean).join('\n\n');
 }
 
+/** Stable key identifying the Plan-mode guidance rules currently in effect. */
+export function planGuidanceKey(rules: PlanRules): string {
+	return [
+		rules.deliverable,
+		rules.canCreatePlan ? '1' : '0',
+		rules.canEditPlan ? '1' : '0',
+		rules.canReadPlans ? '1' : '0',
+		rules.canDelegateWrites ? '1' : '0',
+		rules.canCommandCriteria ? '1' : '0',
+	].join(':');
+}
+
+/** Compact one-line reminder sent on subsequent Plan turns when the full guidance is already visible. */
+export const PLAN_RUNTIME_REMINDER =
+	'This is Plan mode (read-only): follow the plan delivery and delegation rules established above; stop after recording the plan.';
+
 /**
  * The per-turn half of the Work mode prompt. It is safe to change every turn: the runtime block
  * travels as a model-only message after the cached system prefix and history.
@@ -84,6 +100,7 @@ export function modeRuntimeGuidance(
 	policy: SessionPolicy,
 	rules: PlanRules,
 	trigger?: GenerationTrigger,
+	options: { compactPlan?: boolean } = {},
 ): string {
 	const lines: string[] = [];
 	if (trigger === 'impersonate') {
@@ -96,7 +113,7 @@ export function modeRuntimeGuidance(
 				lines.push('This is Chat mode: tools are declared only to keep the request prefix stable; no tool may be called.');
 				break;
 			case 'plan':
-				lines.push(planRuntimeGuidance(rules));
+				lines.push(options.compactPlan ? PLAN_RUNTIME_REMINDER : planRuntimeGuidance(rules));
 				break;
 			case 'ro':
 				lines.push('This session is read-only: delegate only read-only tasks; tell the user to switch to Edit or Execute for writes.');
@@ -120,7 +137,7 @@ export function modeRuntimeGuidance(
 				lines.push(limits);
 			}
 			if (!rules.canWrite && rules.capabilities.has('rw') && sandboxAllowsWrites(policy.sandboxMode)) {
-				lines.push('The tracked write tools are switched off in Tools; enable write_file, edit_text or edit_ranges to run write tasks.');
+				lines.push('The tracked write tools are switched off in Tools; enable a tracked write tool to run write tasks.');
 			}
 		}
 	}

@@ -79,10 +79,17 @@ export function resolveInside(root: string, input: string): string {
 	throw new PathEscapeError(`path escapes the workspace: ${input}`);
 }
 
+const CASE_INSENSITIVE_FS = process.platform === 'darwin' || process.platform === 'win32';
+
+function normCase(value: string): string {
+	return CASE_INSENSITIVE_FS ? value.toLowerCase() : value;
+}
+
 export function isDeniedRead(workspace: string, target: string, patterns: readonly string[]): boolean {
 	const rel = relative(resolve(workspace), resolve(target)).replaceAll('\\', '/');
+	const relCmp = normCase(rel);
 	const inside = rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
-	const name = target.replaceAll('\\', '/').split('/').pop() ?? '';
+	const nameCmp = normCase(target.replaceAll('\\', '/').split('/').pop() ?? '');
 	return patterns.some((pattern) => {
 		// An absolute pattern names a place on disk, not a path inside the workspace: it must apply
 		// even when the target itself is outside (the resolver reads outside when the mode allows it).
@@ -103,13 +110,13 @@ export function isDeniedRead(workspace: string, target: string, patterns: readon
 			return false;
 		}
 		if (pattern === '.env') {
-			return rel === '.env';
+			return relCmp === '.env';
 		}
 		if (pattern === '**/.env') {
-			return name === '.env';
+			return nameCmp === '.env';
 		}
-		const denied = pattern.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
-		return !!denied && (rel === denied || rel.startsWith(`${denied}/`) || (!denied.includes('/') && rel.split('/').includes(denied)));
+		const denied = normCase(pattern.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, ''));
+		return !!denied && (relCmp === denied || relCmp.startsWith(`${denied}/`) || (!denied.includes('/') && relCmp.split('/').includes(denied)));
 	});
 }
 
@@ -611,7 +618,7 @@ function effectivePath(): string {
 
 /** `.git` is never writable by agent tools, even inside the workspace. */
 export function isProtectedPath(workspace: string, target: string): boolean {
-	const rel = relative(resolve(workspace), resolve(target)).replaceAll('\\', '/');
+	const rel = normCase(relative(resolve(workspace), resolve(target)).replaceAll('\\', '/'));
 	return rel === '.git' || rel.startsWith('.git/');
 }
 

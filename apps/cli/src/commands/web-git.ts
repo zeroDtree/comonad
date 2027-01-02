@@ -253,15 +253,31 @@ export class WebGitService {
 		};
 	}
 
-	private resolveRepo(repoRoot?: string): string {
-		if (repoRoot) {
-			return resolve(repoRoot);
+	private async resolveRepo(repoRoot?: string): Promise<string> {
+		const workspace = resolve(this.workspace);
+		if (!repoRoot) {
+			return workspace;
 		}
-		return resolve(this.workspace);
+		const candidate = resolve(repoRoot);
+		const repos = await discoverRepos(workspace);
+		const { realpathSync } = await import('node:fs');
+		const canonical = (p: string): string => {
+			try {
+				return realpathSync(p);
+			} catch {
+				return resolve(p);
+			}
+		};
+		const wanted = canonical(candidate);
+		const matched = repos.find((repo) => canonical(repo.root) === wanted);
+		if (!matched) {
+			throw new Error(`Repository escapes workspace: ${repoRoot}`);
+		}
+		return canonical(matched.root);
 	}
 
 	async diff(relPath: string, group: GitGroup, repoRoot?: string): Promise<{ path: string; group: GitGroup; diff: string; leftLabel: string; rightLabel: string }> {
-		const root = this.resolveRepo(repoRoot);
+		const root = await this.resolveRepo(repoRoot);
 		resolveInside(root, relPath);
 		if (group === 'staged') {
 			const { stdout } = await runGit(root, ['diff', '--cached', '--', relPath]);
@@ -292,21 +308,21 @@ export class WebGitService {
 	}
 
 	async stage(relPath: string, repoRoot?: string): Promise<GitStatusPayload> {
-		const root = this.resolveRepo(repoRoot);
+		const root = await this.resolveRepo(repoRoot);
 		resolveInside(root, relPath);
 		await runGit(root, ['add', '--', relPath]);
 		return this.status();
 	}
 
 	async unstage(relPath: string, repoRoot?: string): Promise<GitStatusPayload> {
-		const root = this.resolveRepo(repoRoot);
+		const root = await this.resolveRepo(repoRoot);
 		resolveInside(root, relPath);
 		await runGit(root, ['restore', '--staged', '--', relPath]);
 		return this.status();
 	}
 
 	async discard(relPath: string, untracked: boolean, repoRoot?: string): Promise<GitStatusPayload> {
-		const root = this.resolveRepo(repoRoot);
+		const root = await this.resolveRepo(repoRoot);
 		resolveInside(root, relPath);
 		if (untracked) {
 			await runGit(root, ['clean', '-fd', '--', relPath]);
@@ -317,7 +333,7 @@ export class WebGitService {
 	}
 
 	async stageAll(repoRoot?: string): Promise<GitStatusPayload> {
-		const repos = repoRoot ? [this.resolveRepo(repoRoot)] : await discoverRepos(this.workspace);
+		const repos = repoRoot ? [await this.resolveRepo(repoRoot)] : await discoverRepos(this.workspace);
 		for (const root of repos) {
 			await runGit(root, ['add', '-A']);
 		}
@@ -325,7 +341,7 @@ export class WebGitService {
 	}
 
 	async unstageAll(repoRoot?: string): Promise<GitStatusPayload> {
-		const repos = repoRoot ? [this.resolveRepo(repoRoot)] : await discoverRepos(this.workspace);
+		const repos = repoRoot ? [await this.resolveRepo(repoRoot)] : await discoverRepos(this.workspace);
 		for (const root of repos) {
 			await runGit(root, ['restore', '--staged', '.']).catch(async () => {
 				await runGit(root, ['reset', 'HEAD']);

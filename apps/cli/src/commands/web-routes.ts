@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
@@ -462,27 +462,27 @@ export function registerDesktopGuestRoutes(rpc: RpcRouter, deps: GuestServerDeps
 		return git.diff(path, group, repoRoot);
 	});
 
-	rpc.register('git2', 'stage', {}, async (args) => {
+	rpc.register('git2', 'stage', { interactions: 'answer' }, async (args) => {
 		const path = requiredString(args, 'path', 2048);
 		const repoRoot = optionalString(args, 'repoRoot', 2048);
 		return git.stage(path, repoRoot);
 	});
 
-	rpc.register('git2', 'unstage', {}, async (args) => {
+	rpc.register('git2', 'unstage', { interactions: 'answer' }, async (args) => {
 		const path = requiredString(args, 'path', 2048);
 		const repoRoot = optionalString(args, 'repoRoot', 2048);
 		return git.unstage(path, repoRoot);
 	});
 
-	rpc.register('git2', 'stageAll', {}, async (args) => {
+	rpc.register('git2', 'stageAll', { interactions: 'answer' }, async (args) => {
 		return git.stageAll(optionalString(args, 'repoRoot', 2048));
 	});
 
-	rpc.register('git2', 'unstageAll', {}, async (args) => {
+	rpc.register('git2', 'unstageAll', { interactions: 'answer' }, async (args) => {
 		return git.unstageAll(optionalString(args, 'repoRoot', 2048));
 	});
 
-	rpc.register('git2', 'discard', {}, async (args) => {
+	rpc.register('git2', 'discard', { interactions: 'answer' }, async (args) => {
 		const path = requiredString(args, 'path', 2048);
 		const untracked = optionalBoolean(args, 'untracked') ?? false;
 		const repoRoot = optionalString(args, 'repoRoot', 2048);
@@ -564,14 +564,51 @@ export function registerDesktopGuestRoutes(rpc: RpcRouter, deps: GuestServerDeps
 			}));
 	});
 
-	rpc.register('workspace', 'writeFile', {}, (args) => {
+	const registeredSkillPath = (rawPath: string): string | undefined => {
+		if (!existsSync(rawPath)) {
+			return undefined;
+		}
+		let canonical: string;
+		try {
+			canonical = realpathSync(rawPath);
+		} catch {
+			return undefined;
+		}
+		const catalog = ctx.catalog;
+		const known = [
+			...(catalog?.skills ?? []).map((s: any) => s?.path),
+			...(catalog?.skillIssues ?? []).map((s: any) => s?.path),
+		].filter((p): p is string => typeof p === 'string' && p.length > 0);
+		for (const entry of known) {
+			try {
+				if (realpathSync(entry) === canonical) {
+					return canonical;
+				}
+			} catch {
+				// Ignore disappeared skill files.
+			}
+		}
+		return undefined;
+	};
+
+	rpc.register('workspace', 'writeFile', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['path', 'content']);
 		const rawPath = requiredString(args, 'path', 2048);
 		const content = optionalString(args, 'content', 4 * 1024 * 1024) ?? '';
-		const isAbsoluteConfig = rawPath === host.settingsPath('user') || rawPath === host.settingsPath('workspace');
+		const userSettings = host.settingsPath('user');
+		const workspaceSettings = host.settingsPath('workspace');
+		const isUserSettings = rawPath === userSettings;
+		const isWorkspaceSettings = rawPath === workspaceSettings;
+		const isAbsoluteConfig = isUserSettings || isWorkspaceSettings;
+		if (isWorkspaceSettings && !host.trusted()) {
+			throw new RpcError('forbidden', 403, 'Workspace must be trusted to edit workspace settings.');
+		}
+		const skillTarget = !isAbsoluteConfig ? registeredSkillPath(rawPath) : undefined;
 		let full: string;
-		if (isAbsoluteConfig || (rawPath.endsWith('SKILL.md') && existsSync(rawPath))) {
+		if (isAbsoluteConfig) {
 			full = rawPath;
+		} else if (skillTarget) {
+			full = skillTarget;
 		} else {
 			try {
 				full = resolveInside(host.directory, rawPath);
@@ -585,7 +622,7 @@ export function registerDesktopGuestRoutes(rpc: RpcRouter, deps: GuestServerDeps
 			host.reloadSettings();
 			ctx.emit?.('settings/changed');
 		}
-		if (rawPath.endsWith('SKILL.md')) {
+		if (skillTarget || rawPath.endsWith('SKILL.md')) {
 			ctx.catalog?.reload?.();
 		}
 		return { path: rawPath, saved: true };
@@ -593,16 +630,20 @@ export function registerDesktopGuestRoutes(rpc: RpcRouter, deps: GuestServerDeps
 
 	rpc.register('workspace', 'readAbsolute', {}, (args) => {
 		const target = requiredString(args, 'path', 2048);
-		const allowed = target === host.settingsPath('user')
-			|| target === host.settingsPath('workspace')
-			|| target.endsWith('SKILL.md');
-		if (!allowed) {
+		const isUserSettings = target === host.settingsPath('user');
+		const isWorkspaceSettings = target === host.settingsPath('workspace');
+		const skillTarget = registeredSkillPath(target);
+		if (!isUserSettings && !isWorkspaceSettings && !skillTarget) {
 			throw new RpcError('forbidden', 403, 'Path not allowed.');
 		}
-		if (!existsSync(target) || !statSync(target).isFile()) {
+		if (isWorkspaceSettings && !host.trusted()) {
+			throw new RpcError('forbidden', 403, 'Workspace must be trusted to read workspace settings.');
+		}
+		const actual = skillTarget ?? target;
+		if (!existsSync(actual) || !statSync(actual).isFile()) {
 			throw new RpcError('not_found', 404, 'File not found.');
 		}
-		return { path: target, content: readFileSync(target, 'utf8') };
+		return { path: target, content: readFileSync(actual, 'utf8') };
 	});
 
 	rpc.register('decision', 'recent', {}, () => ({

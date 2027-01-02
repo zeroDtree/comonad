@@ -212,8 +212,16 @@ export class Broker extends Service implements BrokerApi {
 			closed = true;
 			kill();
 		});
+		const MAX_BROKER_BUFFER_BYTES = 8 * 1024 * 1024;
 		socket.on('data', (chunk: string) => {
 			buffer += chunk;
+			if (buffer.length > MAX_BROKER_BUFFER_BYTES) {
+				closed = true;
+				send(socket, { type: 'error', code: 'BrokerRequestInvalid', message: 'broker frame buffer exceeded limit' });
+				socket.destroy();
+				kill();
+				return;
+			}
 			for (;;) {
 				const end = buffer.indexOf('\n');
 				if (end < 0) {
@@ -372,12 +380,21 @@ export class Broker extends Service implements BrokerApi {
 		let aborted = false;
 		let settled = false;
 		let timer: NodeJS.Timeout | undefined;
+		let drainTimer: NodeJS.Timeout | undefined;
+		const onClose = (): void => {
+			if (!settled) {
+				aborted = true;
+				killProcessTree(child, 'SIGTERM');
+			}
+		};
 		const finish = (code: number): void => {
 			if (settled) {
 				return;
 			}
 			settled = true;
 			clearTimeout(timer);
+			clearTimeout(drainTimer);
+			socket.removeListener('close', onClose);
 			session.children.delete(child);
 			if (childRecord) {
 				session.tokens.delete(childRecord);
@@ -395,7 +412,13 @@ export class Broker extends Service implements BrokerApi {
 			send(socket, { type: 'error', code: 'BrokerSpawnFailed', message: error.message });
 			finish(1);
 		});
-		child.on('exit', (code) => finish(code ?? 1));
+		// Wait briefly for stdout/stderr pipes to drain before closing out the request.
+		child.on('exit', (code) => {
+			if (!settled && !drainTimer) {
+				drainTimer = setTimeout(() => finish(code ?? 1), 1_000);
+				drainTimer.unref();
+			}
+		});
 		child.on('close', (code) => finish(code ?? 1));
 		if (options.timeoutMs > 0) {
 			timer = setTimeout(() => {
@@ -406,12 +429,6 @@ export class Broker extends Service implements BrokerApi {
 			}, options.timeoutMs);
 			timer.unref();
 		}
-		const onClose = (): void => {
-			if (!settled) {
-				aborted = true;
-				killProcessTree(child, 'SIGTERM');
-			}
-		};
 		socket.once('close', onClose);
 		if (state.closed) {
 			onClose();

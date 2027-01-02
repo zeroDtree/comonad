@@ -25,7 +25,7 @@ interface RightDockProps {
 	onRefreshLogs: () => void;
 	onGuestPost: (kind: GuestKind, clientId: string, path: string | undefined, message: unknown) => void;
 	registerGuest: (kind: GuestKind) => (clientId: string, post: (msg: unknown) => void) => void;
-	onShortcut: (event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) => void;
+	onShortcut: (event: { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) => void;
 }
 
 function ViewerBody({

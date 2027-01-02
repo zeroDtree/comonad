@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -563,13 +563,19 @@ export function createRawFileHandler(host: NodeHost) {
 			return true;
 		}
 		const body = readFileSync(full);
-		const mime = FILE_MIME[extname(full).toLowerCase()] ?? 'application/octet-stream';
-		response.writeHead(200, {
+		const ext = extname(full).toLowerCase();
+		const mime = FILE_MIME[ext] ?? 'application/octet-stream';
+		const headers: Record<string, string | number> = {
 			'Content-Type': mime,
 			'Content-Length': body.length,
 			'Cache-Control': 'no-store',
 			'X-Content-Type-Options': 'nosniff',
-		});
+			'Content-Security-Policy': "sandbox; default-src 'none'",
+		};
+		if (ext === '.svg') {
+			headers['Content-Disposition'] = 'attachment';
+		}
+		response.writeHead(200, headers);
 		response.end(request.method === 'HEAD' ? undefined : body);
 		return true;
 	};
@@ -1172,9 +1178,8 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		return ctx.tasks.list().map((task: any) => ({
 			id: task.id,
 			title: state.mask(String(task.command ?? task.title ?? task.id)),
-			status: task.status,
+			status: task.exitCode === null || task.exitCode === undefined ? 'running' : task.exitCode === 0 ? 'done' : 'error',
 			startedAt: task.startedAt,
-			endedAt: task.endedAt,
 			exitCode: task.exitCode,
 		}));
 	});
@@ -1222,17 +1227,44 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		};
 	});
 
+	const resolveKnownSkillPath = (rawPath: string): string => {
+		if (!existsSync(rawPath)) {
+			throw new RpcError('not_found', 404, 'SKILL.md not found.');
+		}
+		let canonical: string;
+		try {
+			canonical = realpathSync(rawPath);
+		} catch {
+			throw new RpcError('forbidden', 403, 'Path not allowed.');
+		}
+		const known = [
+			...(services.catalog.skills ?? []).map((s: any) => s?.path),
+			...(services.catalog.skillIssues ?? []).map((s: any) => s?.path),
+		].filter((p): p is string => typeof p === 'string' && p.length > 0);
+		for (const entry of known) {
+			try {
+				if (realpathSync(entry) === canonical) {
+					return canonical;
+				}
+			} catch {
+				// Skip missing entries.
+			}
+		}
+		throw new RpcError('forbidden', 403, 'Only registered SKILL.md files can be accessed.');
+	};
+
 	rpc.register('skill', 'read', {}, (args) => {
 		rejectUnknownKeys(args, ['path']);
 		const path = requiredString(args, 'path', 2048);
-		if (!existsSync(path) || !statSync(path).isFile()) {
+		const actual = resolveKnownSkillPath(path);
+		if (!statSync(actual).isFile()) {
 			throw new RpcError('not_found', 404, 'SKILL.md not found.');
 		}
-		return { path, content: readFileSync(path, 'utf8') };
+		return { path, content: readFileSync(actual, 'utf8') };
 	});
 
-	rpc.register('skill', 'refresh', {}, () => {
-		services.catalog.refresh?.();
+	rpc.register('skill', 'refresh', {}, async () => {
+		await services.catalog.reload?.();
 		return { ok: true };
 	});
 
@@ -1275,7 +1307,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		};
 	});
 
-	rpc.register('settings', 'update', {}, (args) => {
+	rpc.register('settings', 'update', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['sessionId', 'patch', 'scope']);
 		const sessionId = optionalString(args, 'sessionId', 128);
 		const patch = optionalObject(args, 'patch') ?? {};
@@ -1289,6 +1321,9 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 			ctx.sessions.updateSettings(session, sanitized);
 		} else {
 			const targetScope = scope === 'workspace' ? 'workspace' : 'user';
+			if (targetScope === 'workspace' && !host.trusted()) {
+				throw new RpcError('forbidden', 403, 'Workspace must be trusted to edit workspace settings.');
+			}
 			const file = host.settingsPath(targetScope);
 			const current = readSettings(file).data;
 			const next = { ...current, ...patch };
@@ -1332,7 +1367,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		};
 	});
 
-	rpc.register('settings', 'saveProvider', {}, (args) => {
+	rpc.register('settings', 'saveProvider', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['id', 'entry']);
 		const id = requiredString(args, 'id', 128);
 		const entry = optionalObject(args, 'entry');
@@ -1350,7 +1385,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		return { id, saved: true };
 	});
 
-	rpc.register('settings', 'deleteProvider', {}, (args) => {
+	rpc.register('settings', 'deleteProvider', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['id']);
 		const id = requiredString(args, 'id', 128);
 		const userFile = host.settingsPath('user');
@@ -1539,18 +1574,18 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 			if (!child) {
 				return undefined;
 			}
-			const running = state.active.has(child.id) || ctx.agent.isRunning(child.id);
 			return {
-				id: child.id,
-				title: state.mask(child.title || child.id),
-				running,
-				status: running ? 'running' : child.cursor ? 'paused' : 'idle',
-			} as never;
+				subagent: child.subagent,
+				subagentDone: child.subagentDone,
+				createdAt: child.createdAt,
+				updatedAt: child.updatedAt,
+				usage: child.usage,
+			};
 		});
 		return { sessionId, view, board };
 	});
 
-	rpc.register('task', 'stopAll', {}, async (args) => {
+	rpc.register('task', 'stopAll', { interactions: 'answer' }, async (args) => {
 		rejectUnknownKeys(args, ['sessionId']);
 		const sessionId = requiredString(args, 'sessionId', 128);
 		await ctx.runs.stop(sessionId);
@@ -1638,15 +1673,16 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 	});
 
 	// ---------------------------------------------------------------- skill write
-	rpc.register('skill', 'write', { interactions: 'answer' }, (args) => {
+	rpc.register('skill', 'write', { interactions: 'answer' }, async (args) => {
 		rejectUnknownKeys(args, ['path', 'content']);
 		const path = requiredString(args, 'path', 2048);
 		const content = optionalString(args, 'content', 512_000) ?? '';
-		if (!path.endsWith('SKILL.md')) {
+		const actual = resolveKnownSkillPath(path);
+		if (!actual.endsWith('SKILL.md')) {
 			throw new RpcError('forbidden', 403, 'Only SKILL.md files can be saved through this endpoint.');
 		}
-		writeFileSync(path, content, 'utf8');
-		services.catalog.refresh?.();
+		writeFileSync(actual, content, 'utf8');
+		await services.catalog.reload?.();
 		return { path, saved: true };
 	});
 
@@ -1681,7 +1717,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		};
 	});
 
-	rpc.register('settings', 'resetSetting', {}, (args) => {
+	rpc.register('settings', 'resetSetting', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['scope', 'key', 'sessionId']);
 		const scope = optionalString(args, 'scope', 16) ?? 'user';
 		const key = requiredString(args, 'key', 128);
@@ -1689,9 +1725,12 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		if (scope === 'session') {
 			const session = sessionId ? ensureSession(state, sessionId) : ctx.sessions.active();
 			if (session) {
-				ctx.sessions.resetSettings(session);
+				ctx.sessions.updateSettings(session, { [key]: undefined });
 			}
 		} else {
+			if (scope === 'workspace' && !host.trusted()) {
+				throw new RpcError('forbidden', 403, 'Workspace must be trusted to edit workspace settings.');
+			}
 			const file = host.settingsPath(scope === 'workspace' ? 'workspace' : 'user');
 			const current = { ...readSettings(file).data };
 			delete current[key];
@@ -1703,7 +1742,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		return { ok: true };
 	});
 
-	rpc.register('settings', 'resetSession', {}, (args) => {
+	rpc.register('settings', 'resetSession', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['sessionId']);
 		const sessionId = requiredString(args, 'sessionId', 128);
 		const session = ensureSession(state, sessionId);
@@ -1734,6 +1773,9 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 	rpc.register('settings', 'saveMcp', { interactions: 'answer' }, async (args) => {
 		rejectUnknownKeys(args, ['scope', 'servers']);
 		const scope = optionalString(args, 'scope', 16) === 'workspace' ? 'workspace' : 'user';
+		if (scope === 'workspace' && !host.trusted()) {
+			throw new RpcError('forbidden', 403, 'Workspace must be trusted to edit workspace MCP settings.');
+		}
 		const servers = optionalObject(args, 'servers') ?? {};
 		const file = host.settingsPath(scope);
 		const current = readSettings(file).data;
@@ -1775,9 +1817,12 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		return { preview: previewData, refreshedAt: Date.now() };
 	});
 
-	rpc.register('settings', 'savePrompts', {}, (args) => {
+	rpc.register('settings', 'savePrompts', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['scope', 'prompts']);
 		const scope = optionalString(args, 'scope', 16) === 'workspace' ? 'workspace' : 'user';
+		if (scope === 'workspace' && !host.trusted()) {
+			throw new RpcError('forbidden', 403, 'Workspace must be trusted to edit workspace settings.');
+		}
 		const prompts = parsePromptLayout(args.prompts);
 		const file = host.settingsPath(scope);
 		const current = readSettings(file).data;
@@ -1800,9 +1845,12 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		};
 	});
 
-	rpc.register('settings', 'saveTools', {}, (args) => {
+	rpc.register('settings', 'saveTools', { interactions: 'answer' }, (args) => {
 		rejectUnknownKeys(args, ['scope', 'toolPrompts']);
 		const scope = optionalString(args, 'scope', 16) === 'workspace' ? 'workspace' : 'user';
+		if (scope === 'workspace' && !host.trusted()) {
+			throw new RpcError('forbidden', 403, 'Workspace must be trusted to edit workspace settings.');
+		}
 		const toolPrompts = parseToolLayout(args.toolPrompts);
 		const file = host.settingsPath(scope);
 		const current = readSettings(file).data;

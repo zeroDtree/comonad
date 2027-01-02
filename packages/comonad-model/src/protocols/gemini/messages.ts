@@ -42,6 +42,14 @@ export function toGeminiContents(messages: readonly Message[]): {
 		return last && last.role === 'user' ? last : undefined;
 	};
 
+	let pendingToolImages: GeminiPart[] = [];
+	const flushToolImages = (): void => {
+		if (pendingToolImages.length) {
+			contents.push({ role: 'user', parts: pendingToolImages });
+			pendingToolImages = [];
+		}
+	};
+
 	for (const message of messages) {
 		if (message.role === 'system') {
 			system.push(message.content);
@@ -54,6 +62,17 @@ export function toGeminiContents(messages: readonly Message[]): {
 					response: { result: message.content },
 				},
 			};
+			const images = (message.attachments ?? []).filter(isImageAttachment).filter((item) => item.dataUrl);
+			for (const item of images) {
+				const comma = item.dataUrl!.indexOf(',');
+				const header = item.dataUrl!.slice(0, comma);
+				pendingToolImages.push({
+					inlineData: {
+						mimeType: header.replace(/^data:/, '').replace(/;base64$/, '') || item.mime,
+						data: item.dataUrl!.slice(comma + 1),
+					},
+				});
+			}
 			const last = lastUser();
 			const onlyResponses = last?.parts.every((existing) => existing.functionResponse !== undefined);
 			if (last && onlyResponses) {
@@ -63,6 +82,7 @@ export function toGeminiContents(messages: readonly Message[]): {
 			}
 			continue;
 		}
+		flushToolImages();
 		if (message.role === 'assistant') {
 			const parts: GeminiPart[] = [];
 			if (message.content) {
@@ -94,6 +114,7 @@ export function toGeminiContents(messages: readonly Message[]): {
 		}
 		contents.push({ role: 'user', parts: parts.length ? parts : [{ text: '' }] });
 	}
+	flushToolImages();
 	return {
 		systemInstruction: system.length ? { parts: [{ text: system.join('\n\n') }] } : undefined,
 		contents,

@@ -36,7 +36,7 @@ declare module 'cordis' {
 		'agent/estimate'(ref: TurnRef, estimated: { usage: SessionUsage; turnIndex: number; estimateTokens: number; window: number; windowSource: ContextWindowSource; context: ContextSnapshot }): void;
 		/** A model request completed with token usage (emitted for both root and delegated child requests). */
 		'agent/tokens'(ref: TurnRef, detail: { rootSessionId: string; tokens: number; isChild: boolean }): void;
-		'agent/turn-end'(ref: TurnRef, detail?: { trigger?: string; stopped?: boolean; failed?: boolean; error?: string; usageLimit?: boolean; emptyResponse?: boolean }): void;
+		'agent/turn-end'(ref: TurnRef, detail?: { trigger?: string; stopped?: boolean; preempted?: boolean; failed?: boolean; error?: string; usageLimit?: boolean; emptyResponse?: boolean }): void;
 		/** A root chat's persisted goal was created or updated. */
 		'goal/updated'(sessionId: string, goal: ThreadGoal): void;
 		/** A root chat's persisted goal was cleared. */

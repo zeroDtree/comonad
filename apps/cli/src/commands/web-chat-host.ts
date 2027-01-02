@@ -555,13 +555,13 @@ export class WebChatHost {
 			if (!child) {
 				return undefined;
 			}
-			const running = this.sessionRunning(child.id);
 			return {
-				id: child.id,
-				title: this.mask(child.title || child.id),
-				running,
-				status: running ? 'running' : child.cursor ? 'paused' : 'idle',
-			} as never;
+				subagent: child.subagent,
+				subagentDone: child.subagentDone,
+				createdAt: child.createdAt,
+				updatedAt: child.updatedAt,
+				usage: child.usage,
+			};
 		});
 		this.postToClient(clientId, { type: 'task-graph', sessionId: session.id, view });
 	}
@@ -1245,6 +1245,10 @@ export class WebChatHost {
 				this.taskGraphViews.delete(clientId);
 				return;
 			case 'goalAction': {
+				if (this.readOnly) {
+					this.postToClient(clientId, { type: 'notice', text: 'Goal changes are disabled in read-only mode.' });
+					return;
+				}
 				const target = (typeof message.sessionId === 'string' && ctx.sessions.get(message.sessionId)) || active;
 				if (!target) {
 					return;
@@ -1262,6 +1266,10 @@ export class WebChatHost {
 							...(message.tokenBudget !== undefined ? { tokenBudget: message.tokenBudget } : {}),
 						});
 					} else if (message.action === 'edit') {
+						if (!this.ui.hasClient()) {
+							this.postToClient(clientId, { type: 'notice', sessionId: target.id, text: 'No interactive client available to edit the goal.' });
+							return;
+						}
 						const existing = ctx.goals.get(target.id);
 						const updated = await this.ui.input({
 							title: existing ? 'Edit Goal Objective' : 'Create Goal Objective',

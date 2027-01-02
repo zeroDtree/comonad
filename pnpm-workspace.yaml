@@ -9,5 +9,7 @@ allowBuilds:
   esbuild: true
   # Local archives are unsigned. Do not download signing tools during installation.
   '@vscode/vsce-sign': false
-  electron-winstaller: set this to true or false
-  electron: set this to true or false
+  # Only needed when building Windows Squirrel installers.
+  electron-winstaller: false
+  # Electron's install script downloads/verifies the platform Electron binary.
+  electron: true

@@ -3,9 +3,11 @@ import { suite, test } from 'node:test';
 import * as assert from 'node:assert';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
+	DEFAULT_MAX_GOAL_CONTINUATIONS,
 	GOAL_BLOCKED_AUDIT_THRESHOLD,
 	GOAL_EMPTY_RESPONSE_THRESHOLD,
 	GOAL_FAILURE_THRESHOLD,
+	GOAL_NO_PROGRESS_THRESHOLD,
 	buildGoalBudgetLimitNotice,
 	buildGoalContext,
 	buildGoalContinuationPrompt,
@@ -377,6 +379,179 @@ suite('Goals service and persistent mode integration', () => {
 			await delay(80);
 			assert.strictEqual(calls, 1);
 			assert.strictEqual(kernel.ctx.goals.get(session.id)?.continuationCount, 0);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('user steering prompt preempting goal continuation does not pause the goal', async () => {
+		const kernel = await createTestKernel();
+		try {
+			kernel.ctx.goals.continuationDelayMs = 5_000;
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			kernel.ctx.goals.create(session.id, { objective: 'Keep working through steering' });
+
+			let startedGoalTurn!: () => void;
+			const goalStarted = new Promise<void>((resolve) => { startedGoalTurn = resolve; });
+			let calls = 0;
+			useFakeModel(kernel, {
+				name: 'fake',
+				async chat(request) {
+					calls += 1;
+					if (calls === 1) {
+						startedGoalTurn();
+						await new Promise<void>((resolve, reject) => {
+							if (request.signal.aborted) {
+								reject(request.signal.reason ?? new Error('aborted'));
+								return;
+							}
+							request.signal.addEventListener('abort', () => reject(request.signal.reason ?? new Error('aborted')), { once: true });
+						});
+					}
+					return { message: { role: 'assistant', content: 'steered reply', at: Date.now() }, toolCalls: [], finish: 'stop' };
+				},
+			});
+
+			const bg = kernel.ctx.goals.continueIfIdle(session.id);
+			await goalStarted;
+			const userResult = await kernel.ctx.agent.runTurn({ sessionId: session.id, text: 'actually check X first' });
+			await bg;
+			assert.strictEqual(userResult.failed, undefined);
+			assert.strictEqual(kernel.ctx.goals.get(session.id)?.status, 'active');
+			assert.notStrictEqual(kernel.ctx.goals.get(session.id)?.lastStopReason, 'stopped_by_user');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('disabling persistent mode sticks even when global default is persistent', async () => {
+		const kernel = await createTestKernel({ config: { reasoningEffort: 'persistent' } });
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			assert.strictEqual(kernel.ctx.settings.get(session).reasoningEffort, 'persistent');
+
+			const off = kernel.ctx.agent.togglePersistentMode(session.id, false);
+			assert.strictEqual(off.enabled, false);
+			assert.strictEqual(session.reasoningEffort, 'auto');
+			assert.strictEqual(kernel.ctx.settings.get(session).reasoningEffort, 'auto');
+
+			kernel.ctx.sessions.resetSettings(session);
+			assert.strictEqual(session.effortBeforePersistent, undefined);
+			assert.strictEqual(session.persistentStartedAt, undefined);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('fork does not clone active goal or persistent timestamps', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const parent = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			kernel.ctx.agent.togglePersistentMode(parent.id, true);
+			kernel.ctx.goals.create(parent.id, { objective: 'Parent only goal' });
+
+			const forked = kernel.ctx.sessions.fork(parent.id);
+			assert.strictEqual(forked.goal, undefined);
+			assert.strictEqual(forked.effortBeforePersistent, undefined);
+			assert.strictEqual(forked.persistentStartedAt, undefined);
+			assert.strictEqual(kernel.ctx.goals.get(parent.id)?.objective, 'Parent only goal');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('same-turn repeated blocked updates and read-only calls cannot bypass blocked audit', async () => {
+		const kernel = await createTestKernel();
+		try {
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			kernel.ctx.goals.create(session.id, { objective: 'Audit check' });
+
+			kernel.ctx.emit('agent/turn-start', { sessionId: session.id }, '');
+			const r1 = kernel.ctx.goals.updateStatus(session.id, 'blocked', { blocker: 'Missing secret' });
+			const r2 = kernel.ctx.goals.updateStatus(session.id, 'blocked', { blocker: 'missing secret' });
+			const r3 = kernel.ctx.goals.updateStatus(session.id, 'blocked', { blocker: 'Missing secret!' });
+			assert.strictEqual(r1.goal.blockedStreak, 1);
+			assert.strictEqual(r2.goal.blockedStreak, 1);
+			assert.strictEqual(r3.goal.blockedStreak, 1);
+			assert.strictEqual(r3.goal.status, 'active');
+
+			// Read-only tool calls must not reset blockedStreak.
+			kernel.ctx.emit('agent/tool-result', { sessionId: session.id }, { id: 'c1', name: 'read_file', arguments: '{}' }, 'file content');
+			kernel.ctx.emit('agent/turn-end', { sessionId: session.id }, { trigger: 'goal' });
+			await delay(20);
+			assert.strictEqual(kernel.ctx.goals.get(session.id)?.blockedStreak, 1);
+			assert.strictEqual(kernel.ctx.goals.get(session.id)?.lastTurnResult, 'no_progress');
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('silent turns (quiet/impersonate) ignore persistent mode and active goals', async () => {
+		const kernel = await createTestKernel();
+		try {
+			kernel.ctx.goals.continuationDelayMs = 20;
+			const session = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			kernel.ctx.agent.togglePersistentMode(session.id, true);
+			kernel.ctx.goals.create(session.id, { objective: 'Main goal' });
+			const seen: Message[][] = [];
+			useFakeModel(kernel, {
+				name: 'fake',
+				async chat(request) {
+					seen.push(request.messages);
+					return { message: { role: 'assistant', content: 'quiet answer', at: Date.now() }, toolCalls: [], finish: 'stop' };
+				},
+			});
+			await kernel.ctx.agent.runTurn({ sessionId: session.id, text: 'side question', trigger: 'quiet' });
+			await delay(60);
+			const text = seen[0]?.map((m) => m.content).join('\n') ?? '';
+			assert.doesNotMatch(text, /<persistent_mode>/);
+			assert.doesNotMatch(text, /<goal_objective/);
+			assert.strictEqual(kernel.ctx.goals.get(session.id)?.turnsCompleted, 0);
+			assert.strictEqual(kernel.ctx.goals.get(session.id)?.continuationCount, 0);
+		} finally {
+			await kernel.dispose();
+		}
+	});
+
+	test('stops runaway goals on no_progress_limit, continuation_limit, and stale pending cleanup', async () => {
+		const kernel = await createTestKernel();
+		try {
+			kernel.ctx.goals.continuationDelayMs = 5_000;
+			const s1 = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			kernel.ctx.goals.create(s1.id, { objective: 'No progress loop' });
+			for (let i = 0; i < GOAL_NO_PROGRESS_THRESHOLD; i++) {
+				kernel.ctx.emit('agent/turn-end', { sessionId: s1.id }, { trigger: 'goal' });
+			}
+			await delay(30);
+			assert.strictEqual(kernel.ctx.goals.get(s1.id)?.status, 'error');
+			assert.strictEqual(kernel.ctx.goals.get(s1.id)?.lastStopReason, 'no_progress_limit');
+
+			const s2 = kernel.ctx.sessions.create(kernel.ctx.agent.policyFor());
+			const g2 = kernel.ctx.goals.create(s2.id, { objective: 'Continuation cap' });
+			s2.goal = { ...g2, continuationCount: DEFAULT_MAX_GOAL_CONTINUATIONS };
+			kernel.ctx.sessions.save(s2);
+			const continued = await kernel.ctx.goals.continueIfIdle(s2.id);
+			assert.strictEqual(continued, false);
+			assert.strictEqual(kernel.ctx.goals.get(s2.id)?.status, 'error');
+			assert.strictEqual(kernel.ctx.goals.get(s2.id)?.lastStopReason, 'continuation_limit');
+
+			// Non-string objective must be rejected by create_goal tool.
+			await kernel.ctx.plugin(goalTools);
+			const tool = kernel.ctx.tools.get('create_goal');
+			assert.ok(tool);
+			const bad = await tool.execute({ objective: { nested: true } }, {
+				sessionId: s2.id,
+				rootSessionId: s2.id,
+				batch: 1,
+				workspace: kernel.host.workspace(),
+				policy: s2.policy,
+				signal: new AbortController().signal,
+				log: () => undefined,
+				ask: async () => [],
+				todos: () => [],
+				tasks: { start: async () => { throw new Error('unused'); }, read: () => '', stop: () => false, list: () => [] },
+			});
+			assert.match(String(bad), /^Error:/);
 		} finally {
 			await kernel.dispose();
 		}

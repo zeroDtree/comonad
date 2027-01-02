@@ -1158,27 +1158,27 @@ export class Runs extends Service {
 		for (const node of ready) {
 			const role = this.ctx.orchestrator.roles().get(node.role);
 			if (!role) {
-				this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: `role ${node.role} is unavailable` });
+				await this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: `role ${node.role} is unavailable` });
 				continue;
 			}
 			const rules = this.rules(rootSessionId);
 			const caps = effectiveCapabilities(role, node.capabilities);
 			if (roleRisk(caps) !== node.risk) {
-				this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'role risk changed; replan' });
+				await this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'role risk changed; replan' });
 				continue;
 			}
 			if ((node.network ?? role.network) && !session.policy.network) {
-				this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'the task needs network, but the session has network off' });
+				await this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'the task needs network, but the session has network off' });
 				continue;
 			}
 			const write = rules.writeRefusal(node.id, caps);
 			const command = rules.commandRefusal(node.id, node.acceptance);
 			if (write || command) {
-				this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: write ?? command ?? 'policy refused' });
+				await this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: write ?? command ?? 'policy refused' });
 				continue;
 			}
 			if (node.risk === 'write' && !node.writes?.length) {
-				this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'auto mode needs declared writes' });
+				await this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'auto mode needs declared writes' });
 				continue;
 			}
 			const conflict = reserved.find((other) =>
@@ -1187,11 +1187,19 @@ export class Runs extends Service {
 				writesOverlap(node.writes, other.writes),
 			);
 			if (conflict) {
-				node.blockedBy = { id: conflict.id, status: conflict.status, reason: 'write-conflict; waiting for the other task' };
+				const access = this.access(rootSessionId);
+				await this.ctx.orchestrator.run(access, async () => {
+					const latest = access.get();
+					const target = latest?.nodes.find((candidate) => candidate.id === node.id);
+					if (latest && target) {
+						target.blockedBy = { id: conflict.id, status: conflict.status, reason: 'write-conflict; waiting for the other task' };
+						access.set(latest);
+					}
+				});
 				continue;
 			}
 			if (node.attempts >= node.maxAttempts) {
-				this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'attempt budget spent' });
+				await this.markBlocked(rootSessionId, node, { id: node.id, status: 'blocked', reason: 'attempt budget spent' });
 				continue;
 			}
 			const run = this.makeRun(rootSessionId, node, 'worker', undefined);
@@ -1202,17 +1210,20 @@ export class Runs extends Service {
 			this.enqueue(rootSessionId, run.id);
 			reserved.push(node);
 		}
-		this.save(session);
 		this.emit(rootSessionId);
 		void this.pump();
 	}
 
-	private markBlocked(rootSessionId: string, node: TaskNode, blocked: { id: string; status: TaskNode['status']; reason: string }): void {
+	private async markBlocked(rootSessionId: string, node: TaskNode, blocked: { id: string; status: TaskNode['status']; reason: string }): Promise<void> {
 		const access = this.access(rootSessionId);
-		void this.ctx.orchestrator.run(access, async () => {
-			this.ctx.orchestrator.block(access, node.id, blocked);
-			this.notifyBlocked(rootSessionId, node, blocked);
-		}).catch((error) => this.reportError('blocked task', error));
+		try {
+			await this.ctx.orchestrator.run(access, async () => {
+				this.ctx.orchestrator.block(access, node.id, blocked);
+				this.notifyBlocked(rootSessionId, node, blocked);
+			});
+		} catch (error) {
+			this.reportError('blocked task', error);
+		}
 	}
 
 	private notifyBlocked(

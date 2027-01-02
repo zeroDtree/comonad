@@ -37,7 +37,10 @@ export function toAnthropicMessages(messages: readonly Message[]): {
 			};
 			const images = (message.attachments ?? []).filter(isImageAttachment).filter((part) => part.dataUrl);
 			if (images.length) {
-				result.content = [message.content, ...images.map(toImageBlock)].filter(Boolean);
+				result.content = [
+					...(message.content ? [{ type: 'text', text: message.content }] : []),
+					...images.map(toImageBlock),
+				];
 			}
 			const last = out[out.length - 1];
 			if (last && last.role === 'user' && last.content.every((block) => (block as { type?: string }).type === 'tool_result')) {

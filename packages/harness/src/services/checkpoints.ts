@@ -312,7 +312,8 @@ export class Checkpoints extends Service implements JournalApi {
 				if (sameBytes(bytes, after)) {
 					delete doc.baselines[path];
 				} else {
-					doc.baselines[path] = [{ blob: bytes ? await this.hashBytes(repo, bytes) : null, at: Date.now() }];
+					const prior = doc.baselines[path] ?? [];
+					doc.baselines[path] = [...prior, { blob: bytes ? await this.hashBytes(repo, bytes) : null, at: Date.now() }];
 				}
 			}
 			await this.save(repo, doc);
@@ -355,7 +356,8 @@ export class Checkpoints extends Service implements JournalApi {
 				const last = lastOf(target.work)!;
 				last.accepted = true;
 				last.acceptedAt = Date.now();
-				doc.baselines[target.path] = [{ blob: target.baseline, at: Date.now() }];
+				const prior = doc.baselines[target.path] ?? [];
+				doc.baselines[target.path] = [...prior, { blob: target.baseline, at: Date.now() }];
 			}
 			await this.save(repo, doc, restores);
 			this.ctx.emit('checkpoints/changed');
@@ -666,10 +668,16 @@ export class Checkpoints extends Service implements JournalApi {
 		return bytes;
 	}
 
-	/** The file as it is on disk right now, or `null` when it is gone. */
+	/** The file as it is on disk right now, or `null` when it is gone or escapes the workspace. */
 	private async workBytes(repo: Repo, rel: string): Promise<Buffer | null> {
 		try {
-			return await readFile(join(repo.work, relativePath(rel)));
+			const clean = relativePath(rel);
+			const full = await guardPath(repo.work, clean, {
+				access: 'read',
+				sandboxMode: 'workspace-read',
+				denyReadPaths: [],
+			});
+			return await readFile(full);
 		} catch {
 			return null;
 		}
@@ -874,7 +882,16 @@ function repoDir(root: string, workspace: string, sessionId: string): string {
 
 function relativePath(file: string): string {
 	const clean = file.replaceAll('\\', '/').replace(/^\.\//, '');
-	if (!clean || clean.includes('\0') || clean.startsWith('/') || clean.split('/').includes('..')) {
+	if (
+		!clean ||
+		clean.includes('\0') ||
+		clean.includes('\n') ||
+		clean.includes('\r') ||
+		clean.includes('\t') ||
+		clean.startsWith('/') ||
+		clean.startsWith('"') ||
+		clean.split('/').includes('..')
+	) {
 		throw new Error('invalid path');
 	}
 	return clean;

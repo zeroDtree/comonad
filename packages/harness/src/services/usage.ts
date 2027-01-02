@@ -54,6 +54,9 @@ export class Usage extends Service {
 		day.input += usage.input ?? 0;
 		day.output += usage.output ?? 0;
 		day.requests += usage.requests ?? 0;
+		if (usage.cacheWrite !== undefined && Number.isFinite(usage.cacheWrite) && usage.cacheWrite > 0) {
+			day.cacheWrite = (day.cacheWrite ?? 0) + usage.cacheWrite;
+		}
 		days[key] = day;
 		this.cache = days;
 		if (!this.timer) {
@@ -80,8 +83,13 @@ export class Usage extends Service {
 	}
 
 	total(): UsageDay {
-		return Object.values(this.days()).reduce(
-			(sum, day) => ({ input: sum.input + day.input, output: sum.output + day.output, requests: sum.requests + day.requests }),
+		return Object.values(this.days()).reduce<UsageDay>(
+			(sum, day) => ({
+				input: sum.input + day.input,
+				output: sum.output + day.output,
+				requests: sum.requests + day.requests,
+				...(sum.cacheWrite || day.cacheWrite ? { cacheWrite: (sum.cacheWrite ?? 0) + (day.cacheWrite ?? 0) } : {}),
+			}),
 			{ input: 0, output: 0, requests: 0 },
 		);
 	}

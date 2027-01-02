@@ -92,7 +92,7 @@ export function planRules(input: PlanRulesInput): PlanRules {
 			return `${id} writes, but this session has no rw capability; switch to Edit/Execute to run it`;
 		}
 		if (!canWrite) {
-			return `${id} writes, but the tracked write tools are switched off in Tools; enable write_file, edit_text or edit_ranges`;
+			return `${id} writes, but the tracked write tools are switched off in Tools; enable a tracked write tool (write_file, edit_text, or edit_ranges if available)`;
 		}
 		return `${id} writes, but delegate is switched off in Tools; enable it or run the write in the main thread`;
 	};

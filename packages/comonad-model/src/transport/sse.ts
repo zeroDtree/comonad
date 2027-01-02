@@ -44,6 +44,18 @@ export async function* parseSse(
 	};
 
 	const feed = function* (chunk: string): Iterable<SseEvent> {
+		const nl = chunk.indexOf('\n');
+		if (nl === -1) {
+			parts.push(chunk);
+			let buffered = 0;
+			for (const part of parts) {
+				buffered += part.length;
+			}
+			if (buffered > limits.maxEventBytes) {
+				throw new ModelError('protocol', `model stream event exceeded ${limits.maxEventBytes} bytes`);
+			}
+			return;
+		}
 		parts.push(chunk);
 		const buffer = parts.join('');
 		parts.length = 0;
@@ -123,10 +135,16 @@ export async function* parseSse(
 		}
 		// A trailing complete line without its dispatch blank line: forgive the missing blank.
 		for (const event of feed(decoder.decode())) {
+			if (event.data.length > limits.maxEventBytes) {
+				throw new ModelError('protocol', `model stream event exceeded ${limits.maxEventBytes} bytes`);
+			}
 			yield event;
 		}
 		const pending = dispatch();
 		if (pending) {
+			if (pending.data.length > limits.maxEventBytes) {
+				throw new ModelError('protocol', `model stream event exceeded ${limits.maxEventBytes} bytes`);
+			}
 			yield pending;
 		}
 	} catch (error) {
