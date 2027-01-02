@@ -5,7 +5,7 @@
  * `cordis`.
  */
 
-export const GENERATION_TRIGGERS = ['normal', 'continue', 'impersonate', 'swipe', 'regenerate', 'quiet', 'notification'] as const;
+export const GENERATION_TRIGGERS = ['normal', 'continue', 'impersonate', 'swipe', 'regenerate', 'quiet', 'notification', 'goal'] as const;
 
 export type GenerationTrigger = (typeof GENERATION_TRIGGERS)[number];
 
@@ -18,6 +18,7 @@ export const GENERATION_LABELS: Record<GenerationTrigger, string> = {
 	regenerate: 'Regenerate',
 	quiet: 'Quiet',
 	notification: 'Task update',
+	goal: 'Goal continuation',
 };
 
 export function generationTrigger(value: unknown): GenerationTrigger {

@@ -10,13 +10,14 @@ const namespace = 'io.github.zerodtree.comonad/';
 export const extension = {
 	fork: '_' + namespace + 'fork',
 	taskGraph: '_' + namespace + 'taskGraph',
+	goal: '_' + namespace + 'goal',
 	pending: '_' + namespace + 'pending',
 	keep: '_' + namespace + 'keep',
 	undo: '_' + namespace + 'undo',
 };
 
 export function capabilities(host: NodeHost) {
-	const methods = [extension.fork, extension.taskGraph];
+	const methods = [extension.fork, extension.taskGraph, extension.goal];
 	if (host.trusted() && host.options.write) {
 		methods.push(extension.pending, extension.keep, extension.undo);
 	}
@@ -61,6 +62,11 @@ export function taskGraph(host: NodeHost, app: Harness, session: Session) {
 		return child?.parentId === session.id ? child : undefined;
 	});
 	return { graph: JSON.parse(host.redactor.json(graph)) };
+}
+
+export function goalState(host: NodeHost, app: Harness, session: Session) {
+	const goal = app.ctx.get('goals')?.get(session.id) ?? null;
+	return { goal: goal ? JSON.parse(host.redactor.json(goal)) : null };
 }
 
 function checkpoints(host: NodeHost, app: Harness, session: Session) {

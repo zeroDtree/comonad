@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import React, { useRef, useState } from 'react';
-import { FolderOpen, GitFork, Pencil, Plus, Search, Settings, Trash2 } from 'lucide-react';
+import { FolderOpen, GitFork, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import { relativeTime } from '../../workbench/format';
 import type { BootstrapPayload, SearchHit, SessionRow } from '../../workbench/types';
 
@@ -13,7 +13,6 @@ interface SessionsPaneProps {
 	onQueryChange: (q: string) => void;
 	onScopeChange: (scope: 'workspace' | 'all') => void;
 	onNewSession: () => void;
-	onOpenSettings: () => void;
 	onOpenWorkspace?: () => void;
 	onSwitchSession: (id: string) => void;
 	onRenameSession: (id: string, title: string) => void;
@@ -30,7 +29,6 @@ export function SessionsPane({
 	onQueryChange,
 	onScopeChange,
 	onNewSession,
-	onOpenSettings,
 	onOpenWorkspace,
 	onSwitchSession,
 	onRenameSession,
@@ -89,7 +87,6 @@ export function SessionsPane({
 				<span className="sidebar-view-title">Sessions</span>
 				<div className="header-actions">
 					<button type="button" className="icon-btn-sm" title="New Session" onClick={onNewSession}><Plus size={14} /></button>
-					<button type="button" className="icon-btn-sm" title="Settings" onClick={onOpenSettings}><Settings size={13} /></button>
 					{onOpenWorkspace && (
 						<button type="button" className="icon-btn-sm" title="Open Workspace Folder…" onClick={onOpenWorkspace}><FolderOpen size={13} /></button>
 					)}

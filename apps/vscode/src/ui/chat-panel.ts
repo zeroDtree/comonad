@@ -655,6 +655,7 @@ export function chatPanel(ctx: Context): void {
 			...(historyClients.size ? recentChats(session?.id) : {}),
 			todos: session ? ctx.agent.todos(session.id).map((todo) => ({ status: todo.status, text: todo.text })) : [],
 			taskBoard: session ? ctx.orchestrator.board(session) : undefined,
+			goal: session?.goal ?? null,
 		};
 	};
 
@@ -1738,6 +1739,16 @@ export function chatPanel(ctx: Context): void {
 		// The Task Graph follows the same event; a missing board closes the map.
 		if (taskGraphViews.size) {
 			publishTaskGraph(ctx.sessions.displayActive(), board);
+		}
+	});
+	ctx.on('goal/updated', (id, goal) => {
+		if (ctx.sessions.isActive(id)) {
+			post({ type: 'goal', sessionId: id, goal });
+		}
+	});
+	ctx.on('goal/cleared', (id) => {
+		if (ctx.sessions.isActive(id)) {
+			post({ type: 'goal', sessionId: id, goal: null });
 		}
 	});
 	// A wake turn that failed cannot throw an error into the guest (it runs on the `system`
@@ -3307,6 +3318,39 @@ export function chatPanel(ctx: Context): void {
 						taskGraphTimer = undefined;
 					}
 					break;
+				case 'goalAction': {
+					const session = (typeof message.sessionId === 'string' && ctx.sessions.get(message.sessionId)) || ctx.sessions.active();
+					if (!session) {
+						break;
+					}
+					try {
+						if (message.action === 'pause') {
+							ctx.goals.pause(session.id);
+						} else if (message.action === 'resume') {
+							ctx.goals.resume(session.id);
+						} else if (message.action === 'clear') {
+							ctx.goals.clear(session.id);
+						} else if (message.action === 'set' && typeof message.objective === 'string') {
+							ctx.goals.set(session.id, {
+								objective: message.objective,
+								...(message.tokenBudget !== undefined ? { tokenBudget: message.tokenBudget } : {}),
+							});
+						} else if (message.action === 'edit') {
+							const existing = ctx.goals.get(session.id);
+							const updated = await vscode.window.showInputBox({
+								title: existing ? 'Edit Goal Objective' : 'Create Goal Objective',
+								value: existing?.objective ?? '',
+								prompt: 'Enter the objective for this session goal',
+							});
+							if (updated !== undefined && updated.trim()) {
+								ctx.goals.set(session.id, { objective: updated });
+							}
+						}
+					} catch (error) {
+						post({ type: 'notice', sessionId: session.id, text: error instanceof Error ? error.message : String(error) }, source);
+					}
+					break;
+				}
 				case 'search': {
 					const query = String(message.query ?? '');
 					searches.get(source)?.abort();

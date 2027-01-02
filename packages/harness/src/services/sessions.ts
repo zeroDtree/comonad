@@ -9,6 +9,7 @@ import { asAttachments, attachmentIdOf, mimeFromAttachmentId } from '../lib/atta
 import { RunBudget } from '../lib/budget';
 import { sanitizeContextSnapshot, type ContextSnapshot } from '../lib/context-card';
 import { asReasoningEffort } from '../lib/effort';
+import { sanitizeThreadGoal, type ThreadGoal } from '../lib/goals';
 import { hasActiveWork } from '../lib/runs';
 import { asApproval, asApprovalResponse, asCapabilities, asDangerPolicy, asRuleSet, asStoredWorkMode } from '../lib/policy';
 import { asReferenceSpans } from '../lib/reference-spans';
@@ -181,6 +182,10 @@ export interface Session {
 	contextForm?: ContextForm;
 	/** Thinking effort for this chat (new chats start from the Reasoning effort setting). */
 	reasoningEffort?: ReasoningEffort;
+	/** Prior reasoning effort remembered when toggling persistent mode on, restored when toggled off. */
+	effortBeforePersistent?: ReasoningEffort;
+	/** Timestamp when the current persistent-mode rolling budget started. */
+	persistentStartedAt?: number;
 	/**
 	 * Window override in tokens for this chat; `0` (the default) resolves from the model profile, so
 	 * switching models re-resolves it. It overrides the model's window, it does not cap history.
@@ -238,6 +243,8 @@ export interface Session {
 	subagents?: Record<string, string>;
 	/** The Orchestrator's persistent task DAG; root chats only. */
 	taskGraph?: TaskGraph;
+	/** Persisted thread goal with cross-turn continuation; root chats only. */
+	goal?: ThreadGoal;
 	/** Task graphs archived by Build; root chats only, newest last. */
 	archivedTaskGraphs?: TaskGraph[];
 	/** Durable execution attempts, keyed by run id; root chats only. */
@@ -398,6 +405,7 @@ export function unusedChat(session: Session): boolean {
 		!session.cursor &&
 		!session.parentId &&
 		!session.taskGraph &&
+		!session.goal &&
 		!session.runs &&
 		!session.inbox?.length &&
 		session.title === UNTITLED &&
@@ -988,6 +996,9 @@ export class SessionStore {
 			// Levels come from a menu in one build and from a JSON file the next: an unknown value must
 			// not travel to an endpoint. A session without one keeps inheriting the setting.
 			reasoningEffort: session.reasoningEffort === undefined ? undefined : asReasoningEffort(session.reasoningEffort),
+			effortBeforePersistent:
+				session.effortBeforePersistent === undefined ? undefined : asReasoningEffort(session.effortBeforePersistent),
+			persistentStartedAt: storedCount(session.persistentStartedAt),
 			// Attachment references are checked too: a hand-edited id must never become a path, and a
 			// media type is derived from the id rather than trusted.
 			transcript,
@@ -1021,6 +1032,7 @@ export class SessionStore {
 			subagentDone: session.subagentDone === true,
 			subagents: sanitizeSubagentLinks(session.subagents),
 			taskGraph: delegated ? undefined : sanitizeTaskGraph(session.taskGraph),
+			goal: delegated ? undefined : sanitizeThreadGoal(session.goal),
 			archivedTaskGraphs: delegated ? undefined : sanitizeArchivedTaskGraphs(session.archivedTaskGraphs),
 			usage: normalizeUsage(session.usage),
 			// A session file is untrusted input, and these feed the compaction trigger: a bad value

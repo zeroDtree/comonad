@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { randomUUID } from 'node:crypto';
-import { SecretRedactor, type Harness, type HostTransport, type TurnResult } from '@comonad/harness';
+import { formatGoalSummary, SecretRedactor, type Harness, type HostTransport, type TurnResult } from '@comonad/harness';
 import { NodeHost, startHarness, type NodeOptions } from '@comonad/host-node';
 import { EXIT, TurnOutput } from '../output/turn';
 import { Terminal, plain } from '../output/terminal';
@@ -63,7 +63,7 @@ export async function conversation(node: NodeOptions, options: Conversation, con
 			: await app.openSession(sessionId, { recover: options.resume && host.trusted() });
 		const notify = (value: string) => process.stderr.write(plain(host.redactor.text(value)) + '\n');
 		if (options.chat) {
-			notify('Session ' + sessionId + '   /new   /fork   /context   /resume   /exit');
+			notify('Session ' + sessionId + '   /new   /fork   /context   /goal   /persistent   /resume   /exit');
 		}
 		let prompt = options.text;
 		let resume = options.resume && !!session.cursor;
@@ -92,6 +92,55 @@ export async function conversation(node: NodeOptions, options: Conversation, con
 				}
 				if (input === '/context') {
 					notify(app.contextReport(sessionId));
+					continue;
+				}
+				if (input === '/persistent') {
+					const toggled = app.ctx.agent.togglePersistentMode(sessionId);
+					notify(
+						toggled.enabled
+							? 'Persistent mode enabled (24h rolling budget). Use /persistent to turn it off.'
+							: 'Persistent mode disabled. Reasoning effort restored to ' + toggled.reasoningEffort + '.',
+					);
+					continue;
+				}
+				if (input === '/goal' || input.startsWith('/goal ')) {
+					const arg = input.slice('/goal'.length).trim();
+					if (!arg) {
+						const existing = app.ctx.goals.get(sessionId);
+						if (existing) {
+							notify(formatGoalSummary(existing));
+						} else {
+							const toggled = app.ctx.agent.togglePersistentMode(sessionId, true);
+							notify(
+								toggled.enabled
+									? 'Persistent mode enabled. Send your task or use /goal <objective>.'
+									: 'No goal is set. Use /goal <objective> to create one.',
+							);
+						}
+					} else if (arg.toLowerCase() === 'status') {
+						const existing = app.ctx.goals.get(sessionId);
+						notify(existing ? formatGoalSummary(existing) : 'No goal is set.');
+					} else if (arg.toLowerCase() === 'clear') {
+						notify(app.ctx.goals.clear(sessionId) ? 'Goal cleared.' : 'No goal is set.');
+					} else if (arg.toLowerCase() === 'pause') {
+						try {
+							notify(formatGoalSummary(app.ctx.goals.pause(sessionId).goal));
+						} catch (error) {
+							notify(error instanceof Error ? error.message : String(error));
+						}
+					} else if (arg.toLowerCase() === 'resume') {
+						try {
+							notify(formatGoalSummary(app.ctx.goals.resume(sessionId).goal));
+						} catch (error) {
+							notify(error instanceof Error ? error.message : String(error));
+						}
+					} else {
+						try {
+							notify(formatGoalSummary(app.ctx.goals.set(sessionId, { objective: arg }).goal));
+						} catch (error) {
+							notify(error instanceof Error ? error.message : String(error));
+						}
+					}
 					continue;
 				}
 				resume = input === '/resume';

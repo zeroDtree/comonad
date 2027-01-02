@@ -918,8 +918,13 @@ declare global {
 		const options = effortOptions(modelState.thinking);
 		const auto = { id: 'auto', label: 'Auto', description: options.provider + ' ' + options.hint };
 		const off = { id: 'none', label: 'Off', description: 'Answer without extra thinking' };
+		const persistent = {
+			id: 'persistent',
+			label: 'Persistent',
+			description: 'Keep working on long-running tasks (24h rolling budget)',
+		};
 		const rungs = options.levels.map((id) => ({ id, label: effortLabel(id), description: effortNote(id) }));
-		return options.canDisable ? [auto, off, ...rungs] : [auto, ...rungs];
+		return options.canDisable ? [auto, off, ...rungs, persistent] : [auto, ...rungs, persistent];
 	}
 
 	function reasoningValue() {
@@ -6773,6 +6778,29 @@ declare global {
 	if (taskGraphClose) {
 		taskGraphClose.addEventListener('click', () => closeTaskGraphView());
 	}
+	const goalPill = $('goal-pill');
+	const goalMenu = $('goal-menu');
+	if (goalPill && goalMenu) {
+		goalPill.addEventListener('click', (event?: any) => {
+			event?.stopPropagation?.();
+			const open = goalMenu.hidden;
+			if (!open) {
+				goalMenu.hidden = true;
+				goalPill.setAttribute('aria-expanded', 'false');
+				return;
+			}
+			renderGoalMenu();
+			goalMenu.hidden = false;
+			goalPill.setAttribute('aria-expanded', 'true');
+			placePopup(goalMenu, goalPill);
+		});
+		document.addEventListener('click', (event?: any) => {
+			if (!goalMenu.hidden && !goalMenu.contains(event?.target) && event?.target !== goalPill) {
+				goalMenu.hidden = true;
+				goalPill.setAttribute('aria-expanded', 'false');
+			}
+		});
+	}
 	const taskGraphStop = $('task-graph-stop');
 	if (taskGraphStop) {
 		taskGraphStop.addEventListener('click', () => {
@@ -7404,6 +7432,7 @@ declare global {
 		renderChatNotice();
 		renderContextRing();
 		renderTaskGraphPill();
+		renderGoalPill();
 		syncDelegations();
 		renderTodos();
 		// The snapshot is authoritative about what runs: an idle one drops a session id left over from
@@ -7557,6 +7586,102 @@ declare global {
 	}
 
 	/** The composer pill that opens the Task Graph; hidden until the chat has a graph. */
+	function goalStatusDot(status?: string) {
+		if (status === 'complete') {
+			return 'accepted';
+		}
+		if (status === 'active') {
+			return 'running';
+		}
+		if (status === 'blocked' || status === 'budget_limited' || status === 'usage_limited' || status === 'error') {
+			return 'blocked';
+		}
+		return 'paused';
+	}
+
+	function renderGoalPill() {
+		const wrap = $('goal-wrap');
+		if (!wrap) {
+			return;
+		}
+		const goal = state && state.goal;
+		wrap.hidden = !goal;
+		if (!goal) {
+			const menu = $('goal-menu');
+			if (menu) {
+				menu.hidden = true;
+			}
+			return;
+		}
+		const label = $('goal-pill-label');
+		const statusText =
+			goal.status === 'active'
+				? 'Goal'
+				: goal.status === 'complete'
+					? 'Goal ✓'
+					: goal.status === 'budget_limited'
+						? 'Goal (budget)'
+						: goal.status === 'usage_limited'
+							? 'Goal (limit)'
+							: 'Goal (' + goal.status + ')';
+		if (label) {
+			const budget = goal.tokenBudget > 0 ? ' · ' + formatTokens(goal.tokensUsed || 0) + '/' + formatTokens(goal.tokenBudget) : '';
+			label.textContent = statusText + budget;
+		}
+		const dot = $('goal-pill-dot');
+		if (dot) {
+			dot.dataset.status = goalStatusDot(goal.status);
+		}
+		const button = $('goal-pill');
+		if (button) {
+			const preview = String(goal.objective || '').slice(0, 120);
+			button.dataset.tip = 'Goal (' + goal.status + '): ' + preview;
+			button.setAttribute('aria-label', button.dataset.tip);
+		}
+	}
+
+	function renderGoalMenu() {
+		const menu = $('goal-menu');
+		const pill = $('goal-pill');
+		if (!menu || !state || !state.goal) {
+			return;
+		}
+		const goal = state.goal;
+		const close = () => {
+			menu.hidden = true;
+			if (pill) {
+				pill.setAttribute('aria-expanded', 'false');
+			}
+		};
+		const sendAction = (action: 'set' | 'pause' | 'resume' | 'clear' | 'edit') => {
+			close();
+			post({ type: 'goalAction', action, sessionId: state?.sessionId ?? undefined });
+		};
+		menu.innerHTML = '';
+		const header = document.createElement('div');
+		header.className = 'pill-flyout-note';
+		const summary =
+			String(goal.objective || '').slice(0, 180) +
+			(goal.tokenBudget > 0 ? '\nTokens: ' + (goal.tokensUsed || 0) + ' / ' + goal.tokenBudget : '\nTokens: ' + (goal.tokensUsed || 0));
+		header.textContent = summary;
+		menu.append(header);
+		const addBtn = (text: string, action: 'set' | 'pause' | 'resume' | 'clear' | 'edit') => {
+			const btn = document.createElement('button');
+			btn.type = 'button';
+			btn.className = 'pill-choice';
+			btn.textContent = text;
+			btn.onclick = () => sendAction(action);
+			menu.append(btn);
+		};
+		if (goal.status === 'active') {
+			addBtn('Pause goal', 'pause');
+		} else if (goal.status !== 'complete') {
+			addBtn('Resume goal', 'resume');
+		}
+		addBtn('Edit goal…', 'edit');
+		addBtn('Clear goal', 'clear');
+	}
+
 	function renderTaskGraphPill() {
 		const wrap = $('task-graph-wrap');
 		if (!wrap) {
@@ -7761,6 +7886,12 @@ declare global {
 					if (deleteMode && taskWorkInFlight()) {
 						exitDeleteMode();
 					}
+				}
+				break;
+			case 'goal':
+				if (state && (message.sessionId === undefined || message.sessionId === state.sessionId)) {
+					state.goal = message.goal || null;
+					renderGoalPill();
 				}
 				break;
 			case 'delete-mode':

@@ -87,7 +87,8 @@ export function resolveThinking(input: ThinkingInput): ResolvedThinking {
 	if (encoding.requiresFacts && !advertised) {
 		return { mode: 'provider', display: false, ...(pick === 'auto' ? {} : { clamped: { pick, to: 'off' } }) };
 	}
-	if (pick === 'auto') {
+	if (pick === 'auto' || pick === 'persistent') {
+		// `persistent` is a harness-owned long-running mode, not an endpoint reasoning rung.
 		return { mode: 'provider', display, ...(shape ? { shape } : {}) };
 	}
 	const ladder = thinkingLadder(model, encoding);

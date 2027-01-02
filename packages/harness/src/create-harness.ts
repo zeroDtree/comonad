@@ -11,6 +11,7 @@ import { commandsPlugin } from './services/commands';
 import { dangerReviewPlugin } from './services/danger-review';
 import { decisionsPlugin } from './services/decisions';
 import { graphPlugin } from './services/graph';
+import { goalsPlugin } from './services/goals';
 import { hooksPlugin } from './services/hooks';
 import { modelPlugin } from './services/model';
 import { createModelBridgePlugin, type ModelBridgeOptions } from './services/model-bridge-client';
@@ -29,6 +30,7 @@ import { tokenizersPlugin } from './services/tokenizers';
 import { toolsPlugin } from './services/tools';
 import { usagePlugin } from './services/usage';
 import { fsTools } from './tools/fs';
+import { goalTools } from './tools/goal';
 import { mathTools } from './tools/math';
 import { messageTools } from './tools/message';
 import { askTools, memoryTools, skillTools } from './tools/misc';
@@ -70,9 +72,11 @@ export const CORE_PLUGINS: Record<string, Plugin> = {
 	graph: graphPlugin,
 	mailbox: mailboxPlugin,
 	orchestrator: orchestratorPlugin,
+	goals: goalsPlugin,
 	agent: agentPlugin,
 	runs: runsPlugin,
 	'tools-fs': fsTools,
+	'tools-goal': goalTools,
 	'tools-shell': shellTools,
 	'tools-plan': planTools,
 	'tools-todo': todoTools,
@@ -126,6 +130,9 @@ export const CORE_ROWS: PluginRow[] = [
 	// the agent because the agent reads the graph when it builds a turn and closes over the service.
 	{ id: 'mailbox', group: 'kernel' },
 	{ id: 'orchestrator', group: 'kernel' },
+	// Persisted thread goals and automatic continuation. Mounted before the agent so prompt building
+	// and turn lifecycle hooks see the service without a circular dependency.
+	{ id: 'goals', group: 'kernel' },
 	{ id: 'agent', group: 'kernel' },
 	// The durable run engine sits between the agent and the orchestration tools: it is the only
 	// subagent spawner, and the tools call it rather than awaiting a batch themselves.
@@ -133,6 +140,7 @@ export const CORE_ROWS: PluginRow[] = [
 
 	// Tool providers.
 	{ id: 'tools-fs', group: 'tools' },
+	{ id: 'tools-goal', group: 'tools' },
 	{ id: 'tools-shell', group: 'tools' },
 	{ id: 'tools-plan', group: 'tools' },
 	{ id: 'tools-todo', group: 'tools' },
@@ -222,6 +230,7 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
 				}
 				if (recover) {
 					await ctx.runs.recover(id);
+					ctx.get('goals')?.recover(id);
 				}
 				return ctx.sessions.claim(id);
 			},

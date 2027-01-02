@@ -11,7 +11,7 @@ import {
 import { listSessions, type Harness, type Session } from '@comonad/harness';
 import { version } from '../../package.json';
 import { NodeHost, startHarness, type NodeOptions } from '@comonad/host-node';
-import { capabilities, extension, pending, requireIdle, review, reviewParams, sessionParam, taskGraph } from './extensions';
+import { capabilities, extension, goalState, pending, requireIdle, review, reviewParams, sessionParam, taskGraph } from './extensions';
 import { readPrompt } from './prompt';
 import { Updates } from './updates';
 
@@ -187,6 +187,13 @@ class Sessions {
 				}
 				const app = await this.harness();
 				return taskGraph(host, app, app.ctx.agent.liveSession(params) ?? app.ctx.sessions.require(params));
+			}))
+			.onRequest(extension.goal, sessionParam, ({ params }) => this.handle(async () => {
+				if (!this.opened.has(params)) {
+					throw RequestError.sessionNotFound(params);
+				}
+				const app = await this.harness();
+				return goalState(host, app, app.ctx.agent.liveSession(params) ?? app.ctx.sessions.require(params));
 			}));
 		if (host.trusted() && host.options.write) {
 			server.onRequest(extension.pending, sessionParam, ({ params }) =>

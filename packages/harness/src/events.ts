@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import type { ContextSnapshot, ContextWindowSource } from './lib/context-card';
+import type { ThreadGoal } from './lib/goals';
 import type { ApprovalDecision, ApprovalRequest, AttachmentPart, ImagePart, NoticeDetail, QuestionRequest, ToolCall, TurnRef } from './lib/types';
 import type { TaskBoard } from './lib/task-graph';
 import type { SessionUsage } from './services/sessions';
@@ -33,7 +34,13 @@ declare module 'cordis' {
 		 * child request.
 		 */
 		'agent/estimate'(ref: TurnRef, estimated: { usage: SessionUsage; turnIndex: number; estimateTokens: number; window: number; windowSource: ContextWindowSource; context: ContextSnapshot }): void;
-		'agent/turn-end'(ref: TurnRef, detail?: { trigger?: string; stopped?: boolean }): void;
+		/** A model request completed with token usage (emitted for both root and delegated child requests). */
+		'agent/tokens'(ref: TurnRef, detail: { rootSessionId: string; tokens: number; isChild: boolean }): void;
+		'agent/turn-end'(ref: TurnRef, detail?: { trigger?: string; stopped?: boolean; failed?: boolean; error?: string; usageLimit?: boolean; emptyResponse?: boolean }): void;
+		/** A root chat's persisted goal was created or updated. */
+		'goal/updated'(sessionId: string, goal: ThreadGoal): void;
+		/** A root chat's persisted goal was cleared. */
+		'goal/cleared'(sessionId: string): void;
 		/** A subagent created its own conversation; the parent card links to it. */
 		'agent/subagent-start'(ref: TurnRef, info: { callId?: string; id: string; name: string; description?: string }): void;
 		/** A subagent session gained a step, finished, or failed: an open child view repaints. */

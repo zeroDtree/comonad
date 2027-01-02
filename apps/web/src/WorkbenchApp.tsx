@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-	Command,
 	History,
 	PanelLeft,
 	PanelRight,
 	Plus,
-	Settings,
 	Trash2,
-	Wifi,
 	WifiOff,
 	X,
 } from 'lucide-react';
@@ -447,31 +444,51 @@ export function WorkbenchApp() {
 		return () => clearTimeout(timer);
 	}, [sessionQuery, sessionScope, rpc]);
 
-	const handleShortcut = useCallback((e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) => {
+	const toggleRightDock = useCallback(() => {
+		if (rightOpen) {
+			setRightOpen(false);
+		} else if (rightTabs.length > 0) {
+			setRightOpen(true);
+		} else {
+			openTab({ id: 'review', kind: 'review', title: 'Review Changes' });
+		}
+	}, [rightOpen, rightTabs.length, openTab]);
+
+	const handleShortcut = useCallback((e: { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) => {
 		const mod = e.metaKey || e.ctrlKey;
+		const lower = e.key.toLowerCase();
+		const code = e.code;
 		if (e.key === 'Escape') {
 			if (promptQueue.length > 0) { return; }
 			if (paletteOpen) { setPaletteOpen(false); }
 			else if (settingsOpen) { setSettingsOpen(false); }
-		} else if (mod && e.key.toLowerCase() === 'k') {
+		} else if (mod && !e.altKey && lower === 'k') {
 			setPaletteOpen(v => !v);
-		} else if (mod && e.key.toLowerCase() === 'b') {
+		} else if (mod && !e.altKey && lower === 'b') {
 			setSidebarOpen(v => !v);
-		} else if (mod && e.key === ',') {
+		} else if (mod && !e.altKey && e.key === ',') {
 			setSettingsOpen(v => !v);
+		} else if (mod && e.altKey && (code === 'KeyB' || lower === 'b')) {
+			toggleRightDock();
 		} else if (mod && e.altKey && e.key === '.') {
 			postToGuest('chat', CHAT_CLIENT_ID, { type: 'stop' });
-		} else if (mod && e.altKey && e.key.toLowerCase() === 'd') {
+		} else if (mod && e.altKey && (code === 'KeyD' || lower === 'd')) {
 			openTab({ id: 'review', kind: 'review', title: 'Review Changes' });
-		} else if (mod && e.altKey && e.key.toLowerCase() === 'n') {
+		} else if (mod && e.altKey && (code === 'KeyN' || lower === 'n')) {
 			postToGuest('chat', CHAT_CLIENT_ID, { type: 'newSession' });
 		}
-	}, [promptQueue.length, paletteOpen, settingsOpen, postToGuest, openTab]);
+	}, [promptQueue.length, paletteOpen, settingsOpen, postToGuest, openTab, toggleRightDock]);
 
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
 			const lower = e.key.toLowerCase();
-			if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && (['k', 'b', ','].includes(lower) || (e.altKey && ['.', 'd', 'n'].includes(lower))))) {
+			const code = e.code;
+			const isGlobal = e.key === 'Escape'
+				|| ((e.metaKey || e.ctrlKey) && (
+					(!e.altKey && ['k', 'b', ','].includes(lower))
+					|| (e.altKey && (e.key === '.' || ['KeyB', 'KeyD', 'KeyN'].includes(code) || ['b', 'd', 'n'].includes(lower)))
+				));
+			if (isGlobal) {
 				if (e.key !== 'Escape') { e.preventDefault(); }
 				handleShortcut(e);
 			}
@@ -569,7 +586,6 @@ export function WorkbenchApp() {
 								onQueryChange={setSessionQuery}
 								onScopeChange={(scope) => { setSessionScope(scope); void loadSessions(scope).catch(reportError); }}
 								onNewSession={() => postToGuest('chat', CHAT_CLIENT_ID, { type: 'newSession' })}
-								onOpenSettings={() => setSettingsOpen(true)}
 								onOpenWorkspace={window.comonadDesktop?.pickDirectory ? () => void openWorkspaceDialog() : undefined}
 								onSwitchSession={(id) => postToGuest('chat', CHAT_CLIENT_ID, { type: 'switchSession', id })}
 								onRenameSession={(id, title) => {
@@ -635,15 +651,19 @@ export function WorkbenchApp() {
 						{bootstrap?.readOnly && <span className="badge badge-warn">Terminal approval</span>}
 					</div>
 					<div className="header-right">
-						<button type="button" className="icon-btn" title="Recent chats" aria-label="Recent chats" onClick={() => runUiAction('toggleHistory')}><History size={15} /></button>
+						{!sidebarOpen && (
+							<>
+								<button type="button" className="icon-btn" title="Recent chats" aria-label="Recent chats" onClick={() => runUiAction('toggleHistory')}><History size={15} /></button>
+								<button type="button" className="icon-btn" title="New session" aria-label="New session" onClick={() => postToGuest('chat', CHAT_CLIENT_ID, { type: 'newSession' })}><Plus size={15} /></button>
+							</>
+						)}
+						{connection !== 'connected' && (
+							<span className="badge" title={`Connection: ${connection}`} style={{ color: 'var(--cm-warning)' }}>
+								<WifiOff size={12} />
+							</span>
+						)}
 						<button type="button" className="icon-btn" title="Select messages to delete" aria-label="Select messages to delete" onClick={() => runUiAction('selectMessages')}><Trash2 size={14} /></button>
-						<button type="button" className="icon-btn" title="New session" aria-label="New session" onClick={() => postToGuest('chat', CHAT_CLIENT_ID, { type: 'newSession' })}><Plus size={15} /></button>
-						<button type="button" className="icon-btn" title="Command palette (Cmd/Ctrl+K)" aria-label="Command palette" onClick={() => setPaletteOpen(true)}><Command size={14} /></button>
-						<button type="button" className="icon-btn" title="Settings (Cmd/Ctrl+,)" aria-label="Settings" onClick={() => setSettingsOpen(true)}><Settings size={15} /></button>
-						<span className="badge" title={`Connection: ${connection}`} style={{ color: connection === 'connected' ? 'var(--cm-success)' : 'var(--cm-warning)' }}>
-							{connection === 'connected' ? <Wifi size={12} /> : <WifiOff size={12} />}
-						</span>
-						<button type="button" className={`icon-btn ${rightOpen ? 'active' : ''}`} title="Toggle workbench" aria-label="Toggle workbench" onClick={() => setRightOpen(v => !v)}><PanelRight size={16} /></button>
+						<button type="button" className={`icon-btn ${rightOpen ? 'active' : ''}`} title="Toggle workbench (Cmd/Ctrl+Alt+B)" aria-label="Toggle workbench" onClick={toggleRightDock}><PanelRight size={16} /></button>
 					</div>
 				</header>
 				<div style={{ flex: 1, minHeight: 0, position: 'relative' }}>

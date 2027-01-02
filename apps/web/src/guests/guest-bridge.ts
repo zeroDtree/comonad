@@ -113,22 +113,23 @@ window.addEventListener('message', (event: MessageEvent) => {
 	}
 }, true);
 
-// Forward global workbench shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+B, Cmd/Ctrl+,) up to the parent shell.
+// Forward global workbench shortcuts (Cmd/Ctrl+K, Cmd/Ctrl+B, Cmd/Ctrl+Alt+B, Cmd/Ctrl+,) up to the parent shell.
 window.addEventListener('keydown', (event: KeyboardEvent) => {
 	if (window.parent === window || event.isComposing) {
 		return;
 	}
 	const mod = event.metaKey || event.ctrlKey;
+	const lower = event.key.toLowerCase();
+	const code = event.code;
 	if (
-		(mod && event.key.toLowerCase() === 'k')
-		|| (mod && event.key.toLowerCase() === 'b')
-		|| (mod && event.key === ',')
-		|| (mod && event.altKey && (event.key === '.' || event.key.toLowerCase() === 'd' || event.key.toLowerCase() === 'n'))
+		(mod && !event.altKey && (lower === 'k' || lower === 'b' || event.key === ','))
+		|| (mod && event.altKey && (event.key === '.' || code === 'KeyB' || code === 'KeyD' || code === 'KeyN' || lower === 'b' || lower === 'd' || lower === 'n'))
 	) {
 		event.preventDefault();
 		window.parent.postMessage({
 			__comonadShortcut: true,
 			key: event.key,
+			code,
 			metaKey: event.metaKey,
 			ctrlKey: event.ctrlKey,
 			altKey: event.altKey,

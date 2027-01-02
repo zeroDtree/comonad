@@ -254,6 +254,7 @@ export function registerDesktopGuestRoutes(rpc: RpcRouter, deps: GuestServerDeps
 			mkdirSync(resolve(file, '..'), { recursive: true });
 			const current = readSettings(file).data;
 			writeSettings(file, { ...current, ...patch });
+			host.reloadSettings();
 			ctx.emit?.('settings/changed');
 		};
 
@@ -581,6 +582,7 @@ export function registerDesktopGuestRoutes(rpc: RpcRouter, deps: GuestServerDeps
 		mkdirSync(resolve(full, '..'), { recursive: true });
 		writeFileSync(full, content, 'utf8');
 		if (isAbsoluteConfig) {
+			host.reloadSettings();
 			ctx.emit?.('settings/changed');
 		}
 		if (rawPath.endsWith('SKILL.md')) {

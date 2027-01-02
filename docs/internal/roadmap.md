@@ -25,7 +25,7 @@ Comonad 以 `packages/harness` 为共享内核，分别服务 VS Code、交互�
 
 - [ ] Parallel tool calls：同轮工具并发执行，带写冲突与依赖保护。
 - [ ] 运行中纠偏（steering）：任务执行中插入消息，不打断运行中的工具。
-- [ ] Goals / 自动续跑：持久化目标，结束条件未满足时继续。
+- [x] Goals / 自动续跑：持久化目标，结束条件未满足时继续。
 - [ ] Agent Teams：多代理协作、消息传递、任务分配。
 
 ### 工具

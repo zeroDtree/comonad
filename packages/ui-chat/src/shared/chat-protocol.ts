@@ -35,6 +35,7 @@ export type ChatGuestMessage =
 	| { type: 'closeSubagent' }
 	| { type: 'openTaskGraph' }
 	| { type: 'closeTaskGraph' }
+	| { type: 'goalAction'; action: 'set' | 'pause' | 'resume' | 'clear' | 'edit'; objective?: string; tokenBudget?: number | null; sessionId?: string }
 	| { type: 'search'; query?: string }
 	| { type: 'loadOlder'; before?: number; sessionId?: string }
 	| { type: 'rebuildSummary'; sessionId?: string }

@@ -139,7 +139,7 @@ export interface WebApiState {
 	readonly publish: (type: string, payload?: Record<string, unknown>) => void;
 	readonly runTurn: (
 		sessionId: string,
-		input: { text: string; references?: unknown[]; referenceSpans?: unknown[]; attachments?: unknown[] } | { resume: true },
+		input: { text: string; references?: unknown[]; referenceSpans?: unknown[]; attachments?: unknown[]; trigger?: string } | { resume: true },
 		turnId: string,
 		abort: AbortController,
 	) => Promise<void>;
@@ -670,6 +670,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 			},
 			todos: services.agent.todos(session.id).map((todo: any) => ({ status: todo.status, text: state.mask(todo.text) })),
 			taskBoard: services.orchestrator.board(session),
+			goal: session.goal ?? null,
 		};
 	});
 
@@ -811,12 +812,17 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		if (state.active.has(sessionId)) {
 			throw new RpcError('busy', 409, 'Stop the active turn first.');
 		}
-		const replayed = ctx.sessions.replayLast(sessionId);
+		const session = ensureSession(state, sessionId);
+		const turns = turnsOf(session.transcript, 0, session.notes ?? []);
+		const tail = turns[turns.length - 1];
+		if (!tail) {
+			throw new RpcError('invalid_request', 400, 'There is nothing to regenerate yet.');
+		}
 		const turnId = randomUUID();
 		const abort = new AbortController();
 		state.active.set(sessionId, { turnId, abort });
-		state.publish('turn.start', { sessionId, turnId, text: state.mask(replayed.text) });
-		void state.runTurn(sessionId, { text: replayed.text }, turnId, abort).finally(() => {
+		state.publish('turn.start', { sessionId, turnId, text: '[regenerate]', replaces: tail.index });
+		void state.runTurn(sessionId, { text: '', trigger: 'regenerate' }, turnId, abort).finally(() => {
 			if (state.active.get(sessionId)?.turnId === turnId) {
 				state.active.delete(sessionId);
 			}
@@ -1288,6 +1294,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 			const next = { ...current, ...patch };
 			mkdirSync(resolve(file, '..'), { recursive: true });
 			writeSettings(file, next);
+			host.reloadSettings();
 		}
 		state.publish('settings.updated', { sessionId, scope });
 		return { ok: true };
@@ -1338,6 +1345,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		const next = { ...current, providers: { ...existing, [id]: entry } };
 		mkdirSync(resolve(userFile, '..'), { recursive: true });
 		writeSettings(userFile, next);
+		host.reloadSettings();
 		state.publish('settings.updated', { scope: 'user' });
 		return { id, saved: true };
 	});
@@ -1350,6 +1358,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		const existing = { ...((current.providers as Record<string, unknown> | undefined) ?? {}) };
 		delete existing[id];
 		writeSettings(userFile, { ...current, providers: existing });
+		host.reloadSettings();
 		state.publish('settings.updated', { scope: 'user' });
 		return { id, deleted: true };
 	});
@@ -1688,6 +1697,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 			delete current[key];
 			mkdirSync(resolve(file, '..'), { recursive: true });
 			writeSettings(file, current);
+			host.reloadSettings();
 		}
 		state.publish('settings.updated', { scope });
 		return { ok: true };
@@ -1703,36 +1713,19 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 	});
 
 	rpc.register('settings', 'probeProviders', {}, async () => {
-		const userFile = host.settingsPath('user');
-		const parsed = sanitizeProviderLayer(readSettings(userFile).data.providers);
+		const entries = providersOf(ctx.settings.get());
 		const results: { id: string; ok: boolean; models: number; error?: string }[] = [];
-		for (const [id, entry] of Object.entries(parsed.providers)) {
-			if (!entry?.base) {
-				results.push({ id, ok: false, models: 0, error: 'Missing base URL' });
-				continue;
-			}
-			const url = entry.base.replace(/\/+$/, '') + '/models';
+		for (const entry of entries) {
 			try {
-				const envName = Array.isArray(entry.keyEnv) ? entry.keyEnv[0] : entry.keyEnv;
-				const key = host.files.secret(providerSecretKey(entry.base)) || (envName ? process.env[envName] : undefined);
-				const controller = new AbortController();
-				const timer = setTimeout(() => controller.abort(), 5_000);
-				try {
-					const res = await fetch(url, {
-						headers: key ? { Authorization: `Bearer ${key}` } : {},
-						signal: controller.signal,
-					});
-					if (!res.ok) {
-						results.push({ id, ok: false, models: 0, error: `HTTP ${res.status}` });
-					} else {
-						const body = await res.json().catch(() => ({})) as { data?: unknown[] };
-						results.push({ id, ok: true, models: Array.isArray(body.data) ? body.data.length : 0 });
-					}
-				} finally {
-					clearTimeout(timer);
-				}
+				const probed = await ctx.model.probeProvider(entry);
+				results.push({
+					id: entry.id,
+					ok: !probed.error,
+					models: probed.models.length,
+					...(probed.error ? { error: state.mask(probed.error) } : {}),
+				});
 			} catch (error) {
-				results.push({ id, ok: false, models: 0, error: state.mask(describe(error)) });
+				results.push({ id: entry.id, ok: false, models: 0, error: state.mask(describe(error)) });
 			}
 		}
 		return { results };
@@ -1746,6 +1739,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		const current = readSettings(file).data;
 		mkdirSync(resolve(file, '..'), { recursive: true });
 		writeSettings(file, { ...current, mcpServers: servers });
+		host.reloadSettings();
 		await services.mcp.reload?.();
 		state.publish('settings.updated', { scope });
 		return { servers: ctx.mcp.status(), saved: true };
@@ -1789,6 +1783,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		const current = readSettings(file).data;
 		mkdirSync(resolve(file, '..'), { recursive: true });
 		writeSettings(file, { ...current, prompts });
+		host.reloadSettings();
 		state.publish('settings.updated', { scope });
 		return { saved: true, prompts };
 	});
@@ -1813,6 +1808,7 @@ export function registerWebRpcRoutes(rpc: RpcRouter, state: WebApiState): void {
 		const current = readSettings(file).data;
 		mkdirSync(resolve(file, '..'), { recursive: true });
 		writeSettings(file, { ...current, toolPrompts });
+		host.reloadSettings();
 		state.publish('settings.updated', { scope });
 		return { saved: true, toolPrompts };
 	});

@@ -4,6 +4,7 @@ import {
 	APPROVAL_RESPONSE_LABELS,
 	type CommandSpec,
 	DANGER_LABELS,
+	formatGoalSummary,
 	formatSkillSummary,
 	formatUsage,
 	isLoopbackBase,
@@ -87,6 +88,8 @@ const HELP = [
 	'| `/init` | create a COMONAD.md project instruction file |',
 	'| `/export` | export this session as markdown |',
 	'| `/resume` | resume a suspended turn |',
+	'| `/persistent` | toggle persistent mode (rolling 24h long-running mode) |',
+	'| `/goal [objective|edit|pause|resume|clear|status]` | enable persistent mode (bare) or manage the persisted goal |',
 	'| `/continue` | continue the last message |',
 	'| `/impersonate` | write your next message for you |',
 	'| `/swipe` | generate another version of the last reply |',
@@ -353,8 +356,106 @@ export function slashCommands(ctx: Context): void {
 	register('regenerate', 'Generate the last reply again', () => ({ done: false, text: '', trigger: 'regenerate' }));
 	register('quiet', 'Generate a reply without adding it to the transcript', (args) => ({ done: false, text: args, trigger: 'quiet' }), '[text]');
 
+	register('persistent', 'Toggle persistent mode for long-running tasks', (_args, surface) => {
+		const session = ctx.sessions.active();
+		if (!session) {
+			surface.markdown('No active session yet.');
+			return { done: true };
+		}
+		const result = ctx.agent.togglePersistentMode(session.id);
+		surface.markdown(
+			result.enabled
+				? 'Persistent mode **enabled** (24h rolling time budget, refreshes every 12h). Use `/persistent` to turn it off.'
+				: `Persistent mode **disabled**. Reasoning effort restored to \`${result.reasoningEffort}\`.`,
+		);
+		return { done: true };
+	});
+
+	register(
+		'goal',
+		'Enable persistent mode or manage the persisted thread goal',
+		async (args, surface) => {
+			const session = ctx.sessions.active();
+			if (!session) {
+				surface.markdown('No active session yet.');
+				return { done: true };
+			}
+			const trimmed = args.trim();
+			if (!trimmed) {
+				const existing = ctx.goals.get(session.id);
+				if (existing) {
+					surface.markdown(formatGoalSummary(existing));
+					return { done: true };
+				}
+				// Mirror Codex: bare `/goal` can enable persistent mode, while `/persistent` turns it off.
+				const result = ctx.agent.togglePersistentMode(session.id, true);
+				surface.markdown(
+					result.enabled
+						? 'Persistent mode enabled. Send your task, or use `/goal <objective>` to create a persisted goal across turns. Use `/persistent` to turn persistent mode off.'
+						: 'No goal is set. Use `/goal <objective>` to create one.',
+				);
+				return { done: true };
+			}
+			const lower = trimmed.toLowerCase();
+			if (lower === 'status') {
+				const existing = ctx.goals.get(session.id);
+				surface.markdown(existing ? formatGoalSummary(existing) : 'No goal is set. Use `/goal <objective>` to create one.');
+				return { done: true };
+			}
+			if (lower === 'clear') {
+				const cleared = ctx.goals.clear(session.id);
+				surface.markdown(cleared ? 'Goal cleared.' : 'No goal is set.');
+				return { done: true };
+			}
+			if (lower === 'pause') {
+				try {
+					const out = ctx.goals.pause(session.id);
+					surface.markdown(formatGoalSummary(out.goal));
+				} catch (error) {
+					surface.markdown(error instanceof Error ? error.message : String(error));
+				}
+				return { done: true };
+			}
+			if (lower === 'resume') {
+				try {
+					const out = ctx.goals.resume(session.id);
+					surface.markdown(formatGoalSummary(out.goal));
+				} catch (error) {
+					surface.markdown(error instanceof Error ? error.message : String(error));
+				}
+				return { done: true };
+			}
+			if (lower === 'edit') {
+				const existing = ctx.goals.get(session.id);
+				const updated = await vscode.window.showInputBox({
+					title: existing ? 'Edit Goal Objective' : 'Create Goal Objective',
+					value: existing?.objective ?? '',
+					prompt: 'Enter the objective for this session goal',
+				});
+				if (updated === undefined) {
+					return { done: true };
+				}
+				try {
+					const out = ctx.goals.set(session.id, { objective: updated });
+					surface.markdown(formatGoalSummary(out.goal));
+				} catch (error) {
+					surface.markdown(error instanceof Error ? error.message : String(error));
+				}
+				return { done: true };
+			}
+			try {
+				const out = ctx.goals.set(session.id, { objective: trimmed });
+				surface.markdown(formatGoalSummary(out.goal));
+			} catch (error) {
+				surface.markdown(error instanceof Error ? error.message : String(error));
+			}
+			return { done: true };
+		},
+		'[objective|edit|pause|resume|clear|status]',
+	);
+
 }
-slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'scratch'];
+slashCommands.inject = ['commands', 'agent', 'settings', 'sessions', 'model', 'usage', 'host', 'tools', 'decisions', 'catalog', 'scratch', 'goals'];
 
 /** `/skills` with no name: what the user may run, and the SKILL.md files that would not load. */
 function skillListText(ctx: Context): string {

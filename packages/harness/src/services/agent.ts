@@ -39,6 +39,8 @@ import {
 	type RouteFn,
 	type SoftRequest,
 } from '../lib/graph';
+import { asReasoningEffort, isPersistentEffort, PERSISTENT_EFFORT } from '../lib/effort';
+import { formatPersistentBudgetContext, PERSISTENT_MODE_INSTRUCTIONS } from '../lib/goals';
 import { instructionBody, loadInstructions, memoryDir, readMemory } from '../lib/instructions';
 import {
 	isContextOverflow,
@@ -260,6 +262,12 @@ interface Turn {
 	unlink: () => void;
 	done: Promise<void>;
 	resolveDone: () => void;
+	endDetail?: {
+		failed?: boolean;
+		error?: string;
+		usageLimit?: boolean;
+		emptyResponse?: boolean;
+	};
 }
 
 /** What a detached child needs from its root: policy and identity, not the root's live RunState. */
@@ -410,6 +418,9 @@ const QUIET_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
 	'message', // writes the shared mailbox
 	'memory', // appends project memory
 	'todo_write', // edits the chat's todo list
+	'create_goal', // mutates the root chat's persisted goal
+	'get_goal', // reads the root chat's persisted goal
+	'update_goal', // mutates the root chat's persisted goal
 	'delegate', // a subagent may write files under the session policy
 	'resume', // continues a subagent's write work
 ]);
@@ -634,14 +645,64 @@ export class Agent extends Service {
 		await Promise.all(turns.map(turn => turn.done));
 	}
 
-	/** Aborts a low-priority notification turn so a user prompt can take the chat. */
+	/** Aborts a low-priority notification or goal continuation turn so a user prompt can take the chat. */
 	async preemptNotification(sessionId: string): Promise<void> {
 		const turn = this.turns.get(sessionId);
-		if (!turn || turn.trigger !== 'notification') {
+		if (!turn || (turn.trigger !== 'notification' && turn.trigger !== 'goal')) {
 			return;
 		}
-		turn.controller.abort(new Error('a user prompt preempted the task update'));
+		const what = turn.trigger === 'goal' ? 'goal continuation' : 'task update';
+		turn.controller.abort(new Error(`a user prompt preempted the ${what}`));
 		await turn.done;
+	}
+
+	/** Queue steering context to be delivered to the next model step (or next turn if idle). */
+	injectContext(sessionId: string, text: string): void {
+		const trimmed = text.trim();
+		if (!trimmed) {
+			return;
+		}
+		const list = this.pending.get(sessionId) ?? [];
+		list.push(trimmed);
+		this.pending.set(sessionId, list);
+	}
+
+	/**
+	 * Enables or disables persistent mode for a root session, remembering the prior reasoning effort
+	 * so turning persistent mode off restores what the user had selected before.
+	 */
+	togglePersistentMode(sessionId: string, enable?: boolean): { enabled: boolean; reasoningEffort: string } {
+		const session = this.ctx.sessions.require(sessionId);
+		const current = this.ctx.settings.get(session).reasoningEffort;
+		const currentlyOn = isPersistentEffort(current);
+		const nextOn = enable ?? !currentlyOn;
+		if (nextOn === currentlyOn) {
+			if (nextOn && !session.persistentStartedAt) {
+				session.persistentStartedAt = Date.now();
+				this.ctx.sessions.save(session);
+			}
+			return { enabled: currentlyOn, reasoningEffort: current };
+		}
+		if (nextOn) {
+			session.effortBeforePersistent = asReasoningEffort(current);
+			session.reasoningEffort = PERSISTENT_EFFORT;
+			session.persistentStartedAt = Date.now();
+			this.ctx.sessions.save(session);
+			this.ctx.sessions.changed(session.id);
+			this.ctx.emit('settings/changed');
+			return { enabled: true, reasoningEffort: PERSISTENT_EFFORT };
+		}
+		const restored =
+			session.effortBeforePersistent && !isPersistentEffort(session.effortBeforePersistent)
+				? session.effortBeforePersistent
+				: 'auto';
+		session.reasoningEffort = restored === 'auto' ? undefined : restored;
+		delete session.effortBeforePersistent;
+		delete session.persistentStartedAt;
+		this.ctx.sessions.save(session);
+		this.ctx.sessions.changed(session.id);
+		this.ctx.emit('settings/changed');
+		return { enabled: false, reasoningEffort: restored };
 	}
 
 	private endTurn(turn: Turn, stopped = false): void {
@@ -653,7 +714,11 @@ export class Agent extends Service {
 		// after a repaint); an aborted turn is already settled and this is a no-op.
 		turn.controller.abort();
 		turn.resolveDone();
-		this.ctx.emit('agent/turn-end', turn.ref, { trigger: turn.trigger, stopped });
+		this.ctx.emit('agent/turn-end', turn.ref, {
+			trigger: turn.trigger,
+			stopped,
+			...(turn.endDetail ?? {}),
+		});
 	}
 
 	async runTurn(input: TurnInput): Promise<TurnResult> {
@@ -737,9 +802,9 @@ export class Agent extends Service {
 			return { sessionId: session.id, text: 'Error: that message is not a prompt that can be edited.', promptKept: false };
 		}
 		const ref: TurnRef = { sessionId: session.id, surface: input.surface };
-		// A task update is low priority: a real user prompt takes the chat immediately. Only yield
-		// when there is actually a notification turn to preempt; otherwise beginTurn stays synchronous.
-		if (trigger !== 'notification' && this.runningTrigger(session.id) === 'notification') {
+		// A background task update or goal continuation is low priority: a real user prompt takes the chat immediately.
+		const activeTrigger = this.runningTrigger(session.id);
+		if (trigger !== 'notification' && trigger !== 'goal' && (activeTrigger === 'notification' || activeTrigger === 'goal')) {
 			await this.preemptNotification(session.id);
 		}
 		// A continue and an impersonation add no prompt of their own: the conversation is already there,
@@ -768,7 +833,7 @@ export class Agent extends Service {
 							content: text,
 							...(attachments?.length ? { attachments } : {}),
 							...(spans.length ? { referenceSpans: spans } : {}),
-							...(trigger === 'notification'
+							...(trigger === 'notification' || trigger === 'goal'
 								? {
 										synthetic: true as const,
 										origin: 'runtime' as const,
@@ -856,7 +921,7 @@ export class Agent extends Service {
 				contexts.push(...start.contexts);
 			}
 			const submitted =
-				trigger === 'notification'
+				trigger === 'notification' || trigger === 'goal'
 					? { blocked: false, contexts: [] as string[] }
 					: await abortable(
 							turn.signal,
@@ -1269,6 +1334,12 @@ export class Agent extends Service {
 				this.ctx.sessions.changed(session.id);
 			}
 			this.ctx.log.message(`turn failed: ${describe(error)}`);
+			turn.endDetail = {
+				failed: true,
+				error: describe(error),
+				...(error instanceof ModelError && error.code === 'quota' ? { usageLimit: true } : {}),
+				...(error instanceof ModelError && error.code === 'empty_response' ? { emptyResponse: true } : {}),
+			};
 			return {
 				sessionId: session.id,
 				failed: true, text: `Error: ${describe(error)}`,
@@ -1889,11 +1960,17 @@ export class Agent extends Service {
 		}
 		// The run budget counts real spend; without a provider usage event, estimate rather than
 		// treating an unreported request as free.
-		state.budget?.spendTokens(
-			completion.usage
-				? completion.usage.input + completion.usage.output
-				: estimateMessages(messages) + estimateTokens(completion.message.content),
-		);
+		const spentTokens = completion.usage
+			? completion.usage.input + completion.usage.output
+			: estimateMessages(messages) + estimateTokens(completion.message.content);
+		state.budget?.spendTokens(spentTokens);
+		if (spentTokens > 0) {
+			this.ctx.emit('agent/tokens', state.ref, {
+				rootSessionId: state.rootSessionId,
+				tokens: spentTokens,
+				isChild: state.rootSessionId !== state.sessionId,
+			});
+		}
 		if (completion.usage && session) {
 			session.usage.inputTokens += completion.usage.input;
 			session.usage.outputTokens += completion.usage.output;
@@ -2319,6 +2396,12 @@ export class Agent extends Service {
 			}
 			this.ctx.log.message(`turn failed: ${describe(error)}`);
 			this.ctx.audit.write(session.id, { kind: 'error', message: describe(error) });
+			turn.endDetail = {
+				failed: true,
+				error: describe(error),
+				...(error instanceof ModelError && error.code === 'quota' ? { usageLimit: true } : {}),
+				...(error instanceof ModelError && error.code === 'empty_response' ? { emptyResponse: true } : {}),
+			};
 			// A swipe or a regenerate that failed keeps the exchange it replaced: the chat is left with
 			// the reply it had, not with a prompt whose answer was thrown away.
 			if (state.restore) {
@@ -3022,11 +3105,23 @@ export class Agent extends Service {
 				results[index] ??= stopped(call);
 			});
 			const messages = results.filter((message): message is Message => message !== null);
+			const nextMessages = [...state.messages, ...messages];
+			const pendingSteering = this.pending.get(state.sessionId);
+			if (pendingSteering?.length) {
+				this.pending.delete(state.sessionId);
+				nextMessages.push({
+					role: 'user',
+					content: pendingSteering.join('\n\n'),
+					synthetic: true,
+					origin: 'runtime',
+					at: Date.now(),
+				} as Message);
+			}
 			return {
 				...state,
 				toolCalls: [],
 				traces: undefined,
-				messages: [...state.messages, ...messages],
+				messages: nextMessages,
 				transcript: [...state.transcript, ...messages],
 			};
 		});
@@ -4175,6 +4270,21 @@ export class Agent extends Service {
 			const state = this.ctx.orchestrator.state(session);
 			if (state) {
 				runtime.push(state);
+			}
+		}
+		if (!session.parentId && !session.subagent) {
+			const effectiveEffort = this.ctx.settings.get(session).reasoningEffort;
+			if (isPersistentEffort(effectiveEffort)) {
+				if (!session.persistentStartedAt) {
+					session.persistentStartedAt = Date.now();
+				}
+				const budget = formatPersistentBudgetContext(session.persistentStartedAt);
+				runtime.push(`<persistent_mode>\n${PERSISTENT_MODE_INSTRUCTIONS}\n</persistent_mode>`);
+				runtime.push(budget.text);
+			}
+			const goalContext = this.ctx.get('goals')?.runtimeContext(session);
+			if (goalContext) {
+				runtime.push(goalContext);
 			}
 		}
 		if (contexts.length) {

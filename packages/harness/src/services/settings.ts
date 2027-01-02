@@ -809,6 +809,8 @@ export interface SessionSettingsSource {
 	settings?: Record<string, unknown>;
 	contextForm?: ContextForm;
 	reasoningEffort?: ReasoningEffort;
+	effortBeforePersistent?: ReasoningEffort;
+	persistentStartedAt?: number;
 	contextWindow?: number;
 }
 
@@ -1293,13 +1295,24 @@ export class Settings extends Service {
 				continue;
 			}
 			if (key === 'reasoningEffort') {
+				const previous = session.reasoningEffort;
 				if (value === undefined) {
 					if (session.reasoningEffort !== undefined) {
 						delete session.reasoningEffort;
 						changed = true;
 					}
+					delete session.effortBeforePersistent;
+					delete session.persistentStartedAt;
 				} else {
-					session.reasoningEffort = value as ReasoningEffort;
+					const next = value as ReasoningEffort;
+					if (next === 'persistent' && previous !== 'persistent') {
+						session.effortBeforePersistent = previous ?? 'auto';
+						session.persistentStartedAt = Date.now();
+					} else if (next !== 'persistent' && previous === 'persistent') {
+						delete session.effortBeforePersistent;
+						delete session.persistentStartedAt;
+					}
+					session.reasoningEffort = next;
 					changed = true;
 				}
 				continue;

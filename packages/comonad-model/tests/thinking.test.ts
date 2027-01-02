@@ -31,6 +31,14 @@ suite('thinking resolution', () => {
 		assert.strictEqual(out.display, true);
 	});
 
+	test('persistent resolves to provider default without clamping warnings', () => {
+		const out = resolve({ pick: 'persistent', model: full });
+		assert.strictEqual(out.mode, 'provider');
+		assert.strictEqual(out.level, undefined);
+		assert.strictEqual(out.clamped, undefined);
+		assert.strictEqual(out.display, true);
+	});
+
 	test('none turns thinking off where a switch exists, and carries the companion level', () => {
 		const out = resolve({ pick: 'none', model: { ...full, toggle: true }, encoding: anthropic });
 		assert.strictEqual(out.mode, 'off');

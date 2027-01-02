@@ -140,6 +140,13 @@ ${assetStyles}
 					<span id="task-graph-dot" class="tg-pill-dot"></span>
 				</button>
 			</div>
+			<div class="pill" id="goal-wrap" data-control="goal" hidden>
+				<button id="goal-pill" class="pill-trigger" type="button" aria-haspopup="true" aria-expanded="false" data-tip="Manage active goal">
+					<span class="pill-label" id="goal-pill-label">Goal</span>
+					<span id="goal-pill-dot" class="tg-pill-dot"></span>
+				</button>
+				<div class="pill-menu" id="goal-menu" hidden></div>
+			</div>
 			<!-- What belongs at the right edge of the box: the chips, the generation menu and Send. -->
 			<div id="sendbar">
 				<button id="context-ring" class="context-ring" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="context-card" data-tip="Show context usage" hidden>

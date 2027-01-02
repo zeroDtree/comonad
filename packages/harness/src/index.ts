@@ -54,6 +54,43 @@ export {
 	type SessionOwnershipStore,
 } from './services/session-ownership';
 export { type Deletion, inWorkspace, listSessions, markForRestore, type Session, type SessionUsage } from './services/sessions';
+export {
+	GOAL_BLOCKED_AUDIT_THRESHOLD,
+	GOAL_EMPTY_RESPONSE_THRESHOLD,
+	GOAL_FAILURE_THRESHOLD,
+	GOAL_STATUSES,
+	GOAL_TOOL_NAMES,
+	MAX_GOAL_OBJECTIVE_CHARS,
+	buildGoalBudgetLimitNotice,
+	buildGoalContext,
+	buildGoalContinuationPrompt,
+	buildGoalObjectiveUpdatedNotice,
+	createThreadGoal,
+	formatGoalNoticeCard,
+	formatGoalStatusLabel,
+	formatGoalSummary,
+	formatGoalUsageReport,
+	isGoalBudgetExceeded,
+	isGoalStatus,
+	isGoalTrackingStatus,
+	isResumableGoalStatus,
+	isTerminalGoalStatus,
+	remainingGoalTokens,
+	sanitizeThreadGoal,
+	validateGoalObjective,
+	validateGoalTokenBudget,
+	type GoalStatus,
+	type GoalTurnOutcome,
+	type ThreadGoal,
+} from './lib/goals';
+export {
+	PERSISTENT_EFFORT,
+	PERSISTENT_REFRESH_INTERVAL_SECONDS,
+	PERSISTENT_TURN_BUDGET_SECONDS,
+	asReasoningEffort,
+	isPersistentEffort,
+} from './lib/effort';
+export type { Goals, GoalSetInput, GoalUpdateOutcome } from './services/goals';
 export type { SessionPolicy, TurnRef, ApprovalRequest, QuestionRequest } from './lib/types';
 export type { TurnInput, TurnResult } from './services/agent';
 export { createModelBridgePlugin, ModelBridgeClient, type ModelBridgeOptions } from './services/model-bridge-client';

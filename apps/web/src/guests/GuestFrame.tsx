@@ -19,7 +19,7 @@ interface GuestFrameProps {
 	className?: string;
 	onPostMessage: (kind: GuestKind, clientId: string, path: string | undefined, message: unknown) => void;
 	onReady?: (clientId: string, post: (message: unknown) => void) => void | (() => void);
-	onShortcut?: (event: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) => void;
+	onShortcut?: (event: { key: string; code?: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) => void;
 }
 
 export function GuestFrame({
@@ -99,6 +99,7 @@ export function GuestFrame({
 			if (data.__comonadShortcut === true) {
 				callbacksRef.current.onShortcut?.({
 					key: String(data.key ?? ''),
+					code: typeof data.code === 'string' ? data.code : undefined,
 					metaKey: Boolean(data.metaKey),
 					ctrlKey: Boolean(data.ctrlKey),
 					altKey: Boolean(data.altKey),

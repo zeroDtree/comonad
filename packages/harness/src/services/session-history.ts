@@ -22,6 +22,9 @@ export interface HistoryRow {
 /** Index all unread work, even if notifications are disabled until the next launch. */
 export function needsRecovery(session: Session, notifications: boolean): boolean {
 	const graph = session.taskGraph;
+	if (session.goal?.status === 'active') {
+		return true;
+	}
 	return Boolean(graph && (hasActiveWork(session) ||
 		(graph.mode === 'auto' && readyNodes(graph).length > 0) ||
 		(notifications && Array.isArray(session.inbox) && session.inbox.some(item => item && !item.readAt))));

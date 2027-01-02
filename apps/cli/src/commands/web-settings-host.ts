@@ -246,14 +246,19 @@ export class WebSettingsHost {
 		this.postToClient(null, msg);
 	}
 
-	private pluginDependencies(): Record<string, unknown>[] {
+	private pluginDependencies(): { id: string; status: string; needs?: string[]; usedBy: string[]; tree: string }[] {
 		try {
 			const pluginService = this.ctx.get?.('plugins');
-			const raw = pluginService?.rows?.() ?? [];
-			return (Array.isArray(raw) ? raw : []).map((node: any) => ({
+			const raw = (pluginService?.rows?.() ?? []) as any[];
+			const nodes = raw.map((row) => ({
+				id: String(row.id ?? ''),
+				status: typeof pluginNodeStatus === 'function' ? pluginNodeStatus(row) : (row.status ?? 'off'),
+				needs: Array.isArray(row.needs) ? row.needs : Array.isArray(row.requires) ? row.requires : [],
+				usedBy: Array.isArray(row.usedBy) ? row.usedBy : [],
+			}));
+			return nodes.map((node) => ({
 				...node,
-				status: typeof pluginNodeStatus === 'function' ? pluginNodeStatus(node) : node.status,
-				tree: typeof pluginTree === 'function' ? pluginTree(raw, String(node.id ?? '')) : '',
+				tree: typeof pluginTree === 'function' ? pluginTree(nodes as never, node.id) : '',
 			}));
 		} catch {
 			return [];
@@ -867,7 +872,7 @@ export class WebSettingsHost {
 					await pluginHost?.reload?.();
 					this.ok(clientId, reqId, 'Reloaded plugins.');
 				} else if (action === 'toggle' && message.id) {
-					await pluginHost?.toggle?.(message.id, Boolean(message.disabled));
+					await pluginHost?.set?.(String(message.id), { disabled: Boolean(message.disabled) });
 					this.ok(clientId, reqId, `${message.disabled ? 'Disabled' : 'Enabled'} ${message.id}.`);
 				} else if (action === 'uninstall' && message.id) {
 					const choice = await this.ui.confirm({
@@ -896,13 +901,13 @@ export class WebSettingsHost {
 			}
 			case 'pluginTree': {
 				const id = String(message.id ?? '');
-				const deps = this.pluginDependencies();
-				const row = deps.find((r: any) => r.id === id);
+				const nodes = this.pluginDependencies();
+				const row = nodes.find(r => r.id === id);
 				this.postToClient(clientId, {
 					type: 'pluginTree',
 					requestId: reqId,
 					id,
-					text: JSON.stringify(row ?? {}, null, 2),
+					text: row?.tree || JSON.stringify(row ?? {}, null, 2),
 				});
 				return;
 			}

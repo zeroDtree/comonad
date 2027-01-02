@@ -212,6 +212,16 @@ export class Updates {
 			ctx.on('orchestrator/changed', (id, board) => {
 				if (id === this.sessionId) { this.plan(board); }
 			}),
+			ctx.on('goal/updated', (id, goal) => {
+				if (id === this.sessionId && this.capabilities.session?.notices) {
+					this.send({ sessionUpdate: 'notice', severity: 'info', title: this.redact.text(`Goal (${goal.status}): ${goal.objective.slice(0, 140)}`) });
+				}
+			}),
+			ctx.on('goal/cleared', (id) => {
+				if (id === this.sessionId && this.capabilities.session?.notices) {
+					this.send({ sessionUpdate: 'notice', severity: 'info', title: 'Goal cleared' });
+				}
+			}),
 			ctx.on('agent/token', (ref, chunk) => {
 				if (matched(ref)) {
 					this.streamed ||= !!chunk;

@@ -2,7 +2,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Harness } from '@comonad/harness';
-import { formatTokens, userSkills } from '@comonad/harness/host';
+import { formatGoalSummary, formatTokens, userSkills } from '@comonad/harness/host';
 import { isPriced } from '@comonad/model';
 import type { NodeHost } from '@comonad/host-node';
 import type { WebUiPrompt } from './web-ui-prompt';
@@ -36,6 +36,8 @@ const HELP_TEXT = [
 	'| `/init` | Create `COMONAD.md` project instructions file |',
 	'| `/export` | Export this session as Markdown |',
 	'| `/resume` | Resume a suspended turn |',
+	'| `/persistent` | Toggle persistent mode (rolling 24h long-running mode) |',
+	'| `/goal [objective|edit|pause|resume|clear|status]` | Enable persistent mode (bare) or manage the persisted goal |',
 	'| `/continue` | Continue generating |',
 	'| `/impersonate` | Draft the next user message into the composer |',
 	'| `/swipe` | Generate an alternative reply |',
@@ -103,14 +105,34 @@ export function registerDesktopSlashCommands(
 
 	const register = (name: string, description: string, handler: (args: string, api: any) => Promise<SlashResult> | SlashResult) => {
 		try {
-			commands.register(name, description, async (args: string, api: any) => handler(args ?? '', api));
+			commands.register({
+				name,
+				description,
+				run: async (args: string, surface: { markdown(text: string): void; progress(text: string): void }) => {
+					const out = await handler(args ?? '', { surface, session: ctx.sessions.active() });
+					if (out.done) {
+						return {
+							done: true,
+							...(out.createdSessionId ? { createdSessionId: out.createdSessionId } : {}),
+							...(out.text ? { result: out.text } : {}),
+						};
+					}
+					return {
+						done: false,
+						...(out.text !== undefined ? { text: out.text } : {}),
+						...(out.trigger ? { trigger: out.trigger } : {}),
+						...(out.policy ? { policy: out.policy } : {}),
+					};
+				},
+			});
 		} catch {
 			// Skip if already registered by core.
 		}
 	};
 
 	register('help', 'List commands', () => {
-		const extra = commands.help?.() ? '\n\n' + commands.help() : '';
+		const extraRows = commands.help?.();
+		const extra = Array.isArray(extraRows) && extraRows.length ? '\n\n' + extraRows.join('\n') : '';
 		return {
 			done: true,
 			text: HELP_TEXT + extra + '\n\nCustom commands live under `.comonad/commands/*.md`.',
@@ -328,4 +350,82 @@ export function registerDesktopSlashCommands(
 	register('swipe', 'Generate an alternative reply', () => ({ done: false, text: '', trigger: 'swipe' }));
 	register('regenerate', 'Regenerate the last reply', () => ({ done: false, text: '', trigger: 'regenerate' }));
 	register('quiet', 'Ask a quiet side question', (args) => ({ done: false, text: args, trigger: 'quiet' }));
+
+	register('persistent', 'Toggle persistent mode', (_args, api) => {
+		const session = api?.session ?? ctx.sessions.active();
+		if (!session) {
+			return { done: true, text: 'No active session.' };
+		}
+		const result = ctx.agent.togglePersistentMode(session.id);
+		return {
+			done: true,
+			text: result.enabled
+				? 'Persistent mode **enabled** (24h rolling time budget, refreshes every 12h). Use `/persistent` to turn it off.'
+				: `Persistent mode **disabled**. Reasoning effort restored to \`${result.reasoningEffort}\`.`,
+		};
+	});
+
+	register('goal', 'Enable persistent mode or manage the persisted goal', async (args, api) => {
+		const session = api?.session ?? ctx.sessions.active();
+		if (!session) {
+			return { done: true, text: 'No active session.' };
+		}
+		const trimmed = args.trim();
+		if (!trimmed) {
+			const existing = ctx.goals?.get(session.id);
+			if (existing) {
+				return { done: true, text: formatGoalSummary(existing) };
+			}
+			const result = ctx.agent.togglePersistentMode(session.id, true);
+			return {
+				done: true,
+				text: result.enabled
+					? 'Persistent mode enabled. Send your task, or use `/goal <objective>` to create a persisted goal across turns. Use `/persistent` to turn persistent mode off.'
+					: 'No goal is set. Use `/goal <objective>` to create one.',
+			};
+		}
+		const lower = trimmed.toLowerCase();
+		if (lower === 'status') {
+			const existing = ctx.goals?.get(session.id);
+			return { done: true, text: existing ? formatGoalSummary(existing) : 'No goal is set. Use `/goal <objective>` to create one.' };
+		}
+		if (lower === 'clear') {
+			return { done: true, text: ctx.goals?.clear(session.id) ? 'Goal cleared.' : 'No goal is set.' };
+		}
+		if (lower === 'pause') {
+			try {
+				return { done: true, text: formatGoalSummary(ctx.goals.pause(session.id).goal) };
+			} catch (error) {
+				return { done: true, text: error instanceof Error ? error.message : String(error) };
+			}
+		}
+		if (lower === 'resume') {
+			try {
+				return { done: true, text: formatGoalSummary(ctx.goals.resume(session.id).goal) };
+			} catch (error) {
+				return { done: true, text: error instanceof Error ? error.message : String(error) };
+			}
+		}
+		if (lower === 'edit') {
+			const existing = ctx.goals?.get(session.id);
+			const updated = await ui.input({
+				title: existing ? 'Edit Goal Objective' : 'Create Goal Objective',
+				prompt: 'Enter the objective for this session goal',
+				value: existing?.objective ?? '',
+			});
+			if (!updated || !updated.trim()) {
+				return { done: true, text: 'Goal unchanged.' };
+			}
+			try {
+				return { done: true, text: formatGoalSummary(ctx.goals.set(session.id, { objective: updated }).goal) };
+			} catch (error) {
+				return { done: true, text: error instanceof Error ? error.message : String(error) };
+			}
+		}
+		try {
+			return { done: true, text: formatGoalSummary(ctx.goals.set(session.id, { objective: trimmed }).goal) };
+		} catch (error) {
+			return { done: true, text: error instanceof Error ? error.message : String(error) };
+		}
+	});
 }

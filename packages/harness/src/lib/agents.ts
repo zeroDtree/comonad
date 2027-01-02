@@ -60,6 +60,9 @@ export const ORCHESTRATOR_TOOLS = [
  */
 export const SUBAGENT_EXCLUDED_TOOLS: readonly string[] = [
 	...ORCHESTRATOR_TOOLS,
+	'create_goal',
+	'get_goal',
+	'update_goal',
 	'agent',
 	'write_plan',
 	'edit_plan',

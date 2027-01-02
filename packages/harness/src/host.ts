@@ -3,7 +3,26 @@ export { asPastedTextAttachment, MAX_DOCUMENT_BYTES, MAX_PASTED_TEXT_CHARS, MAX_
 export { COMONAD_BLOCK, COMONAD_BLOCKS, type ComonadBlockId, DEFAULT_BLOCK_PREFIX } from './lib/blocks';
 export { abortable } from './lib/cancel';
 export { type ContextCard, contextCardOf, type ContextSnapshot, type ContextWindowSource } from './lib/context-card';
-export { asReasoningEffort } from './lib/effort';
+export {
+	PERSISTENT_EFFORT,
+	PERSISTENT_REFRESH_INTERVAL_SECONDS,
+	PERSISTENT_TURN_BUDGET_SECONDS,
+	asReasoningEffort,
+	isPersistentEffort,
+} from './lib/effort';
+export {
+	GOAL_BLOCKED_AUDIT_THRESHOLD,
+	GOAL_STATUSES,
+	GOAL_TOOL_NAMES,
+	formatGoalStatusLabel,
+	formatGoalSummary,
+	formatGoalUsageReport,
+	isGoalStatus,
+	isResumableGoalStatus,
+	remainingGoalTokens,
+	type GoalStatus,
+	type ThreadGoal,
+} from './lib/goals';
 export { isLoopbackBase } from './lib/endpoint';
 export { GENERATION_LABELS, GENERATION_TRIGGERS, generationTrigger, type GenerationTrigger } from './lib/generations';
 export { MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_TOTAL_IMAGE_BYTES } from './lib/images';

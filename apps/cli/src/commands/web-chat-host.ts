@@ -399,6 +399,7 @@ export class WebChatHost {
 			historyScope: this.historyScope,
 			todos,
 			taskBoard: session ? this.ctx.orchestrator.board?.(session) : undefined,
+			goal: session?.goal ?? null,
 			...(this.historyClients.size ? this.recentChats(session?.id) : {}),
 		};
 	}
@@ -680,6 +681,18 @@ export class WebChatHost {
 			if (session) {
 				this.broadcast({ type: 'task-board', sessionId: session.id, board: ctx.orchestrator.board?.(session) });
 				this.scheduleTaskGraph();
+			}
+		});
+		on('goal/updated', (id: string, goal: unknown) => {
+			const session = ctx.sessions.active();
+			if (session?.id === id) {
+				this.broadcast({ type: 'goal', sessionId: id, goal });
+			}
+		});
+		on('goal/cleared', (id: string) => {
+			const session = ctx.sessions.active();
+			if (session?.id === id) {
+				this.broadcast({ type: 'goal', sessionId: id, goal: null });
 			}
 		});
 		on('runs/wake-failed', (info: any) => {
@@ -1101,10 +1114,15 @@ export class WebChatHost {
 					if (message.requestId) {
 						this.broadcast({ type: 'send-accepted', requestId: message.requestId });
 					}
-					const res = await ctx.commands.handle(cmd.slice(1), rest.join(' '), { session });
+					const outputs: string[] = [];
+					const surface = {
+						markdown: (text: string) => { outputs.push(text); },
+						progress: (text: string) => { this.broadcast({ type: 'notice', sessionId: session.id, text: this.mask(text) }); },
+					};
+					const res = await ctx.commands.handle(cmd.slice(1), rest.join(' '), surface);
 					if (res?.done) {
-						if (res.text) {
-							this.broadcast({ type: 'command', sessionId: session.id, text: this.mask(res.text) });
+						if (res.result) {
+							outputs.push(res.result);
 						}
 						if (res.createdSessionId) {
 							const created = ctx.sessions.get(res.createdSessionId);
@@ -1112,6 +1130,12 @@ export class WebChatHost {
 							this.broadcast(this.stateSnapshot(created));
 							if (created) {
 								this.broadcast(this.turnsPayload(created));
+							}
+						}
+						const targetSessionId = res.createdSessionId || session.id;
+						for (const text of outputs) {
+							if (text) {
+								this.broadcast({ type: 'command', sessionId: targetSessionId, text: this.mask(text) });
 							}
 						}
 						if (message.requestId) {
@@ -1220,6 +1244,43 @@ export class WebChatHost {
 			case 'closeTaskGraph':
 				this.taskGraphViews.delete(clientId);
 				return;
+			case 'goalAction': {
+				const target = (typeof message.sessionId === 'string' && ctx.sessions.get(message.sessionId)) || active;
+				if (!target) {
+					return;
+				}
+				try {
+					if (message.action === 'pause') {
+						ctx.goals.pause(target.id);
+					} else if (message.action === 'resume') {
+						ctx.goals.resume(target.id);
+					} else if (message.action === 'clear') {
+						ctx.goals.clear(target.id);
+					} else if (message.action === 'set' && typeof message.objective === 'string') {
+						ctx.goals.set(target.id, {
+							objective: message.objective,
+							...(message.tokenBudget !== undefined ? { tokenBudget: message.tokenBudget } : {}),
+						});
+					} else if (message.action === 'edit') {
+						const existing = ctx.goals.get(target.id);
+						const updated = await this.ui.input({
+							title: existing ? 'Edit Goal Objective' : 'Create Goal Objective',
+							prompt: 'Enter the objective for this session goal',
+							value: existing?.objective ?? '',
+						});
+						if (updated && updated.trim()) {
+							ctx.goals.set(target.id, { objective: updated });
+						}
+					}
+				} catch (error) {
+					this.postToClient(clientId, {
+						type: 'notice',
+						sessionId: target.id,
+						text: this.mask(error instanceof Error ? error.message : String(error)),
+					});
+				}
+				return;
+			}
 			case 'loadOlder': {
 				if (!active || typeof message.before !== 'number') { return; }
 				this.postToClient(clientId, {
