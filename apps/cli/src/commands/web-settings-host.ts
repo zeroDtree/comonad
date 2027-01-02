@@ -301,7 +301,7 @@ export class WebSettingsHost {
 				const entry = entries[i];
 				const prev = this.statusRows.get(entry.id) ?? phase1[i];
 				try {
-					const probed = await this.ctx.model.probeProvider?.(entry.id, entry) as { models?: unknown[]; error?: string } | undefined;
+					const probed = await this.ctx.model.probeProvider?.(entry) as { models?: unknown[]; error?: string } | undefined;
 					this.statusRows.set(entry.id, {
 						...prev,
 						probing: false,
